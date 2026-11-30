@@ -41,6 +41,7 @@ const state = {
   misalignPendingItem: null,
   pendingWaConfirm: null,
   bridgeAvailable: false,
+  chromeOnly: false,
   crmSavePermits: {},
   overviewSeq: 0,
   overviewAbort: null,
@@ -112,6 +113,7 @@ function bridgeFetch(path, method = "GET", body = null) {
 }
 
 async function fetchImageAsDataUrl(url) {
+  if (url && url.startsWith("data:")) return url;
   const resp = await fetch(withApiBase(url));
   if (!resp.ok) throw new Error(`Failed loading image ${url}`);
   const blob = await resp.blob();
@@ -246,6 +248,23 @@ function toast(msg, type = "ok") {
 }
 
 async function api(url, opts = {}) {
+  const callViaBridge = async () => {
+    const parsedBody = opts.body ? JSON.parse(opts.body) : null;
+    const data = await bridgeCall(
+      "CAUTIO_BRIDGE_LOCAL_API",
+      { path: url, method: opts.method || "GET", body: parsedBody },
+      75000,
+    );
+    if (!data || data.ok === false) {
+      throw new Error(data?.error || "Chrome Bridge API failed");
+    }
+    return data;
+  };
+
+  if (state.chromeOnly && state.bridgeAvailable) {
+    return callViaBridge();
+  }
+
   let res;
   try {
     res = await fetch(withApiBase(url), {
@@ -254,9 +273,13 @@ async function api(url, opts = {}) {
     });
   } catch (err) {
     if (err && err.name === "AbortError") throw err;
+    if (state.bridgeAvailable) {
+      state.chromeOnly = true;
+      return callViaBridge();
+    }
     const base = getApiBase();
     if (base) {
-      throw new Error(`Cannot reach backend at ${base} — ensure python3 run.py is running on your PC (or set Tunnel URL in Connections).`);
+      throw new Error(`Cannot reach backend at ${base} — install/reload Chrome Bridge extension (v1.5.0) or run python3 run.py.`);
     }
     throw err;
   }
@@ -272,6 +295,9 @@ async function api(url, opts = {}) {
 async function boot() {
   bindUI();
   await detectBridge();
+  if (state.bridgeAvailable && !["127.0.0.1", "localhost"].includes(window.location.hostname) && !localStorage.getItem("cautio_api_base")) {
+    state.chromeOnly = true;
+  }
   await refreshHealth();
   await refreshClients();
   await refreshOutboxCount();

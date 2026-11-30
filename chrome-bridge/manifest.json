@@ -1,16 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Cautio Fleet Swipe - CRM & WhatsApp Bridge",
-  "version": "1.4.3",
-  "description": "Cross-profile Chrome Bridge for Fleet Swipe (localhost:8765 & Vercel UI) sharing CRM and WhatsApp Web tabs seamlessly.",
+  "version": "1.5.0",
+  "description": "Standalone Chrome Bridge for Fleet Swipe (Vercel UI) sharing CRM, Cautio AI, and WhatsApp Web tabs with zero local server required.",
   "permissions": [
     "tabs",
-    "alarms"
+    "alarms",
+    "storage"
   ],
   "host_permissions": [
     "https://cautio-crm-workforce.vercel.app/*",
     "https://cautio-fleet-swipe.vercel.app/*",
     "https://cautio-fleet-swipe-itsyunus-projects.vercel.app/*",
+    "https://ind-1.cautio.ai/*",
+    "https://ind-1.api.cautio.ai/*",
     "https://web.whatsapp.com/*",
     "http://127.0.0.1:8765/*",
     "http://localhost:8765/*"
@@ -28,6 +31,13 @@
       ],
       "js": ["content.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://ind-1.cautio.ai/*"
+      ],
+      "js": ["cautio_content.js"],
+      "run_at": "document_idle"
     },
     {
       "matches": [

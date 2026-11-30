@@ -29,6 +29,9 @@ window.addEventListener("message", (event) => {
   if (event.data.type === "CAUTIO_BRIDGE_REQ") {
     const { path, method, body } = event.data;
     forward({ type: "CRM_FETCH", path, method, body });
+  } else if (event.data.type === "CAUTIO_BRIDGE_LOCAL_API") {
+    const { path, method, body } = event.data;
+    forward({ type: "LOCAL_API", path, method, body });
   } else if (event.data.type === "CAUTIO_BRIDGE_WA_STATUS") {
     forward({ type: "WA_STATUS" });
   } else if (event.data.type === "CAUTIO_BRIDGE_WA_OPEN") {

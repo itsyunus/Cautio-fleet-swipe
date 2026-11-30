@@ -1,4 +1,7 @@
+importScripts("local_api.js");
+
 const CRM_BASE = "https://cautio-crm-workforce.vercel.app";
+const CAUTIO_BASE = "https://ind-1.cautio.ai";
 const LOCAL_BASE = "http://127.0.0.1:8765";
 const PEER_ID = `chrome_${Math.random().toString(36).slice(2, 10)}`;
 
@@ -254,10 +257,123 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 runBridgeLoop();
 
+async function findCautioTab() {
+  const tabs = await chrome.tabs.query({ url: "https://ind-1.cautio.ai/*" });
+  return tabs && tabs.length ? tabs[0] : null;
+}
+
+async function ensureCautioTab(targetUrl = null) {
+  let tab = await findCautioTab();
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: targetUrl || `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking`, active: false });
+    await sleep(2500);
+  } else if (targetUrl && tab.url !== targetUrl) {
+    await chrome.tabs.update(tab.id, { url: targetUrl });
+    await sleep(1800);
+  }
+  for (let i = 0; i < 20; i++) {
+    const t = await chrome.tabs.get(tab.id).catch(() => null);
+    if (t && t.status === "complete") break;
+    await sleep(300);
+  }
+  return tab;
+}
+
+async function getCautioStatus() {
+  const tab = await findCautioTab();
+  if (!tab) return { connected: false, state: "tab_not_open", error: "Open ind-1.cautio.ai in Chrome" };
+  const res = await sendTabMessage(tab.id, { type: "CAUTIO_CHECK_STATUS" });
+  if (!res || res._commError) {
+    return { connected: false, state: "reload_cautio_tab", error: "Reload ind-1.cautio.ai tab once" };
+  }
+  return res;
+}
+
+async function openCautioTab() {
+  const tab = await findCautioTab();
+  if (tab) {
+    await chrome.tabs.update(tab.id, { active: true });
+    const st = await getCautioStatus();
+    return { ok: true, connected: !!st.connected, ...st };
+  }
+  await chrome.tabs.create({ url: `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking`, active: true });
+  return { ok: true, connected: false, state: "opened" };
+}
+
+async function cautioBatch(calls) {
+  const tab = await findCautioTab();
+  if (!tab) {
+    return calls.map(() => ({ ok: false, status: 401, error: "Open & log into https://ind-1.cautio.ai in Chrome first." }));
+  }
+  const res = await sendTabMessage(tab.id, { type: "CAUTIO_API_BATCH", calls });
+  if (!res || res._commError) {
+    return calls.map(() => ({ ok: false, status: 500, error: "Reload your ind-1.cautio.ai tab once." }));
+  }
+  return res.ok ? (res.results || []) : calls.map(() => ({ ok: false, status: 500, error: res.error || "Cautio batch failed" }));
+}
+
+async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = 6, callerTabId = null) {
+  const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(orgId)}:0`;
+  const tab = await ensureCautioTab(targetUrl);
+  const prep = await sendTabMessage(tab.id, {
+    type: "CAUTIO_SNAPSHOT_PREPARE",
+    payload: { channel, maxVehicles },
+  });
+  if (!prep || prep._commError) {
+    return { ok: false, error: "Reload your ind-1.cautio.ai tab once." };
+  }
+  if (!prep.ok) return prep;
+
+  // Briefly activate the Cautio tab to capture visible PNG, then restore caller tab
+  await chrome.tabs.update(tab.id, { active: true });
+  await sleep(350);
+  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+  if (callerTabId) {
+    await chrome.tabs.update(callerTabId, { active: true }).catch(() => {});
+  }
+  return {
+    ok: true,
+    source: "chrome_capture",
+    composite: {
+      channel: prep.channel || channel,
+      loaded_count: prep.loaded_count,
+      total_opened: prep.total_opened,
+      has_connecting: false,
+      captured_at: new Date().toLocaleTimeString(),
+      image_url: dataUrl,
+    },
+    items: [],
+  };
+}
+
 // Direct same-profile message bridge
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return false;
   runBridgeLoop();
+
+  if (msg.type === "LOCAL_API") {
+    handleLocalApi(msg.path, msg.method, msg.body, {
+      probeCrm: async () => {
+        try {
+          const me = await crmFetch("/api/auth/me", "GET");
+          return me.ok && me.data?.user ? { has_crm: true, crm_user: me.data.user } : { has_crm: false, crm_user: null };
+        } catch {
+          return { has_crm: false, crm_user: null };
+        }
+      },
+      crmFetch,
+      getCautioStatus,
+      openCautioTab,
+      cautioBatch,
+      captureSnapshot: (orgId, ch, mv) => captureCautioSnapshot(orgId, ch, mv, sender?.tab?.id || null),
+      checkWaStatus,
+      sendWaViaTab,
+      analyseWaTab,
+    })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
 
   if (msg.type === "CRM_FETCH") {
     crmFetch(msg.path, msg.method || "GET", msg.body ?? null)
