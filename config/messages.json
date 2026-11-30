@@ -1,0 +1,18 @@
+{
+  "default_mention": "@Team",
+  "alert_messages": {
+    "phone_call": "Vehicle no- {vehicle} {mention} The driver's on a call while driving. Requesting you to address this immediately.",
+    "smoking": "Vehicle no- {vehicle} {mention} Smoking detected while driving. Kindly take necessary action.",
+    "fatigue": "{mention} Vehicle no- {vehicle} Drowsiness detected - kindly ask the driver to take a short break if needed.",
+    "camera_misalignment": "Vehicle no- {vehicle} {mention} The driver view camera is misaligned. Kindly adjust the driver-facing view at earliest.",
+    "overspeeding": "Vehicle no- {vehicle} {mention} Alert: Overspeeding detected at {speed} km/hr near {location}. Please alert the driver.",
+    "distracted": "Vehicle no- {vehicle} {mention} Distracted driving detected near {location}. Please caution the driver.",
+    "seatbelt": "Vehicle no- {vehicle} {mention} Seatbelt not detected. Kindly remind the driver to fasten their seatbelt.",
+    "generic": "Vehicle no- {vehicle} {mention} {alert_label} detected at {time} near {location}."
+  },
+  "status_messages": {
+    "all_offline": "{mention} Fleet update: All {total} vehicles are currently offline.",
+    "all_clear": "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. Live channels verified — no alerts detected. All clear.",
+    "alerts_summary": "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. {alert_count} alert(s) posted."
+  }
+}

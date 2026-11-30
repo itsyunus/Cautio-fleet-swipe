@@ -1,0 +1,1969 @@
+/* Cautio Fleet Swipe Command — Frontend Controller */
+
+const state = {
+  settings: {
+    dry_run: true,
+    data_source: "demo",
+    post_mode: "instant",
+    whatsapp_mode: "auto",
+    wa_confirm_mode: true,
+    default_alert_types: [4, 5, 6],
+  },
+  connections: { crm: {}, cautio: {}, whatsapp: {} },
+  clients: [],
+  slot: null,
+  clientFilter: "pending",
+  clientSearch: "",
+  activeClient: null,
+  overview: null,
+  activeAlertTypes: new Set([4, 5, 6]),
+  filterPastHours: 2,
+  filterHasMedia: true,
+  filterUnack: false,
+  filterVehicle: "",
+  filterDedupe: false,
+  currentTemplateKey: null,
+  currentIsFatigue: false,
+  currentAlertLabel: null,
+  deckIndex: 0,
+  postedCount: 0,
+  skippedCount: 0,
+  fatiguePostedCount: 0,
+  misalignedVehicles: new Set(),
+  queue: [],
+  snapshots: [],
+  snapshotComposite: null,
+  snapshotChannel: "ADAS",
+  snapshotMaxVehicles: 6,
+  snapshotLoading: false,
+  snapshotError: null,
+  selectedThumbIdx: 0,
+  misalignPendingItem: null,
+  pendingWaConfirm: null,
+  bridgeAvailable: false,
+  crmSavePermits: {},
+  overviewSeq: 0,
+  overviewAbort: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function getApiBase() {
+  const qsApi = new URLSearchParams(window.location.search).get("api");
+  if (qsApi !== null) {
+    const clean = qsApi.trim().replace(/\/+$/, "");
+    if (clean) localStorage.setItem("cautio_api_base", clean);
+    else localStorage.removeItem("cautio_api_base");
+    return clean;
+  }
+  if (["127.0.0.1", "localhost"].includes(window.location.hostname)) return "";
+  return (localStorage.getItem("cautio_api_base") || "http://127.0.0.1:8765").replace(/\/+$/, "");
+}
+
+function withApiBase(url) {
+  if (!url) return url;
+  if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:")) return url;
+  const base = getApiBase();
+  return base ? `${base}${url.startsWith("/") ? "" : "/"}${url}` : url;
+}
+
+// ---- CHROME EXTENSION BRIDGE ----
+const _bridgePending = new Map();
+window.addEventListener("message", (event) => {
+  if (event.source !== window || !event.data) return;
+  if (event.data.type === "CAUTIO_BRIDGE_READY") {
+    state.bridgeAvailable = true;
+    return;
+  }
+  if (event.data.type === "CAUTIO_BRIDGE_RES" && _bridgePending.has(event.data.id)) {
+    const { resolve } = _bridgePending.get(event.data.id);
+    _bridgePending.delete(event.data.id);
+    resolve(event.data);
+  }
+});
+
+function detectBridge() {
+  return new Promise((resolve) => {
+    if (state.bridgeAvailable) return resolve(true);
+    window.postMessage({ type: "CAUTIO_BRIDGE_PING" }, "*");
+    setTimeout(() => resolve(state.bridgeAvailable), 250);
+  });
+}
+
+function bridgeCall(type, extra = {}, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const id = `br_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const timer = setTimeout(() => {
+      _bridgePending.delete(id);
+      reject(new Error("Chrome Bridge timed out"));
+    }, timeoutMs);
+    _bridgePending.set(id, {
+      resolve: (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+    });
+    window.postMessage({ type, id, ...extra }, "*");
+  });
+}
+
+function bridgeFetch(path, method = "GET", body = null) {
+  return bridgeCall("CAUTIO_BRIDGE_REQ", { path, method, body });
+}
+
+async function fetchImageAsDataUrl(url) {
+  const resp = await fetch(withApiBase(url));
+  if (!resp.ok) throw new Error(`Failed loading image ${url}`);
+  const blob = await resp.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Image encode error"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function reportWaTelemetry(payload) {
+  try {
+    await fetch(withApiBase("/api/whatsapp/ui-report"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+  } catch {}
+}
+
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send" }) {
+  const useChromeWa = !state.settings.dry_run && state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge";
+  if (useChromeWa) {
+    const groupName = state.overview?.mapping?.whatsapp_group || "";
+    const groupLink = state.overview?.mapping?.whatsapp_link || "";
+    const dataUrls = [];
+    if (action !== "confirm") {
+      for (const u of images || []) {
+        if (u) dataUrls.push(await fetchImageAsDataUrl(u));
+      }
+    }
+    const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
+      payload: { action, group_name: groupName, group_link: groupLink, message, images: dataUrls },
+    }, 55000);
+    if (res.ui_report || !res.ok) {
+      await reportWaTelemetry({
+        ...(res.ui_report || {}),
+        error: res.error || null,
+        action,
+        client,
+      });
+    }
+    if (!res.ok) throw new Error(res.error || "WhatsApp Chrome Bridge send failed");
+    if (action === "stage") {
+      return { ok: true, staged: true, ...res };
+    }
+    await api("/api/outbox/record", {
+      method: "POST",
+      body: JSON.stringify({
+        kind,
+        dry_run: false,
+        target: res.resolved_title || groupName || groupLink,
+        client,
+        message,
+        images,
+        result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
+      }),
+    });
+    return { ok: true, dry_run: false, ...res };
+  }
+
+  return api("/api/whatsapp/send", {
+    method: "POST",
+    body: JSON.stringify({ client, alert_id, message, images, kind, action }),
+  });
+}
+
+function shouldStageBeforeSend() {
+  return !!state.settings.wa_confirm_mode && !state.settings.dry_run && state.settings.whatsapp_mode === "auto";
+}
+
+function openWaConfirmModal(postParams, stageRes, onCompleted) {
+  $("modal-misalign").classList.add("hidden");
+  state.pendingWaConfirm = { postParams, stageRes, onCompleted };
+  const targetName = stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client;
+  const statusEl = $("wa-confirm-status");
+  if (stageRes.send_button_found === false) {
+    statusEl.textContent = `Staged in '${targetName}' — preview opened, click Send inside WhatsApp if button isn't detected automatically, then click 'Already Sent in WA'.`;
+  } else {
+    statusEl.textContent = `Ready in '${targetName}' — text pasted & ${(postParams.images || []).length ? "image attached" : "ready"}. Inspect WhatsApp Web, then click Confirm & Send Now.`;
+  }
+
+  const imgWrap = $("wa-confirm-img-wrap");
+  const imgEl = $("wa-confirm-img");
+  if (postParams.images && postParams.images.length) {
+    imgWrap.classList.remove("hidden");
+    imgEl.src = withApiBase(postParams.images[0]);
+  } else {
+    imgWrap.classList.add("hidden");
+    imgEl.removeAttribute("src");
+  }
+  $("wa-confirm-caption").value = postParams.message || "";
+  $("btn-wa-confirm-send").disabled = false;
+  $("btn-wa-confirm-send").textContent = "🚀 Confirm & Send Now";
+  $("modal-wa-confirm").classList.remove("hidden");
+}
+
+async function executeWithConfirmFlow(postParams, onCompleted) {
+  if (shouldStageBeforeSend()) {
+    toast("Opening group, pasting caption & attaching image in WhatsApp...");
+    const stageRes = await dispatchWhatsAppPost({ ...postParams, action: "stage" });
+    openWaConfirmModal(postParams, stageRes, onCompleted);
+    return { staged: true };
+  }
+  const res = await dispatchWhatsAppPost({ ...postParams, action: "send" });
+  await onCompleted(res);
+  return res;
+}
+
+async function flushWhatsAppQueue(items) {
+  if (!items.length) return { ok: true, dry_run: state.settings.dry_run, sent: 0 };
+  const useChromeWa = !state.settings.dry_run && state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge";
+  if (useChromeWa) {
+    for (const item of items) {
+      await dispatchWhatsAppPost(item);
+    }
+    return { ok: true, dry_run: false, sent: items.length };
+  }
+  return api("/api/whatsapp/flush-queue", {
+    method: "POST",
+    body: JSON.stringify({ items }),
+  });
+}
+
+function toast(msg, type = "ok") {
+  const el = document.createElement("div");
+  el.className = `toast ${type === "err" ? "err" : type === "warn" ? "warn" : ""}`;
+  el.textContent = msg;
+  $("toast-host").appendChild(el);
+  setTimeout(() => el.remove(), 3600);
+}
+
+async function api(url, opts = {}) {
+  let res;
+  try {
+    res = await fetch(withApiBase(url), {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    const base = getApiBase();
+    if (base) {
+      throw new Error(`Cannot reach backend at ${base} — ensure python3 run.py is running on your PC (or set Tunnel URL in Connections).`);
+    }
+    throw err;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+// ---- INIT & HEALTH ----
+
+async function boot() {
+  bindUI();
+  await detectBridge();
+  await refreshHealth();
+  await refreshClients();
+  await refreshOutboxCount();
+}
+
+async function refreshHealth() {
+  try {
+    const data = await api("/api/health");
+    state.settings = data.settings;
+    state.connections = data.connections;
+    if (state.bridgeAvailable) {
+      const me = await bridgeFetch("/api/auth/me").catch(() => null);
+      if (me && me.ok && me.data?.user) {
+        state.connections.crm = { connected: true, user: me.data.user, via: "chrome-bridge" };
+      }
+      const waBr = await bridgeCall("CAUTIO_BRIDGE_WA_STATUS", {}, 4000).catch(() => null);
+      if (waBr && waBr.connected) {
+        state.connections.whatsapp = { connected: true, state: "connected", via: "chrome-bridge" };
+      } else if (waBr && waBr.state && !state.connections.whatsapp?.connected) {
+        state.connections.whatsapp = { connected: false, state: waBr.state, via: "chrome-bridge", error: waBr.error };
+      }
+      const box = $("crm-bridge-box");
+      if (box) {
+        box.style.borderColor = "rgba(34,197,94,0.45)";
+        box.style.background = "rgba(34,197,94,0.12)";
+        box.style.color = "#86efac";
+        box.innerHTML = "<strong>Chrome Bridge Active:</strong> Cross-profile CRM & WhatsApp bridging ready (or paste <code>cautio_token</code> below).";
+      }
+    }
+    if (Array.isArray(state.settings.default_alert_types)) {
+      state.activeAlertTypes = state.settings.default_alert_types.length
+        ? new Set(state.settings.default_alert_types)
+        : new Set(["all"]);
+    }
+    state.filterPastHours = state.settings.past_hours ?? 2;
+    state.filterHasMedia = state.settings.has_attachments !== false;
+    state.filterUnack = !!state.settings.unacknowledged_only;
+    renderTopControls();
+    syncAlertFilterControls();
+    renderConnectionsUI();
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+function renderTopControls() {
+  const isDemo = state.settings.data_source === "demo";
+  const srcBtn = $("btn-source-toggle");
+  srcBtn.className = `pill ${isDemo ? "pill-demo" : "pill-live"}`;
+  $("label-source").textContent = isDemo ? "DEMO DATA" : "LIVE PLATFORMS";
+
+  const dry = !!state.settings.dry_run;
+  const dryBtn = $("btn-dryrun-toggle");
+  dryBtn.className = `pill ${dry ? "pill-safe" : "pill-danger"}`;
+  $("label-dryrun").textContent = dry ? "DRY RUN: ON (SAFE)" : "LIVE WRITES: ON";
+
+  $("empty-mode-hint").textContent = `${isDemo ? "Sandbox Demo" : "Live Platforms"} + ${dry ? "Safe Dry-Run" : "LIVE WRITES"}`;
+
+  // Post mode, WA mode & Confirm toggle
+  document.querySelectorAll("[data-postmode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.postmode === state.settings.post_mode);
+  });
+  document.querySelectorAll("[data-wamode]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.wamode === state.settings.whatsapp_mode);
+  });
+  document.querySelectorAll("[data-waconfirm]").forEach((b) => {
+    b.classList.toggle("active", (b.dataset.waconfirm === "true") === (state.settings.wa_confirm_mode !== false));
+  });
+
+  updatePostButtonLabel();
+}
+
+function renderConnectionsUI() {
+  const c = state.connections;
+  const setDot = (elId, ok) => $(elId).classList.toggle("ok", !!ok);
+  setDot("dot-crm", c.crm?.connected);
+  setDot("dot-cautio", c.cautio?.connected);
+  setDot("dot-wa", c.whatsapp?.connected);
+
+  const setBadge = (id, ok, textOk, textNo) => {
+    const el = $(id);
+    el.textContent = ok ? textOk : textNo;
+    el.className = `tag ${ok ? "tag-green" : "tag-muted"}`;
+  };
+  setBadge(
+    "conn-crm-badge",
+    c.crm?.connected,
+    `${c.crm?.via?.startsWith("chrome-bridge") ? "Chrome Bridge" : "Connected"} (${c.crm?.user?.name || c.crm?.user?.empId || "Active"})`,
+    "Disconnected",
+  );
+  setBadge("conn-cautio-badge", c.cautio?.connected, "Authenticated", c.cautio?.state || "Disconnected");
+  setBadge(
+    "conn-wa-badge",
+    c.whatsapp?.connected,
+    c.whatsapp?.via?.startsWith("chrome-bridge") ? "Chrome Tab Connected" : "Connected",
+    c.whatsapp?.state === "tab_not_open"
+      ? "Open web.whatsapp.com"
+      : c.whatsapp?.state === "reload_wa_tab"
+        ? "Reload WA Tab"
+        : c.whatsapp?.state === "qr_needed"
+          ? "QR Scan Needed"
+          : "Disconnected",
+  );
+}
+
+function updatePostButtonLabel() {
+  const lbl = $("label-post-btn");
+  if (!lbl) return;
+  const isManual = state.settings.whatsapp_mode === "manual";
+  const isQueue = state.settings.post_mode === "queue";
+  if (isManual) {
+    lbl.innerHTML = `Copy & Count <kbd>→</kbd>`;
+  } else if (isQueue) {
+    lbl.innerHTML = `Add to Queue <kbd>→</kbd>`;
+  } else if (state.settings.dry_run) {
+    lbl.innerHTML = `Simulate Post <kbd>→</kbd>`;
+  } else {
+    lbl.innerHTML = state.settings.wa_confirm_mode ? `Stage in WA <kbd>→</kbd>` : `Post Now <kbd>→</kbd>`;
+  }
+}
+
+// ---- CLIENTS SIDEBAR ----
+
+async function refreshClients() {
+  try {
+    let data;
+    if (state.settings.data_source === "live" && state.connections.crm?.via === "chrome-bridge") {
+      const br = await bridgeFetch("/api/clients/current");
+      if (!br.ok || br.data?.reason) {
+        throw new Error(br.data?.reason === "expired" ? "CRM session expired in Chrome — log into CRM tab" : (br.error || `CRM HTTP ${br.status}`));
+      }
+      const raw = br.data || {};
+      const slot = raw.hour;
+      (raw.clients || []).forEach((item) => {
+        if (item.client && item.savePermit && slot !== undefined && slot !== null) {
+          state.crmSavePermits[`${slot}|${item.client}`] = item.savePermit;
+        }
+      });
+      data = await api("/api/clients/enrich", { method: "POST", body: JSON.stringify(raw) });
+    } else {
+      data = await api("/api/clients");
+    }
+    state.clients = data.clients || [];
+    state.slot = data.slot;
+    $("slot-label").textContent = formatSlot(data.slot);
+    renderClientList();
+  } catch (e) {
+    $("client-list").innerHTML = `<div class="panel muted text-sm">${escapeHtml(e.message)}<br/><br/><button id="btn-sidebar-reconnect" class="btn btn-primary btn-sm">Open Connections</button></div>`;
+    $("btn-sidebar-reconnect").onclick = () => $("btn-connections").click();
+  }
+}
+
+function formatSlot(hour) {
+  if (hour === null || hour === undefined) return "Current slot";
+  const h = Number(hour);
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:00 ${ampm} slot`;
+}
+
+function renderClientList() {
+  const search = state.clientSearch.trim().toLowerCase();
+  const pending = state.clients.filter((c) => !c.status);
+  const done = state.clients.filter((c) => !!c.status);
+
+  $("count-pending").textContent = pending.length;
+  $("count-done").textContent = done.length;
+  $("count-all").textContent = state.clients.length;
+
+  const filtered = state.clients.filter((c) => {
+    if (search && !c.client.toLowerCase().includes(search)) return false;
+    if (state.clientFilter === "pending") return !c.status;
+    if (state.clientFilter === "done") return !!c.status;
+    return true;
+  });
+
+  const list = $("client-list");
+  list.innerHTML = "";
+  if (!filtered.length) {
+    list.innerHTML = `<div class="muted text-xs" style="padding:14px;">No clients in this filter.</div>`;
+    return;
+  }
+
+  filtered.forEach((c) => {
+    const div = document.createElement("div");
+    div.className = `client-item ${state.activeClient === c.client ? "active" : ""}`;
+    const uClass = `u-${c.urgency || "yellow"}`;
+    const statusPill = c.status
+      ? `<span class="tag tag-green">${escapeHtml(c.status)}</span>`
+      : c.mapped
+        ? `<span class="tag tag-muted">${c.vehicleCount}v</span>`
+        : `<span class="tag tag-amber">Unmapped</span>`;
+
+    div.innerHTML = `
+      <div class="client-item-top">
+        <span class="client-item-name">
+          <span class="urgency-dot ${uClass}"></span>
+          <span>${escapeHtml(c.client)}</span>
+        </span>
+        ${statusPill}
+      </div>
+      <div class="client-item-meta">
+        <span>${escapeHtml(c.lastUpdated || "Pending")}</span>
+        <span>${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
+      </div>
+    `;
+    div.onclick = () => selectClient(c.client);
+    list.appendChild(div);
+  });
+}
+
+// ---- CLIENT SELECTION & WORKFLOW ROUTING ----
+
+async function selectClient(clientName, { preserveDeckView = false } = {}) {
+  const seq = ++state.overviewSeq;
+  if (state.overviewAbort) {
+    try { state.overviewAbort.abort(); } catch {}
+  }
+  const ac = new AbortController();
+  state.overviewAbort = ac;
+
+  state.activeClient = clientName;
+  state.deckIndex = 0;
+  state.skippedIds = new Set();
+  if (!preserveDeckView) {
+    state.postedCount = 0;
+    state.skippedCount = 0;
+    state.fatiguePostedCount = 0;
+    state.misalignedVehicles = new Set();
+    state.queue = [];
+    state.snapshots = [];
+    state.snapshotComposite = null;
+    state.snapshotLoading = false;
+    state.snapshotError = null;
+    state.filterVehicle = "";
+  }
+  $("btn-toggle-snapshot-view")?.classList.add("hidden");
+  renderClientList();
+
+  $("stage-empty").classList.add("hidden");
+  $("stage-active").classList.remove("hidden");
+  $("active-client-name").textContent = clientName;
+  $("active-client-sub").textContent = "Loading live vehicle status & AI alerts...";
+
+  hideAllPanels();
+  try {
+    const typesParam = state.activeAlertTypes.has("all")
+      ? ""
+      : Array.from(state.activeAlertTypes).join(",");
+    const qs = new URLSearchParams({
+      client: clientName,
+      alert_types: typesParam,
+      past_hours: String(state.filterPastHours ?? 2),
+      has_media: state.filterHasMedia ? "true" : "false",
+      unacknowledged: state.filterUnack ? "true" : "false",
+    });
+    const data = await api(`/api/client/overview?${qs.toString()}`, { signal: ac.signal });
+    if (seq !== state.overviewSeq) return;
+    state.overview = data;
+
+    if (data.needs_mapping) {
+      renderUnmappedPanel(data);
+      return;
+    }
+
+    const m = data.mapping || {};
+    $("active-client-wa-badge").textContent = `WA: ${m.whatsapp_group || m.whatsapp_link || "Not set"}`;
+    $("active-client-mention-badge").textContent = m.mention || "@Team";
+
+    const st = data.live_status;
+    $("active-client-sub").textContent = `Org: ${m.monitoring_org_name || clientName} • ${data.alerts.length} alert(s) fetched`;
+    renderFleetStrip(st);
+    populateVehicleFilterDropdown();
+    syncAlertFilterControls();
+
+    const toggleSnapBtn = $("btn-toggle-snapshot-view");
+    if (toggleSnapBtn) {
+      toggleSnapBtn.classList.toggle("hidden", !!st.all_offline);
+      toggleSnapBtn.textContent = "📸 Snapshot View";
+    }
+
+    if (st.all_offline) {
+      renderOfflinePanel(data);
+    } else if (!data.alerts.length && !preserveDeckView) {
+      renderSnapshotPanel(data, { autoCapture: true });
+    } else {
+      renderTinderDeck();
+    }
+    updateDonePill();
+  } catch (e) {
+    if (e.name === "AbortError" || seq !== state.overviewSeq) return;
+    toast(e.message, "err");
+    $("active-client-sub").textContent = `Error: ${e.message}`;
+  }
+}
+
+function hideAllPanels() {
+  $("fleet-strip").classList.add("hidden");
+  $("panel-unmapped").classList.add("hidden");
+  $("panel-offline").classList.add("hidden");
+  $("panel-snapshots").classList.add("hidden");
+  $("panel-tinder").classList.add("hidden");
+}
+
+function renderFleetStrip(st) {
+  $("fleet-strip").classList.remove("hidden");
+  $("stat-live").textContent = `${st.live} / ${st.total}`;
+  $("stat-running").textContent = st.running;
+  $("stat-idle").textContent = st.idle;
+  $("stat-stopped").textContent = st.stopped;
+  $("stat-offline").textContent = st.offline;
+  $("stat-lownet").textContent = st.low_network;
+  $("stat-misaligned").textContent = state.misalignedVehicles.size;
+}
+
+function updateDonePill() {
+  const totalActed = state.postedCount + state.queue.length;
+  $("done-summary-pill").textContent = `${totalActed} act · ${state.misalignedVehicles.size} mis`;
+  $("stat-misaligned").textContent = state.misalignedVehicles.size;
+  renderQueueDrawer();
+}
+
+// ---- PANEL A: UNMAPPED ----
+
+function renderUnmappedPanel(data) {
+  $("panel-unmapped").classList.remove("hidden");
+  $("map-crm-name").value = data.client;
+  const sel = $("map-org-select");
+  sel.innerHTML = "";
+
+  const orgs = data.orgs || [];
+  orgs.forEach((o) => {
+    const opt = document.createElement("option");
+    opt.value = o.id;
+    opt.textContent = `${o.display_name} (${o.vehicle_count ?? "?"} vehicles)`;
+    opt.dataset.name = o.display_name;
+    sel.appendChild(opt);
+  });
+
+  if (data.suggested_org) {
+    sel.value = data.suggested_org.id;
+    $("map-suggest-hint").textContent = `Suggested (${Math.round((data.suggested_org.score || 0) * 100)}% match)`;
+  } else {
+    $("map-suggest-hint").textContent = "";
+  }
+  $("map-wa-group").value = data.mapping?.whatsapp_group || `${data.client} <> Cautio`;
+  if ($("map-wa-link")) $("map-wa-link").value = data.mapping?.whatsapp_link || "";
+  $("map-mention").value = data.mapping?.mention || "@Team";
+}
+
+// ---- PANEL B: ALL OFFLINE ----
+
+function renderOfflinePanel(data) {
+  $("panel-offline").classList.remove("hidden");
+  $("offline-message-input").value = data.templates_rendered?.all_offline || "";
+}
+
+// ---- PANEL C: ZERO ALERTS OR ACTIVE FLEET SNAPSHOT VIEW ----
+
+function renderSnapshotPanel(data, { autoCapture = false } = {}) {
+  $("panel-snapshots").classList.remove("hidden");
+  const alertCount = (data.alerts || []).length;
+  $("btn-back-to-deck")?.classList.toggle("hidden", alertCount === 0);
+  if ($("btn-toggle-snapshot-view")) {
+    $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alert Deck" : "📸 Snapshot View";
+  }
+
+  $("snapshot-mode-tag").textContent = alertCount > 0
+    ? `ONLINE • ${alertCount} ALERTS — SNAPSHOT VIEW`
+    : "ONLINE • 0 ALERTS";
+  $("snapshot-heading").textContent = alertCount > 0
+    ? "Active Fleet Snapshot View (With Running / Idle Counts)"
+    : "All Clear Check — Active Fleet Snapshot View";
+
+  const defaultMsg = alertCount > 0
+    ? (data.templates_rendered?.alerts_summary || data.templates_rendered?.all_clear || "")
+    : (data.templates_rendered?.all_clear || "");
+  $("allclear-message-input").value = defaultMsg;
+  renderSnapshotGrid();
+
+  if (autoCapture && !state.snapshotComposite && !state.snapshotLoading) {
+    captureLiveSnapshotView();
+  }
+}
+
+async function captureLiveSnapshotView() {
+  if (state.snapshotLoading || !state.activeClient) return;
+  const btn = $("btn-capture-snapshots");
+  const sendBtn = $("btn-allclear-send");
+  state.snapshotLoading = true;
+  state.snapshotComposite = null;
+  state.snapshotError = null;
+  state.snapshots = [];
+  if (sendBtn) sendBtn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `Loading ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel} View...`;
+  }
+  renderSnapshotGrid();
+  try {
+    const data = await api("/api/client/snapshots", {
+      method: "POST",
+      body: JSON.stringify({
+        client: state.activeClient,
+        vehicles: state.overview?.live_status?.vehicles || [],
+        channel: state.snapshotChannel,
+        max_vehicles: state.snapshotMaxVehicles,
+      }),
+    });
+    const comp = data.composite || null;
+    if (comp && (comp.has_connecting || (comp.loaded_count || 0) === 0 || comp.loaded_count < comp.total_opened)) {
+      throw new Error("Blocked: snapshot has Connecting cameras — retry until all cameras are live.");
+    }
+    state.snapshotComposite = comp;
+    state.snapshots = data.items || [];
+    state.snapshotError = null;
+    renderSnapshotGrid();
+    const msg = comp
+      ? `Snapshot View saved (${comp.loaded_count}/${comp.total_opened} live cameras ready — 0 Connecting)!`
+      : `Captured ${state.snapshots.length} snapshot(s)`;
+    toast(msg);
+  } catch (e) {
+    state.snapshotComposite = null;
+    state.snapshotError = e.message;
+    toast(e.message, "err");
+  } finally {
+    state.snapshotLoading = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "📸 Capture Live Snapshot View";
+    }
+    renderSnapshotGrid();
+  }
+}
+
+function canPostSnapshotView() {
+  if (state.snapshotLoading || state.snapshotError) return false;
+  const c = state.snapshotComposite;
+  if (c) {
+    return !c.has_connecting && (c.loaded_count || 0) > 0 && (c.loaded_count >= (c.total_opened || 1));
+  }
+  return state.snapshots.length > 0;
+}
+
+function renderSnapshotGrid() {
+  const compWrap = $("snapshot-composite-wrap");
+  const compImg = $("snapshot-composite-img");
+  const compMeta = $("snapshot-composite-meta");
+  const sendBtn = $("btn-allclear-send");
+  if (sendBtn) {
+    sendBtn.disabled = !canPostSnapshotView();
+  }
+
+  if (compWrap && compImg) {
+    if (canPostSnapshotView() && state.snapshotComposite?.image_url) {
+      compWrap.classList.remove("hidden");
+      compImg.src = withApiBase(state.snapshotComposite.image_url);
+      if (compMeta) {
+        compMeta.textContent = `${state.snapshotComposite.channel || state.snapshotChannel} · ${state.snapshotComposite.loaded_count || "?"}/${state.snapshotComposite.total_opened || "?"} live (0 Connecting) · ${state.snapshotComposite.captured_at || ""}`;
+      }
+    } else {
+      compWrap.classList.add("hidden");
+      compImg.removeAttribute("src");
+    }
+  }
+
+  const grid = $("snapshot-grid");
+  grid.innerHTML = "";
+  if (state.snapshotLoading) {
+    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:22px;border:1px dashed var(--accent);border-radius:10px;text-align:center;">⏳ Opening Cautio Snapshot View and strictly waiting until <strong>all cameras connect (0 Connecting...)</strong> before saving...</div>`;
+    return;
+  }
+  if (state.snapshotError) {
+    grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:#fca5a5;"><strong>Cannot save/post while cameras are still Connecting:</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
+    const retryBtn = $("btn-retry-snap-inline");
+    if (retryBtn) retryBtn.onclick = captureLiveSnapshotView;
+    return;
+  }
+  if (!state.snapshots.length && !state.snapshotComposite) {
+    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:18px;border:1px dashed var(--border);border-radius:10px;text-align:center;">Click <strong>Capture Live Snapshot View</strong> above to grab and save the Snapshot View screenshot.</div>`;
+    return;
+  }
+
+  state.snapshots.forEach((s) => {
+    const isMis = state.misalignedVehicles.has(s.vehicle_number);
+    const card = document.createElement("div");
+    card.className = `snap-card ${isMis ? "misaligned" : ""}`;
+    card.innerHTML = `
+      <img src="${escapeAttr(withApiBase(s.image_url))}" alt="${escapeHtml(s.vehicle_number)}" />
+      <div class="snap-card-body">
+        <div>
+          <strong class="plate-text">${escapeHtml(s.vehicle_number)}</strong>
+          <div class="muted text-xs">${escapeHtml(s.channel)} · ${escapeHtml(s.captured_at)}</div>
+        </div>
+        <button class="btn btn-sm ${isMis ? "btn-amber" : "btn-ghost"}">${isMis ? "⚠ Flagged" : "⚠ Misaligned?"}</button>
+      </div>
+    `;
+    card.querySelector("button").onclick = () => openMisalignModal(s.vehicle_number, s.misalign_caption, [s.image_url]);
+    grid.appendChild(card);
+  });
+}
+
+// ---- PANEL D: TINDER SWIPE DECK ----
+
+function syncAlertFilterControls() {
+  if ($("filter-past-hours")) $("filter-past-hours").value = String(state.filterPastHours ?? 2);
+  $("filter-has-media")?.classList.toggle("active", !!state.filterHasMedia);
+  $("filter-unack")?.classList.toggle("active", !!state.filterUnack);
+  $("filter-dedupe")?.classList.toggle("active", !!state.filterDedupe);
+  const allOn = state.activeAlertTypes.has("all");
+  document.querySelectorAll(".chip[data-atype]").forEach((c) => {
+    const at = c.dataset.atype;
+    c.classList.toggle("active", at === "all" ? allOn : !allOn && state.activeAlertTypes.has(Number(at)));
+  });
+}
+
+function populateVehicleFilterDropdown() {
+  const sel = $("filter-vehicle");
+  if (!sel) return;
+  const alerts = state.overview?.alerts || [];
+  const counts = {};
+  alerts.forEach((a) => {
+    const v = a.vehicle_number || "Unknown";
+    counts[v] = (counts[v] || 0) + 1;
+  });
+  const current = state.filterVehicle || "";
+  sel.innerHTML = `<option value="">All Vehicles (${alerts.length})</option>`;
+  Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])
+    .forEach(([plate, n]) => {
+      const opt = document.createElement("option");
+      opt.value = plate;
+      opt.textContent = `${plate} (${n})`;
+      sel.appendChild(opt);
+    });
+  sel.value = counts[current] ? current : "";
+  state.filterVehicle = sel.value;
+}
+
+function getFilteredAlerts() {
+  let list = (state.overview?.alerts || []).filter((a) => !state.skippedIds?.has(a.id));
+  if (state.filterVehicle) {
+    list = list.filter((a) => a.vehicle_number === state.filterVehicle);
+  }
+  if (state.filterDedupe) {
+    const seen = new Set();
+    list = list.filter((a) => {
+      const key = `${a.vehicle_number}__${a.alert_type}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+  return list;
+}
+
+function renderClientTemplate(templateKey, alertObj) {
+  const pool = state.overview?.alert_templates || {};
+  const tpl = pool[templateKey] || pool.generic || alertObj.default_caption || "";
+  const mention = state.overview?.mapping?.mention || "@Team";
+  const vars = {
+    mention,
+    vehicle: alertObj.vehicle_number || "",
+    vehicle_number: alertObj.vehicle_number || "",
+    location: alertObj.location || "",
+    speed: alertObj.speed || "",
+    time: alertObj.incident_time || "",
+    alert_label: alertObj.alert_label || "Alert",
+  };
+  return tpl.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)).trim();
+}
+
+function applyCardTemplateSelection(templateKey, al, labelOverride = null) {
+  state.currentTemplateKey = templateKey;
+  state.currentIsFatigue = templateKey === "fatigue";
+  state.currentAlertLabel = labelOverride || al.alert_label;
+  document.querySelectorAll("#card-template-pills .tmpl-chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tkey === templateKey);
+  });
+  $("card-caption").value = renderClientTemplate(templateKey, al);
+}
+
+function renderTinderDeck() {
+  $("panel-tinder").classList.remove("hidden");
+  syncAlertFilterControls();
+  const alerts = getFilteredAlerts();
+  $("stat-posted").textContent = state.postedCount;
+  $("stat-queued").textContent = state.queue.length;
+  $("stat-skipped").textContent = state.skippedCount;
+
+  if (!alerts.length) {
+    $("swipe-card-wrap").classList.add("hidden");
+    $("deck-finished").classList.remove("hidden");
+    $("deck-progress").textContent = "0 / 0";
+    const totalFetched = (state.overview?.alerts || []).length;
+    const zeroMatch = totalFetched === 0;
+    if ($("deck-finished-badge")) {
+      $("deck-finished-badge").className = zeroMatch ? "tag tag-amber" : "tag tag-green";
+      $("deck-finished-badge").textContent = zeroMatch ? "0 ALERTS MATCH FILTERS" : "DECK COMPLETE";
+    }
+    if ($("deck-finished-title")) {
+      $("deck-finished-title").textContent = zeroMatch
+        ? "No Alerts Match Current Filters"
+        : "Filtered Out / Reviewed All Alerts";
+    }
+    if ($("deck-finished-sub")) {
+      const hTxt = state.filterPastHours ? `Past ${state.filterPastHours}h` : "All Time";
+      $("deck-finished-sub").textContent = zeroMatch
+        ? `0 alerts returned for ${hTxt}${state.filterHasMedia ? " + With Attachments" : ""}${state.filterUnack ? " + Unacknowledged" : ""}. Widen filters above or capture Snapshot View.`
+        : "No remaining unreviewed alerts in this filter view. Review again, change vehicle/dedupe filters, or save CRM.";
+    }
+    $("btn-reset-filters-inline")?.classList.toggle("hidden", !zeroMatch);
+    $("btn-open-snap-empty")?.classList.toggle("hidden", !!state.overview?.live_status?.all_offline);
+    $("btn-reopen-deck")?.classList.toggle("hidden", zeroMatch);
+    return;
+  }
+
+  $("btn-reset-filters-inline")?.classList.add("hidden");
+  $("btn-open-snap-empty")?.classList.add("hidden");
+  $("btn-reopen-deck")?.classList.remove("hidden");
+  if ($("deck-finished-badge")) {
+    $("deck-finished-badge").className = "tag tag-green";
+    $("deck-finished-badge").textContent = "DECK COMPLETE";
+  }
+  if ($("deck-finished-title")) $("deck-finished-title").textContent = "All Alerts Reviewed!";
+  if ($("deck-finished-sub")) $("deck-finished-sub").textContent = "Click below to review your queued posts & auto-filled CRM numbers before saving.";
+
+  if (state.deckIndex >= alerts.length) {
+    $("swipe-card-wrap").classList.add("hidden");
+    $("deck-finished").classList.remove("hidden");
+    $("deck-progress").textContent = `${alerts.length} / ${alerts.length}`;
+    return;
+  }
+
+  $("swipe-card-wrap").classList.remove("hidden");
+  $("deck-finished").classList.add("hidden");
+  $("deck-progress").textContent = `Alert ${state.deckIndex + 1} of ${alerts.length}`;
+
+  const al = alerts[state.deckIndex];
+  state.selectedThumbIdx = 0;
+  $("card-alert-badge").textContent = al.alert_label;
+  $("card-time-badge").textContent = al.incident_time || "—";
+  $("card-vehicle").textContent = al.vehicle_number;
+  $("card-speed").textContent = al.speed || "—";
+  $("card-driver").textContent = al.driver_name || "Unavailable";
+  $("card-location").textContent = al.location || "—";
+
+  // Count how many unreviewed alerts exist with the exact same vehicle + alert_type
+  const remainingSame = alerts.slice(state.deckIndex).filter(
+    (x) => x.vehicle_number === al.vehicle_number && x.alert_type === al.alert_type
+  ).length;
+  const repBadge = $("card-repeat-badge");
+  const skipSimBtn = $("btn-skip-similar");
+  if (remainingSame > 1) {
+    repBadge?.classList.remove("hidden");
+    if (repBadge) repBadge.textContent = `${remainingSame}× same alert`;
+    skipSimBtn?.classList.remove("hidden");
+    if (skipSimBtn) skipSimBtn.textContent = `Skip ${remainingSame - 1} repeats`;
+  } else {
+    repBadge?.classList.add("hidden");
+    skipSimBtn?.classList.add("hidden");
+  }
+
+  // Highlight initial template chip & populate caption
+  const initKey = al.template_key || "generic";
+  state.currentTemplateKey = initKey;
+  state.currentIsFatigue = !!al.is_fatigue;
+  state.currentAlertLabel = al.alert_label;
+  document.querySelectorAll("#card-template-pills .tmpl-chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tkey === initKey);
+  });
+  $("card-caption").value = al.default_caption || "";
+
+  const imgs = al.image_urls || [];
+  const vids = al.video_urls || [];
+  const mainImg = $("card-main-img");
+  const mainVid = $("card-main-video");
+  mainVid.pause();
+  mainVid.removeAttribute("src");
+  mainVid.classList.add("hidden");
+  mainImg.classList.remove("hidden");
+  mainImg.src = withApiBase(imgs[0] || "");
+
+  const thumbs = $("card-thumbs");
+  thumbs.innerHTML = "";
+  imgs.forEach((url, idx) => {
+    const t = document.createElement("div");
+    t.className = `thumb-item ${idx === 0 ? "active" : ""}`;
+    t.innerHTML = `<img src="${escapeAttr(withApiBase(url))}" />`;
+    t.onclick = () => {
+      state.selectedThumbIdx = idx;
+      mainVid.pause();
+      mainVid.classList.add("hidden");
+      mainImg.classList.remove("hidden");
+      mainImg.src = withApiBase(url);
+      thumbs.querySelectorAll(".thumb-item").forEach((el, i) => el.classList.toggle("active", i === idx));
+    };
+    thumbs.appendChild(t);
+  });
+
+  vids.forEach((vurl) => {
+    const vt = document.createElement("div");
+    vt.className = "thumb-item";
+    vt.style.cssText = "display:flex;align-items:center;justify-content:center;background:#171b22;font-weight:700;font-size:12px;color:#22c55e;";
+    vt.textContent = "▶ Clip";
+    vt.onclick = () => {
+      mainImg.classList.add("hidden");
+      mainVid.classList.remove("hidden");
+      mainVid.src = withApiBase(vurl);
+      mainVid.play().catch(() => {});
+      thumbs.querySelectorAll(".thumb-item").forEach((el) => el.classList.remove("active"));
+      vt.classList.add("active");
+    };
+    thumbs.appendChild(vt);
+  });
+}
+
+function animateSwipe(dir, cb) {
+  const card = $("swipe-card");
+  card.classList.add(dir === "left" ? "anim-left" : "anim-right");
+  setTimeout(() => {
+    card.classList.remove("anim-left", "anim-right");
+    cb();
+  }, 220);
+}
+
+function handleSkip() {
+  const alerts = getFilteredAlerts();
+  if (state.deckIndex >= alerts.length) return;
+  animateSwipe("left", () => {
+    state.skippedCount++;
+    state.deckIndex++;
+    renderTinderDeck();
+  });
+}
+
+async function handlePost() {
+  const alerts = getFilteredAlerts();
+  if (state.deckIndex >= alerts.length) return;
+  const al = alerts[state.deckIndex];
+  const caption = $("card-caption").value.trim();
+  const chosenImg = (al.image_urls && al.image_urls[state.selectedThumbIdx]) || (al.image_urls && al.image_urls[0]) || "";
+  const images = chosenImg ? [chosenImg] : [];
+  const usedFatigue = state.currentTemplateKey ? !!state.currentIsFatigue : !!al.is_fatigue;
+  const usedLabel = state.currentAlertLabel || al.alert_label;
+  const postKind = state.currentTemplateKey === "camera_misalignment" ? "camera_misalignment" : "whatsapp_alert";
+  if (postKind === "camera_misalignment") {
+    state.misalignedVehicles.add(al.vehicle_number);
+  }
+
+  if (state.settings.whatsapp_mode === "manual") {
+    await copyToClipboard(caption);
+    toast(`Copied message for ${al.vehicle_number}!`);
+    animateSwipe("right", () => {
+      state.postedCount++;
+      if (usedFatigue) state.fatiguePostedCount++;
+      state.deckIndex++;
+      updateDonePill();
+      renderTinderDeck();
+    });
+    return;
+  }
+
+  if (state.settings.post_mode === "queue") {
+    state.queue.push({
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      client: state.activeClient,
+      alert_id: al.id,
+      vehicle_number: al.vehicle_number,
+      alert_label: usedLabel,
+      is_fatigue: usedFatigue,
+      message: caption,
+      images,
+      kind: postKind,
+    });
+    if (usedFatigue) state.fatiguePostedCount++;
+    animateSwipe("right", () => {
+      state.deckIndex++;
+      updateDonePill();
+      renderTinderDeck();
+    });
+    toast(`Queued ${al.vehicle_number} (${usedLabel})`);
+    return;
+  }
+
+  // Instant Send / Stage & Confirm
+  try {
+    await executeWithConfirmFlow(
+      {
+        client: state.activeClient,
+        alert_id: al.id,
+        message: caption,
+        images,
+        kind: postKind,
+      },
+      async (res) => {
+        toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Sent to WhatsApp for ${al.vehicle_number}`);
+        await refreshOutboxCount();
+        animateSwipe("right", () => {
+          state.postedCount++;
+          if (usedFatigue) state.fatiguePostedCount++;
+          state.deckIndex++;
+          updateDonePill();
+          renderTinderDeck();
+        });
+      },
+    );
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+function renderQueueDrawer() {
+  const drawer = $("queue-drawer");
+  if (!state.queue.length) {
+    drawer.classList.add("hidden");
+    return;
+  }
+  drawer.classList.remove("hidden");
+  $("queue-count").textContent = state.queue.length;
+  const list = $("queue-list");
+  list.innerHTML = "";
+  state.queue.forEach((q, idx) => {
+    const row = document.createElement("div");
+    row.className = "queue-item";
+    row.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <strong>${escapeHtml(q.vehicle_number)}</strong> <span class="tag tag-amber">${escapeHtml(q.alert_label)}</span>
+        <div class="muted text-xs" style="margin-top:2px;">${escapeHtml(q.message)}</div>
+      </div>
+      <button class="btn btn-icon btn-sm" title="Remove">✕</button>
+    `;
+    row.querySelector("button").onclick = () => {
+      if (q.is_fatigue && state.fatiguePostedCount > 0) state.fatiguePostedCount--;
+      state.queue.splice(idx, 1);
+      updateDonePill();
+      renderTinderDeck();
+    };
+    list.appendChild(row);
+  });
+}
+
+// ---- MISALIGNMENT MODAL ----
+
+function openMisalignModal(vehicleNumber, caption, images) {
+  state.misalignPendingItem = { vehicleNumber, images: images || [] };
+  $("misalign-veh-label").textContent = vehicleNumber;
+  $("misalign-msg-input").value = caption || "";
+  $("modal-misalign").classList.remove("hidden");
+}
+
+async function confirmMisalign(sendWa) {
+  const info = state.misalignPendingItem;
+  if (!info) return;
+  state.misalignedVehicles.add(info.vehicleNumber);
+
+  if (sendWa) {
+    const msg = $("misalign-msg-input").value.trim();
+    if (state.settings.post_mode === "queue") {
+      state.queue.push({
+        id: `q_mis_${Date.now()}`,
+        client: state.activeClient,
+        vehicle_number: info.vehicleNumber,
+        alert_label: "Misaligned",
+        is_fatigue: false,
+        message: msg,
+        images: info.images,
+        kind: "camera_misalignment",
+      });
+      toast(`Flagged ${info.vehicleNumber} & queued WA alert`);
+    } else {
+      try {
+        await executeWithConfirmFlow(
+          {
+            client: state.activeClient,
+            message: msg,
+            images: info.images,
+            kind: "camera_misalignment",
+          },
+          async (res) => {
+            state.postedCount++;
+            toast(res.dry_run ? `[DRY RUN] Flagged & logged WA misalignment for ${info.vehicleNumber}` : `Sent misalignment alert for ${info.vehicleNumber}`);
+            await refreshOutboxCount();
+            updateDonePill();
+            if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
+          },
+        );
+      } catch (e) {
+        toast(e.message, "err");
+      }
+    }
+  } else {
+    toast(`Flagged ${info.vehicleNumber} as misaligned`);
+  }
+
+  $("modal-misalign").classList.add("hidden");
+  updateDonePill();
+  if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
+}
+
+// ---- CRM REVIEW MODAL ----
+
+function openCrmReviewModal() {
+  if (!state.overview || state.overview.needs_mapping) return;
+  const st = state.overview.live_status;
+  const misList = Array.from(state.misalignedVehicles);
+  const totalAlertsPosted = state.postedCount + state.queue.length;
+
+  $("crm-review-title").textContent = state.activeClient;
+  $("crm-inp-live").value = st.live;
+  $("crm-inp-alerts").value = totalAlertsPosted;
+  $("crm-inp-misaligned").value = misList.join(", ");
+
+  // Auto-pick exact CRM status rule
+  if (st.all_offline) {
+    $("crm-inp-status").value = "All Vehicles are Offline";
+  } else if (misList.length > 0) {
+    $("crm-inp-status").value = "Updated";
+  } else {
+    $("crm-inp-status").value = "No Misalignment";
+  }
+
+  const hasFatigue = state.fatiguePostedCount > 0;
+  $("crm-inp-fatigue").value = hasFatigue ? "Yes" : "No";
+  $("crm-inp-fatigue-count").value = hasFatigue ? state.fatiguePostedCount : "";
+  $("crm-inp-fatigue-count").disabled = !hasFatigue;
+  $("crm-inp-notes").value = "";
+
+  const warn = $("crm-queue-warning");
+  if (state.queue.length > 0) {
+    warn.classList.remove("hidden");
+    warn.textContent = `Note: You have ${state.queue.length} queued WhatsApp post(s). Saving will flush them first (${state.settings.dry_run ? "Dry-Run simulated" : "LIVE WhatsApp"}) and then save CRM.`;
+  } else {
+    warn.classList.add("hidden");
+  }
+
+  $("btn-crm-confirm-save").textContent = state.settings.dry_run
+    ? "Simulate CRM Save (Dry Run)"
+    : "Confirm & Save Live to CRM";
+
+  $("modal-crm-review").classList.remove("hidden");
+}
+
+async function submitCrmSave() {
+  try {
+    if (state.queue.length > 0) {
+      await flushWhatsAppQueue(state.queue);
+      state.postedCount += state.queue.length;
+      state.queue = [];
+    }
+
+    const form = {
+      liveVehicles: $("crm-inp-live").value,
+      status: $("crm-inp-status").value,
+      alertCount: $("crm-inp-alerts").value,
+      misalignVehicles: $("crm-inp-misaligned").value,
+      fatigue: $("crm-inp-fatigue").value,
+      fatigueCount: $("crm-inp-fatigue-count").value,
+      notes: $("crm-inp-notes").value,
+    };
+
+    let res;
+    if (state.settings.data_source === "live" && !state.settings.dry_run && state.connections.crm?.via === "chrome-bridge") {
+      const permit = state.crmSavePermits[`${state.slot}|${state.activeClient}`];
+      const crmBody = {
+        client: state.activeClient,
+        slot: state.slot,
+        ...form,
+        ...(permit ? { requestId: crypto.randomUUID(), saveToken: permit.token, recordVersion: permit.recordVersion } : {}),
+      };
+      const br = await bridgeFetch("/api/crm/update", "POST", crmBody);
+      if (!br.ok || !br.data?.success) {
+        throw new Error(br.data?.error || br.error || `CRM update failed (${br.status})`);
+      }
+      if (br.data.savePermit && state.slot !== null && state.slot !== undefined) {
+        state.crmSavePermits[`${state.slot}|${state.activeClient}`] = br.data.savePermit;
+      }
+      await api("/api/outbox/record", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "crm_update",
+          dry_run: false,
+          target: state.activeClient,
+          payload: crmBody,
+          result: `Saved live via Chrome Bridge (${br.data.updatedAt || "now"})`,
+        }),
+      });
+      res = { ok: true, dry_run: false };
+    } else {
+      res = await api("/api/crm/save", {
+        method: "POST",
+        body: JSON.stringify({
+          client: state.activeClient,
+          slot: state.slot,
+          form,
+        }),
+      });
+    }
+
+    $("modal-crm-review").classList.add("hidden");
+    toast(res.dry_run ? `[DRY RUN] Simulated CRM save for ${state.activeClient}` : `Saved ${state.activeClient} live to CRM!`);
+    await refreshOutboxCount();
+    await refreshClients();
+
+    // Auto-select next pending client
+    const nextPending = state.clients.find((c) => !c.status && c.client !== state.activeClient);
+    if (nextPending) {
+      selectClient(nextPending.client);
+    } else {
+      $("stage-active").classList.add("hidden");
+      $("stage-empty").classList.remove("hidden");
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+// ---- MAPPINGS / TEMPLATES / OUTBOX TABS ----
+
+async function loadMappingsTab() {
+  const data = await api("/api/mappings");
+  const tbody = $("mappings-tbody");
+  tbody.innerHTML = "";
+  Object.entries(data.clients || {}).forEach(([crmName, m]) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><input class="input input-sm m-crm" value="${escapeAttr(crmName)}" /></td>
+      <td><input class="input input-sm m-orgname" value="${escapeAttr(m.monitoring_org_name || "")}" /></td>
+      <td><input class="input input-sm m-orgid" value="${escapeAttr(m.org_id || "")}" placeholder="UUID" /></td>
+      <td><input class="input input-sm m-wa" value="${escapeAttr(m.whatsapp_group || "")}" placeholder="Group name (optional if link set)" /></td>
+      <td><input class="input input-sm m-walink" value="${escapeAttr(m.whatsapp_link || "")}" placeholder="https://chat.whatsapp.com/..." /></td>
+      <td><input class="input input-sm m-mention" value="${escapeAttr(m.mention || "@Team")}" /></td>
+      <td style="display:flex;gap:6px;">
+        <button class="btn btn-primary btn-sm btn-save-row">Save</button>
+        <button class="btn btn-danger btn-sm btn-del-row">✕</button>
+      </td>
+    `;
+    tr.querySelector(".btn-save-row").onclick = async () => {
+      await api("/api/mappings", {
+        method: "POST",
+        body: JSON.stringify({
+          crm_name: tr.querySelector(".m-crm").value,
+          monitoring_org_name: tr.querySelector(".m-orgname").value,
+          org_id: tr.querySelector(".m-orgid").value,
+          whatsapp_group: tr.querySelector(".m-wa").value,
+          whatsapp_link: tr.querySelector(".m-walink").value,
+          mention: tr.querySelector(".m-mention").value,
+        }),
+      });
+      toast("Mapping saved");
+      refreshClients();
+    };
+    tr.querySelector(".btn-del-row").onclick = async () => {
+      await api(`/api/mappings?crm_name=${encodeURIComponent(crmName)}`, { method: "DELETE" });
+      toast("Mapping removed");
+      loadMappingsTab();
+      refreshClients();
+    };
+    tbody.appendChild(tr);
+  });
+}
+
+async function loadTemplatesTab() {
+  const data = await api("/api/templates");
+  const t = data.templates || {};
+  const form = $("templates-form");
+  form.innerHTML = "";
+
+  const addGroup = (title, obj, category) => {
+    Object.entries(obj || {}).forEach(([key, val]) => {
+      const card = document.createElement("div");
+      card.className = "template-card";
+      card.innerHTML = `
+        <div class="label-row">
+          <strong>${escapeHtml(title)}: <code>${escapeHtml(key)}</code></strong>
+        </div>
+        <textarea class="input textarea tmpl-input" data-cat="${category}" data-key="${key}" rows="3">${escapeHtml(val)}</textarea>
+      `;
+      form.appendChild(card);
+    });
+  };
+
+  addGroup("Alert Message", t.alert_messages, "alert_messages");
+  addGroup("Status Message", t.status_messages, "status_messages");
+}
+
+async function saveTemplatesTab() {
+  const payload = { alert_messages: {}, status_messages: {} };
+  document.querySelectorAll(".tmpl-input").forEach((el) => {
+    payload[el.dataset.cat][el.dataset.key] = el.value;
+  });
+  await api("/api/templates", { method: "POST", body: JSON.stringify(payload) });
+  toast("Universal message templates saved!");
+}
+
+async function refreshOutboxCount() {
+  try {
+    const data = await api("/api/outbox");
+    $("outbox-badge").textContent = (data.items || []).length;
+  } catch {}
+}
+
+async function loadOutboxTab() {
+  const data = await api("/api/outbox");
+  const items = data.items || [];
+  $("outbox-badge").textContent = items.length;
+  const list = $("outbox-list");
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = `<div class="card panel muted">Outbox log is empty. Test a swipe or CRM review in Dry-Run mode to inspect generated payloads here.</div>`;
+    return;
+  }
+  items.forEach((it) => {
+    const div = document.createElement("div");
+    div.className = "outbox-item";
+    div.innerHTML = `
+      <div class="outbox-top">
+        <div>
+          <span class="tag ${it.dry_run ? "tag-amber" : "tag-green"}">${it.dry_run ? "DRY RUN" : "LIVE"}</span>
+          <span class="tag">${escapeHtml(it.kind)}</span>
+          <strong>${escapeHtml(it.target || it.client || "")}</strong>
+        </div>
+        <span class="muted text-xs">${escapeHtml(it.timestamp)} · ${escapeHtml(it.result || "")}</span>
+      </div>
+      <pre class="outbox-pre">${escapeHtml(it.message ? it.message : JSON.stringify(it.payload, null, 2))}</pre>
+    `;
+    list.appendChild(div);
+  });
+}
+
+// ---- BINDINGS ----
+
+function bindUI() {
+  // Nav Tabs
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".nav-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const tab = btn.dataset.tab;
+      ["deck", "mappings", "templates", "outbox"].forEach((v) => {
+        $(`view-${v}`).classList.toggle("hidden", v !== tab);
+      });
+      if (tab === "mappings") loadMappingsTab();
+      if (tab === "templates") loadTemplatesTab();
+      if (tab === "outbox") loadOutboxTab();
+    };
+  });
+
+  // Top toggles
+  $("btn-source-toggle").onclick = async () => {
+    const next = state.settings.data_source === "demo" ? "live" : "demo";
+    const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ data_source: next }) });
+    state.settings = data.settings;
+    renderTopControls();
+    toast(`Switched to ${next.toUpperCase()} data`);
+    state.activeClient = null;
+    $("stage-active").classList.add("hidden");
+    $("stage-empty").classList.remove("hidden");
+    await refreshClients();
+  };
+
+  $("btn-dryrun-toggle").onclick = async () => {
+    const next = !state.settings.dry_run;
+    if (!next && !confirm("Disable DRY RUN and enable LIVE WRITES? Real WhatsApp messages & CRM saves will execute!")) {
+      return;
+    }
+    const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ dry_run: next }) });
+    state.settings = data.settings;
+    renderTopControls();
+    toast(next ? "Dry-Run SAFE MODE enabled" : "LIVE WRITES enabled!", next ? "ok" : "warn");
+  };
+
+  // Post mode & WA mode
+  document.querySelectorAll("[data-postmode]").forEach((btn) => {
+    btn.onclick = async () => {
+      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ post_mode: btn.dataset.postmode }) });
+      state.settings = data.settings;
+      renderTopControls();
+    };
+  });
+
+  document.querySelectorAll("[data-wamode]").forEach((btn) => {
+    btn.onclick = async () => {
+      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ whatsapp_mode: btn.dataset.wamode }) });
+      state.settings = data.settings;
+      renderTopControls();
+    };
+  });
+
+  document.querySelectorAll("[data-waconfirm]").forEach((btn) => {
+    btn.onclick = async () => {
+      const next = btn.dataset.waconfirm === "true";
+      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ wa_confirm_mode: next }) });
+      state.settings = data.settings;
+      renderTopControls();
+      toast(next ? "Confirm First ON — stages in WhatsApp before sending" : "Auto Send ON — clicks Send automatically");
+    };
+  });
+
+  // Sidebar search & filters
+  $("client-search").oninput = (e) => { state.clientSearch = e.target.value; renderClientList(); };
+  document.querySelectorAll(".filter-pill").forEach((p) => {
+    p.onclick = () => {
+      document.querySelectorAll(".filter-pill").forEach((x) => x.classList.remove("active"));
+      p.classList.add("active");
+      state.clientFilter = p.dataset.filter;
+      renderClientList();
+    };
+  });
+  $("btn-refresh-clients").onclick = refreshClients;
+
+  // Inline unmapped save
+  $("btn-save-inline-mapping").onclick = async () => {
+    const sel = $("map-org-select");
+    const opt = sel.options[sel.selectedIndex];
+    await api("/api/mappings", {
+      method: "POST",
+      body: JSON.stringify({
+        crm_name: $("map-crm-name").value,
+        org_id: sel.value,
+        monitoring_org_name: opt?.dataset?.name || $("map-crm-name").value,
+        whatsapp_group: $("map-wa-group").value,
+        whatsapp_link: $("map-wa-link")?.value || "",
+        mention: $("map-mention").value,
+      }),
+    });
+    toast("Mapping saved! Loading client...");
+    await refreshClients();
+    selectClient(state.activeClient);
+  };
+
+  // Offline panel buttons
+  $("btn-offline-copy").onclick = () => copyToClipboard($("offline-message-input").value);
+  $("btn-offline-send").onclick = async () => {
+    try {
+      await executeWithConfirmFlow(
+        {
+          client: state.activeClient,
+          message: $("offline-message-input").value,
+          kind: "all_offline",
+        },
+        async (res) => {
+          toast(res.dry_run ? "[DRY RUN] Logged offline WA message" : "Sent offline message to WA!");
+          await refreshOutboxCount();
+          openCrmReviewModal();
+        },
+      );
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("btn-offline-skip").onclick = openCrmReviewModal;
+
+  // Snapshots panel buttons & Alert Deck / Snapshot View switcher
+  $("btn-toggle-snapshot-view").onclick = () => {
+    if (!state.overview || state.overview.needs_mapping || state.overview.live_status?.all_offline) return;
+    const snapVisible = !$("panel-snapshots").classList.contains("hidden");
+    if (snapVisible && (state.overview.alerts || []).length > 0) {
+      $("panel-snapshots").classList.add("hidden");
+      $("btn-toggle-snapshot-view").textContent = "📸 Snapshot View";
+      renderTinderDeck();
+    } else {
+      $("panel-tinder").classList.add("hidden");
+      renderSnapshotPanel(state.overview, { autoCapture: true });
+    }
+  };
+  $("btn-back-to-deck").onclick = () => {
+    $("panel-snapshots").classList.add("hidden");
+    if ($("btn-toggle-snapshot-view")) $("btn-toggle-snapshot-view").textContent = "📸 Snapshot View";
+    renderTinderDeck();
+  };
+  if ($("btn-show-alerts-filters")) {
+    $("btn-show-alerts-filters").onclick = () => {
+      $("panel-snapshots").classList.add("hidden");
+      renderTinderDeck();
+    };
+  }
+  document.querySelectorAll("[data-snapch]").forEach((btn) => {
+    btn.onclick = () => {
+      state.snapshotChannel = btn.dataset.snapch || "ADAS";
+      document.querySelectorAll("[data-snapch]").forEach((b) => b.classList.toggle("active", b === btn));
+      // Smart default: when picking All Cameras (up to 3 cams/vehicle), default to 3 vehicles (<=9 feeds) if currently at 6+
+      if (state.snapshotChannel === "ALL" && state.snapshotMaxVehicles > 4) {
+        state.snapshotMaxVehicles = 3;
+        if ($("snap-max-vehicles")) $("snap-max-vehicles").value = "3";
+      }
+      state.snapshotComposite = null;
+      captureLiveSnapshotView();
+    };
+  });
+  if ($("snap-max-vehicles")) {
+    $("snap-max-vehicles").onchange = (e) => {
+      state.snapshotMaxVehicles = parseInt(e.target.value, 10) || 6;
+      state.snapshotComposite = null;
+      captureLiveSnapshotView();
+    };
+  }
+  $("btn-capture-snapshots").onclick = captureLiveSnapshotView;
+  $("btn-allclear-copy").onclick = () => copyToClipboard($("allclear-message-input").value);
+  $("btn-allclear-send").onclick = async () => {
+    if (!canPostSnapshotView()) {
+      toast("Cannot post while cameras are Connecting or unloaded — wait for Snapshot View to complete!", "err");
+      return;
+    }
+    try {
+      const imgs = state.snapshotComposite?.image_url
+        ? [state.snapshotComposite.image_url]
+        : state.snapshots.map((s) => s.image_url).filter(Boolean);
+      const hasAlerts = (state.overview?.alerts || []).length > 0;
+      await executeWithConfirmFlow(
+        {
+          client: state.activeClient,
+          message: $("allclear-message-input").value,
+          images: imgs,
+          kind: hasAlerts ? "fleet_snapshot_summary" : "all_clear_snapshot",
+        },
+        async (res) => {
+          toast(res.dry_run ? "[DRY RUN] Logged Snapshot View post" : "Sent Snapshot View to WA!");
+          await refreshOutboxCount();
+          if (!hasAlerts) {
+            openCrmReviewModal();
+          }
+        },
+      );
+    } catch (e) { toast(e.message, "err"); }
+  };
+
+  // Alert type filter chips + Cautio.ai time/attachments/ack/vehicle/dedupe controls
+  document.querySelectorAll(".chip[data-atype]").forEach((chip) => {
+    chip.onclick = () => {
+      const t = chip.dataset.atype;
+      if (t === "all") {
+        state.activeAlertTypes = new Set(["all"]);
+      } else {
+        state.activeAlertTypes.delete("all");
+        const num = Number(t);
+        if (state.activeAlertTypes.has(num)) state.activeAlertTypes.delete(num);
+        else state.activeAlertTypes.add(num);
+        if (state.activeAlertTypes.size === 0) state.activeAlertTypes.add("all");
+      }
+      syncAlertFilterControls();
+      const nextTypes = state.activeAlertTypes.has("all") ? [] : Array.from(state.activeAlertTypes);
+      api("/api/settings", { method: "POST", body: JSON.stringify({ default_alert_types: nextTypes }) }).catch(() => {});
+      if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
+    };
+  });
+
+  if ($("filter-past-hours")) {
+    $("filter-past-hours").onchange = (e) => {
+      state.filterPastHours = parseInt(e.target.value, 10);
+      api("/api/settings", { method: "POST", body: JSON.stringify({ past_hours: state.filterPastHours }) }).catch(() => {});
+      if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
+    };
+  }
+  if ($("filter-has-media")) {
+    $("filter-has-media").onclick = () => {
+      state.filterHasMedia = !state.filterHasMedia;
+      syncAlertFilterControls();
+      api("/api/settings", { method: "POST", body: JSON.stringify({ has_attachments: state.filterHasMedia }) }).catch(() => {});
+      if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
+    };
+  }
+  if ($("filter-unack")) {
+    $("filter-unack").onclick = () => {
+      state.filterUnack = !state.filterUnack;
+      syncAlertFilterControls();
+      api("/api/settings", { method: "POST", body: JSON.stringify({ unacknowledged_only: state.filterUnack }) }).catch(() => {});
+      if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
+    };
+  }
+  if ($("filter-vehicle")) {
+    $("filter-vehicle").onchange = (e) => {
+      state.filterVehicle = e.target.value;
+      state.deckIndex = 0;
+      renderTinderDeck();
+    };
+  }
+  if ($("filter-dedupe")) {
+    $("filter-dedupe").onclick = () => {
+      state.filterDedupe = !state.filterDedupe;
+      state.deckIndex = 0;
+      syncAlertFilterControls();
+      renderTinderDeck();
+      toast(state.filterDedupe ? "Showing 1 alert per vehicle + alert type" : "Showing all alerts (including repeats)");
+    };
+  }
+
+  // 1-click alert text template switcher on swipe card
+  document.querySelectorAll("#card-template-pills .tmpl-chip").forEach((btn) => {
+    btn.onclick = () => {
+      const al = getFilteredAlerts()[state.deckIndex];
+      if (!al) return;
+      applyCardTemplateSelection(btn.dataset.tkey, al, btn.dataset.label);
+      toast(`Switched caption to ${btn.dataset.label} template`);
+    };
+  });
+
+  if ($("btn-skip-similar")) {
+    $("btn-skip-similar").onclick = () => {
+      const alerts = getFilteredAlerts();
+      const cur = alerts[state.deckIndex];
+      if (!cur) return;
+      let removed = 0;
+      for (let i = state.deckIndex + 1; i < alerts.length; i++) {
+        const x = alerts[i];
+        if (x.vehicle_number === cur.vehicle_number && x.alert_type === cur.alert_type) {
+          state.skippedIds.add(x.id);
+          state.skippedCount++;
+          removed++;
+        }
+      }
+      renderTinderDeck();
+      if (removed > 0) toast(`Skipped ${removed} repeat ${cur.alert_label} alert(s) for ${cur.vehicle_number}`);
+    };
+  }
+
+  // Tinder buttons
+  $("btn-swipe-left").onclick = handleSkip;
+  $("btn-swipe-right").onclick = handlePost;
+  $("btn-copy-alert").onclick = () => copyToClipboard($("card-caption").value);
+  $("btn-reset-caption").onclick = () => {
+    const al = getFilteredAlerts()[state.deckIndex];
+    if (al) {
+      applyCardTemplateSelection(al.template_key || "generic", al, al.alert_label);
+      state.currentIsFatigue = !!al.is_fatigue;
+      $("card-caption").value = al.default_caption || "";
+    }
+  };
+  $("btn-flag-misaligned").onclick = () => {
+    const al = getFilteredAlerts()[state.deckIndex];
+    if (!al) return;
+    const img = (al.image_urls && al.image_urls[state.selectedThumbIdx]) || (al.image_urls && al.image_urls[0]) || "";
+    openMisalignModal(al.vehicle_number, al.misalign_caption, img ? [img] : []);
+  };
+  $("btn-reopen-deck").onclick = () => { state.deckIndex = 0; renderTinderDeck(); };
+  if ($("btn-reset-filters-inline")) {
+    $("btn-reset-filters-inline").onclick = async () => {
+      state.activeAlertTypes = new Set(["all"]);
+      state.filterPastHours = 24;
+      state.filterHasMedia = true;
+      state.filterUnack = false;
+      state.filterVehicle = "";
+      syncAlertFilterControls();
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ default_alert_types: [], past_hours: 24, has_attachments: true, unacknowledged_only: false }),
+      }).catch(() => {});
+      if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
+    };
+  }
+  if ($("btn-open-snap-empty")) {
+    $("btn-open-snap-empty").onclick = () => {
+      $("panel-tinder").classList.add("hidden");
+      if (state.overview) renderSnapshotPanel(state.overview, { autoCapture: true });
+    };
+  }
+  $("btn-done-client").onclick = openCrmReviewModal;
+  $("btn-finish-to-crm").onclick = openCrmReviewModal;
+
+  $("btn-flush-queue").onclick = async () => {
+    if (!state.queue.length) return;
+    const res = await flushWhatsAppQueue(state.queue);
+    state.postedCount += state.queue.length;
+    state.queue = [];
+    updateDonePill();
+    renderTinderDeck();
+    await refreshOutboxCount();
+    toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Sent ${res.sent} queued posts to WA!`);
+  };
+
+  // Misalignment modal
+  $("btn-misalign-flag-only").onclick = () => confirmMisalign(false);
+  $("btn-misalign-post").onclick = () => confirmMisalign(true);
+
+  // CRM review modal
+  $("crm-inp-fatigue").onchange = (e) => {
+    const yes = e.target.value === "Yes";
+    $("crm-inp-fatigue-count").disabled = !yes;
+    if (!yes) $("crm-inp-fatigue-count").value = "";
+  };
+  $("btn-crm-confirm-save").onclick = submitCrmSave;
+
+  // Modals close
+  document.querySelectorAll(".close-modal").forEach((b) => {
+    b.onclick = () => $(b.dataset.close).classList.add("hidden");
+  });
+  $("btn-connections").onclick = () => {
+    if ($("inp-backend-url")) $("inp-backend-url").value = getApiBase() || window.location.origin;
+    refreshHealth();
+    $("modal-connections").classList.remove("hidden");
+  };
+  if ($("btn-backend-save")) {
+    $("btn-backend-save").onclick = async () => {
+      const val = ($("inp-backend-url")?.value || "").trim().replace(/\/+$/, "");
+      if (val && val !== window.location.origin) localStorage.setItem("cautio_api_base", val);
+      else localStorage.removeItem("cautio_api_base");
+      toast(`Backend set to ${getApiBase() || window.location.origin}`);
+      await refreshHealth();
+      await refreshClients();
+    };
+  }
+  if ($("btn-backend-local")) {
+    $("btn-backend-local").onclick = async () => {
+      localStorage.setItem("cautio_api_base", "http://127.0.0.1:8765");
+      if ($("inp-backend-url")) $("inp-backend-url").value = "http://127.0.0.1:8765";
+      toast("Backend reset to http://127.0.0.1:8765");
+      await refreshHealth();
+      await refreshClients();
+    };
+  }
+
+  // Connections actions
+  $("btn-crm-token").onclick = async () => {
+    try {
+      await api("/api/connect/crm/token", {
+        method: "POST",
+        body: JSON.stringify({ token: $("inp-crm-token").value }),
+      });
+      $("inp-crm-token").value = "";
+      toast("CRM session token attached (shared with Chrome)!");
+      await refreshHealth();
+      await refreshClients();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("btn-crm-login").onclick = async () => {
+    try {
+      await api("/api/connect/crm/login", {
+        method: "POST",
+        body: JSON.stringify({ empId: $("inp-crm-empid").value, password: $("inp-crm-pass").value }),
+      });
+      toast("CRM connected!");
+      await refreshHealth();
+      await refreshClients();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("btn-crm-logout").onclick = async () => {
+    await api("/api/connect/crm/logout", { method: "POST" });
+    toast("CRM logged out");
+    await refreshHealth();
+  };
+  $("btn-cautio-login").onclick = async () => {
+    try {
+      const res = await api("/api/connect/cautio/login", {
+        method: "POST",
+        body: JSON.stringify({ username: $("inp-cautio-user").value, password: $("inp-cautio-pass").value }),
+      });
+      toast(res.connected ? "Cautio AI authenticated!" : "Opened Cautio AI browser window — finish login there, then click Check.");
+      await refreshHealth();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("btn-cautio-check").onclick = refreshHealth;
+  $("btn-wa-open").onclick = async () => {
+    try {
+      if (state.bridgeAvailable) {
+        await bridgeCall("CAUTIO_BRIDGE_WA_OPEN");
+        toast("Switched to Chrome WhatsApp Web tab — refresh it once if newly reloaded.");
+        setTimeout(refreshHealth, 800);
+        return;
+      }
+      const res = await api("/api/connect/whatsapp/open", { method: "POST" });
+      toast(res.connected ? "WhatsApp Web connected!" : "Opened WhatsApp Web — scan QR in Chromium, then click Check Status.");
+      await refreshHealth();
+    } catch (e) { toast(e.message, "err"); }
+  };
+  $("btn-wa-check").onclick = refreshHealth;
+  $("btn-wa-analyse").onclick = async () => {
+    const out = $("wa-analyse-out");
+    out.classList.remove("hidden");
+    out.textContent = "Inspecting live WhatsApp Web tab UI...";
+    try {
+      let rep;
+      if (state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge") {
+        rep = await bridgeCall("CAUTIO_BRIDGE_WA_ANALYSE", {}, 10000);
+        await reportWaTelemetry(rep);
+      } else {
+        rep = await api("/api/whatsapp/analyse");
+      }
+      out.textContent = JSON.stringify({
+        activeChatTitle: rep.activeChatTitle,
+        mediaPreviewOpen: rep.mediaPreviewOpen,
+        footerButtons: rep.footerButtons,
+        fileInputs: rep.fileInputs,
+        sendCandidates: rep.sendCandidates,
+      }, null, 2);
+      toast("WhatsApp UI snapshot saved!");
+    } catch (e) {
+      out.textContent = `Analyse failed: ${e.message}`;
+      toast(e.message, "err");
+    }
+  };
+
+  // WhatsApp Staged Confirmation Modal
+  const closeWaConfirm = () => {
+    state.pendingWaConfirm = null;
+    $("modal-wa-confirm").classList.add("hidden");
+  };
+  $("btn-wa-confirm-close").onclick = closeWaConfirm;
+  $("btn-wa-confirm-cancel").onclick = closeWaConfirm;
+  $("btn-wa-confirm-send").onclick = async () => {
+    const pending = state.pendingWaConfirm;
+    if (!pending) return;
+    const btn = $("btn-wa-confirm-send");
+    btn.disabled = true;
+    btn.textContent = "Sending...";
+    try {
+      const res = await dispatchWhatsAppPost({ ...pending.postParams, action: "confirm" });
+      closeWaConfirm();
+      await pending.onCompleted(res);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "🚀 Confirm & Send Now";
+      toast(e.message, "err");
+    }
+  };
+  $("btn-wa-confirm-manual").onclick = async () => {
+    const pending = state.pendingWaConfirm;
+    if (!pending) return;
+    const { postParams, stageRes, onCompleted } = pending;
+    await api("/api/outbox/record", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: postParams.kind || "whatsapp_alert",
+        dry_run: false,
+        target: stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client,
+        client: postParams.client,
+        message: postParams.message,
+        images: postParams.images || [],
+        result: "Staged by Bridge, confirmed & sent manually in WhatsApp",
+      }),
+    });
+    closeWaConfirm();
+    await onCompleted({ ok: true, dry_run: false, manual: true });
+  };
+
+  // Mappings / Templates / Outbox buttons
+  $("btn-add-mapping-row").onclick = async () => {
+    const name = prompt("Enter exact CRM client name:");
+    if (!name) return;
+    await api("/api/mappings", {
+      method: "POST",
+      body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "@Team" }),
+    });
+    loadMappingsTab();
+    refreshClients();
+  };
+  $("btn-save-templates").onclick = saveTemplatesTab;
+  $("btn-refresh-outbox").onclick = loadOutboxTab;
+  $("btn-clear-outbox").onclick = async () => {
+    await api("/api/outbox", { method: "DELETE" });
+    loadOutboxTab();
+    refreshOutboxCount();
+  };
+
+  // Keyboard shortcuts for Tinder deck
+  document.addEventListener("keydown", (e) => {
+    if (!$("modal-wa-confirm").classList.contains("hidden")) {
+      if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled) {
+        e.preventDefault();
+        $("btn-wa-confirm-send").click();
+      } else if (e.key === "Escape") {
+        $("btn-wa-confirm-cancel").click();
+      }
+      return;
+    }
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if ($("panel-tinder").classList.contains("hidden")) return;
+    if (!$("modal-crm-review").classList.contains("hidden") || !$("modal-misalign").classList.contains("hidden")) return;
+
+    if (e.key === "ArrowLeft") { e.preventDefault(); handleSkip(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); handlePost(); }
+    else if (e.key.toLowerCase() === "m") { e.preventDefault(); $("btn-flag-misaligned").click(); }
+    else if (e.key.toLowerCase() === "c") { e.preventDefault(); $("btn-copy-alert").click(); }
+  });
+}
+
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied to clipboard!");
+  } catch {
+    toast("Clipboard copy blocked — select & copy manually", "warn");
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function escapeAttr(str) {
+  return escapeHtml(str).replaceAll("'", "&#39;");
+}
+
+boot();

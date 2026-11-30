@@ -1,0 +1,12 @@
+{
+  "_comment": "Copy to config/clients.json and populate your CRM client -> Cautio org_id + WhatsApp group/link mapping",
+  "clients": {
+    "Example Travels": {
+      "monitoring_org_name": "Example Travels",
+      "org_id": "00000000-0000-0000-0000-000000000000",
+      "whatsapp_group": "Example Travels <> Cautio",
+      "whatsapp_link": "https://chat.whatsapp.com/REPLACE_WITH_INVITE_CODE",
+      "mention": "@Team"
+    }
+  }
+}

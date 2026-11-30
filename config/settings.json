@@ -1,0 +1,16 @@
+{
+  "dry_run": false,
+  "data_source": "live",
+  "post_mode": "instant",
+  "whatsapp_mode": "auto",
+  "wa_confirm_mode": true,
+  "past_hours": 2,
+  "has_attachments": true,
+  "unacknowledged_only": false,
+  "acknowledge_on_post": false,
+  "default_alert_types": [
+    4,
+    5,
+    6
+  ]
+}

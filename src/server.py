@@ -1,0 +1,679 @@
+"""
+Cautio Fleet Command — Local Web Server & API Router
+Serves the Tinder-style Fleet UI, cached images, and REST endpoints for step-by-step testing.
+"""
+
+import json
+import mimetypes
+import os
+import posixpath
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from src.config import ConfigStore, BASE_DIR, CACHE_DIR
+from src.bridge_hub import bridge_hub
+from src.crm_client import CrmClient
+from src.cautio_client import CautioClient, cache_remote_image
+from src.whatsapp_client import WhatsAppClient
+from src.demo_data import build_demo_dataset
+from src.logger import log
+
+WEB_DIR = os.path.join(BASE_DIR, "web")
+os.makedirs(WEB_DIR, exist_ok=True)
+
+crm = CrmClient()
+cautio = CautioClient()
+whatsapp = WhatsAppClient()
+
+# Keep in-memory demo edits during a session so demo CRM saves update the sidebar list immediately
+_demo_cache = None
+_DEMO_ORG_MAP = {
+    "BABA travels": "019d6d54-3752-76cd-9671-5fdd23584e1d",
+    "EZY FLEET": "demo-org-ezy",
+    "Vaishali Travels": "demo-org-vaishali",
+    "PSS Transport": "demo-org-pss",
+}
+
+
+def _get_demo():
+    global _demo_cache
+    if _demo_cache is None:
+        _demo_cache = build_demo_dataset()
+    return _demo_cache
+
+
+def _resolve_mapping(client_name: str, is_demo: bool) -> dict | None:
+    mapping = ConfigStore.find_client_mapping(client_name)
+    if is_demo:
+        if mapping and mapping.get("org_id"):
+            return mapping
+        demo_org_id = _DEMO_ORG_MAP.get(client_name)
+        if demo_org_id:
+            return {
+                **(mapping or {"crm_name": client_name, "monitoring_org_name": client_name, "whatsapp_group": f"{client_name} <> Cautio", "mention": "@Team"}),
+                "org_id": demo_org_id,
+            }
+        return mapping
+    if mapping and (mapping.get("org_id") or "").startswith("demo-org-"):
+        return {**mapping, "org_id": ""}
+    return mapping
+
+
+class CautioRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        log.debug("HTTP %s - %s", self.address_string(), format % args)
+
+    def _send_cors_headers(self):
+        origin = self.headers.get("Origin") or "*"
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _send_json(self, payload: dict, status: int = 200):
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def _serve_file(self, root_dir: str, rel_path: str):
+        clean = posixpath.normpath("/" + rel_path).lstrip("/")
+        full_path = os.path.abspath(os.path.join(root_dir, clean))
+        if not full_path.startswith(os.path.abspath(root_dir)) or not os.path.isfile(full_path):
+            self._send_json({"error": "Not found"}, 404)
+            return
+        ctype, _ = mimetypes.guess_type(full_path)
+        with open(full_path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self._send_cors_headers()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _dispatch(self, fn):
+        try:
+            fn()
+        except Exception as exc:
+            log.exception(f"Request handler failed: {exc}")
+            try:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+            except Exception:
+                pass
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        self._dispatch(self._do_GET)
+
+    def do_POST(self):
+        self._dispatch(self._do_POST)
+
+    def do_DELETE(self):
+        self._dispatch(self._do_DELETE)
+
+    def _do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        if path == "/" or path == "/index.html":
+            return self._serve_file(WEB_DIR, "index.html")
+        if path.startswith("/static/"):
+            return self._serve_file(WEB_DIR, path[len("/static/"):])
+        if path.startswith("/cache/"):
+            return self._serve_file(CACHE_DIR, path[len("/cache/"):])
+
+        if path == "/api/image":
+            img_url = (qs.get("url") or [""])[0]
+            if not img_url.startswith(("http://", "https://")):
+                return self._send_json({"error": "Invalid image URL"}, 400)
+            web_u, local_p = cache_remote_image(img_url, subdir="alerts")
+            if local_p and os.path.isfile(local_p):
+                rel = os.path.relpath(local_p, CACHE_DIR)
+                return self._serve_file(CACHE_DIR, rel)
+            self.send_response(302)
+            self.send_header("Location", img_url)
+            self.end_headers()
+            return
+
+        if path == "/api/health":
+            crm_st = crm.status()
+            if not crm_st.get("connected"):
+                hub_crm = bridge_hub.peer_status("crm")
+                if hub_crm.get("connected"):
+                    crm_st = hub_crm
+            return self._send_json({
+                "ok": True,
+                "settings": ConfigStore.get_settings(),
+                "connections": {
+                    "crm": crm_st,
+                    "cautio": cautio.status(),
+                    "whatsapp": whatsapp.status(),
+                },
+            })
+
+        if path == "/api/settings":
+            return self._send_json({"ok": True, "settings": ConfigStore.get_settings()})
+
+        if path == "/api/templates":
+            return self._send_json({"ok": True, "templates": ConfigStore.get_messages()})
+
+        if path == "/api/mappings":
+            return self._send_json({"ok": True, "clients": ConfigStore.get_clients()})
+
+        if path == "/api/outbox":
+            return self._send_json({"ok": True, "items": ConfigStore.get_outbox()})
+
+        if path == "/api/connect/crm/status":
+            crm_st = crm.status()
+            if not crm_st.get("connected"):
+                hub_crm = bridge_hub.peer_status("crm")
+                if hub_crm.get("connected"):
+                    crm_st = hub_crm
+            return self._send_json({"ok": True, **crm_st})
+
+        if path == "/api/connect/cautio/status":
+            return self._send_json({"ok": True, **cautio.status()})
+
+        if path == "/api/connect/whatsapp/status":
+            return self._send_json({"ok": True, **whatsapp.status()})
+
+        if path == "/api/whatsapp/analyse":
+            res = whatsapp.analyse_ui()
+            return self._send_json(res, 200 if res.get("ok") else 400)
+
+        if path == "/api/orgs":
+            settings = ConfigStore.get_settings()
+            q = (qs.get("query") or [""])[0]
+            if settings.get("data_source") == "demo":
+                orgs = _get_demo()["orgs"]
+                if q:
+                    orgs = [o for o in orgs if q.lower() in o["display_name"].lower()]
+                return self._send_json({"ok": True, "items": orgs, "source": "demo"})
+            return self._send_json(cautio.list_organisations(q))
+
+        if path == "/api/clients":
+            return self._handle_get_clients()
+
+        if path == "/api/client/overview":
+            client_name = (qs.get("client") or [""])[0]
+            if "alert_types" in qs:
+                tokens = [x.strip() for v in qs["alert_types"] for x in v.split(",") if x.strip()]
+                if not tokens or any(t.lower() == "all" for t in tokens):
+                    alert_types = []
+                else:
+                    alert_types = [int(t) for t in tokens if t.isdigit()]
+            else:
+                alert_types = None
+            past_hours_raw = (qs.get("past_hours") or [""])[0]
+            past_hours = int(past_hours_raw) if past_hours_raw.isdigit() else None
+            has_media_raw = (qs.get("has_media") or [""])[0].lower()
+            has_media = (has_media_raw == "true") if has_media_raw in ("true", "false") else None
+            unack_raw = (qs.get("unacknowledged") or [""])[0].lower()
+            unack = (unack_raw == "true") if unack_raw in ("true", "false") else None
+            return self._handle_client_overview(client_name, alert_types, past_hours=past_hours, has_media=has_media, unacknowledged=unack)
+
+        self._send_json({"error": "Endpoint not found"}, 404)
+
+    def _do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json()
+        except Exception as exc:
+            return self._send_json({"ok": False, "error": f"Invalid JSON: {exc}"}, 400)
+
+        if path == "/api/settings":
+            updated = ConfigStore.update_settings(body)
+            return self._send_json({"ok": True, "settings": updated})
+
+        if path == "/api/templates":
+            saved = ConfigStore.save_messages(body)
+            return self._send_json({"ok": True, "templates": saved})
+
+        if path == "/api/mappings":
+            crm_name = (body.get("crm_name") or "").strip()
+            if not crm_name:
+                return self._send_json({"ok": False, "error": "crm_name is required"}, 400)
+            saved = ConfigStore.upsert_client(crm_name, body)
+            return self._send_json({"ok": True, "crm_name": crm_name, "mapping": saved})
+
+        if path == "/api/connect/crm/login":
+            res = crm.login(body.get("empId", ""), body.get("password", ""))
+            return self._send_json(res, 200 if res.get("ok") else 400)
+
+        if path == "/api/connect/crm/token":
+            res = crm.set_token(body.get("token", ""))
+            return self._send_json(res, 200 if res.get("ok") else 400)
+
+        if path == "/api/connect/crm/logout":
+            return self._send_json(crm.logout())
+
+        if path == "/api/clients/enrich":
+            norm = crm.normalize_clients_payload(body)
+            return self._send_json({
+                "ok": True,
+                "source": "chrome-bridge",
+                "slot": norm.get("slot"),
+                "clients": self._enrich_clients(norm["clients"], is_demo=False),
+            })
+
+        if path == "/api/outbox/record":
+            rec = ConfigStore.append_outbox(body)
+            return self._send_json({"ok": True, "outbox": rec})
+
+        if path == "/api/bridge/poll":
+            task = bridge_hub.poll(
+                peer_id=str(body.get("peer_id") or "default"),
+                has_crm=bool(body.get("has_crm")),
+                has_wa=bool(body.get("has_wa")),
+                crm_user=body.get("crm_user"),
+                wa_state=str(body.get("wa_state") or ""),
+                wait_seconds=10.0,
+            )
+            return self._send_json({"ok": True, "task": task})
+
+        if path == "/api/bridge/reply":
+            accepted = bridge_hub.submit_reply(str(body.get("id") or ""), body.get("result") or {})
+            return self._send_json({"ok": accepted})
+
+        if path == "/api/connect/cautio/login":
+            res = cautio.open_login(body.get("username", ""), body.get("password", ""))
+            return self._send_json({"ok": bool(res.get("connected")), **res})
+
+        if path == "/api/connect/whatsapp/open":
+            res = whatsapp.open_for_qr()
+            return self._send_json({"ok": True, **res})
+
+        if path == "/api/client/snapshots":
+            return self._handle_capture_snapshots(body)
+
+        if path == "/api/whatsapp/send":
+            return self._handle_wa_send(body)
+
+        if path == "/api/whatsapp/analyse":
+            res = whatsapp.analyse_ui()
+            return self._send_json(res, 200 if res.get("ok") else 400)
+
+        if path == "/api/whatsapp/ui-report":
+            whatsapp._save_ui_analysis(body)
+            if body.get("error"):
+                log.warning(f"Chrome WA Bridge error logged: {body.get('error')}")
+            return self._send_json({"ok": True})
+
+        if path == "/api/whatsapp/flush-queue":
+            return self._handle_wa_flush(body)
+
+        if path == "/api/crm/save":
+            return self._handle_crm_save(body)
+
+        if path == "/api/demo/reset":
+            global _demo_cache
+            _demo_cache = build_demo_dataset()
+            return self._send_json({"ok": True})
+
+        self._send_json({"error": "Endpoint not found"}, 404)
+
+    def _do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+
+        if path == "/api/outbox":
+            ConfigStore.clear_outbox()
+            return self._send_json({"ok": True})
+
+        if path == "/api/mappings":
+            crm_name = (qs.get("crm_name") or [""])[0]
+            ConfigStore.delete_client(crm_name)
+            return self._send_json({"ok": True})
+
+        self._send_json({"error": "Endpoint not found"}, 404)
+
+    # ---- Handlers ----
+
+    def _enrich_clients(self, clients: list[dict], is_demo: bool) -> list[dict]:
+        enriched = []
+        for c in clients:
+            mapping = _resolve_mapping(c["client"], is_demo)
+            enriched.append({
+                **c,
+                "mapped": bool(mapping and mapping.get("org_id")),
+                "mapping": mapping,
+            })
+        return enriched
+
+    def _handle_get_clients(self):
+        settings = ConfigStore.get_settings()
+        is_demo = settings.get("data_source") == "demo"
+        if is_demo:
+            demo = _get_demo()
+            clients = demo["clients"]
+            slot = demo["slot"]
+            source = "demo"
+        else:
+            res = crm.fetch_clients()
+            if not res.get("ok") and bridge_hub.peer_status("crm").get("connected"):
+                br = bridge_hub.enqueue_and_wait("crm", {"path": "/api/clients/current", "method": "GET"}, timeout=20.0)
+                if br.get("ok") and isinstance(br.get("data"), dict):
+                    res = crm.normalize_clients_payload(br["data"])
+                else:
+                    res = {"ok": False, "error": br.get("error") or f"CRM Bridge HTTP {br.get('status')}"}
+            if not res.get("ok"):
+                return self._send_json(res, 401 if res.get("reason") else 400)
+            clients = res["clients"]
+            slot = res.get("slot")
+            source = "live"
+
+        return self._send_json({
+            "ok": True,
+            "source": source,
+            "slot": slot,
+            "clients": self._enrich_clients(clients, is_demo),
+        })
+
+    def _handle_client_overview(
+        self,
+        client_name: str,
+        alert_types: list[int] | None,
+        past_hours: int | None = None,
+        has_media: bool | None = None,
+        unacknowledged: bool | None = None,
+    ):
+        if not client_name:
+            return self._send_json({"ok": False, "error": "client parameter required"}, 400)
+
+        settings = ConfigStore.get_settings()
+        is_demo = settings.get("data_source") == "demo"
+        mapping = _resolve_mapping(client_name, is_demo)
+
+        if not mapping or not mapping.get("org_id"):
+            orgs = _get_demo()["orgs"] if is_demo else (cautio.list_organisations().get("items") or [])
+            suggestion = ConfigStore.fuzzy_suggest_org(client_name, orgs)
+            return self._send_json({
+                "ok": True,
+                "needs_mapping": True,
+                "client": client_name,
+                "mapping": mapping,
+                "suggested_org": suggestion,
+                "orgs": orgs,
+            })
+
+        org_id = mapping["org_id"]
+        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+        active_alert_types = alert_types if alert_types is not None else settings.get("default_alert_types", [4, 5, 6])
+
+        active_past_hours = past_hours if past_hours is not None else int(settings.get("past_hours", 2))
+        active_has_media = has_media if has_media is not None else bool(settings.get("has_attachments", True))
+        active_unack = unacknowledged if unacknowledged is not None else bool(settings.get("unacknowledged_only", False))
+
+        if is_demo:
+            demo = _get_demo()
+            status = demo["status_by_org"].get(org_id, {
+                "total": 4, "running": 2, "idle": 1, "stopped": 0, "offline": 1, "low_network": 0,
+                "live": 3, "all_offline": False, "vehicles": [],
+            })
+            raw_alerts = demo["alerts_by_org"].get(org_id, [])
+            if active_alert_types:
+                alerts = [a for a in raw_alerts if a["alert_type"] in active_alert_types]
+            else:
+                alerts = raw_alerts
+            if active_has_media:
+                alerts = [a for a in alerts if (a.get("image_urls") or a.get("video_urls"))]
+            if active_unack:
+                alerts = [a for a in alerts if not a.get("acknowledged")]
+            source = "demo"
+        else:
+            status = cautio.get_org_live_status(org_id)
+            if not status.get("ok"):
+                return self._send_json(status, 400)
+            if status.get("all_offline"):
+                alerts = []
+            else:
+                al_res = cautio.get_org_alerts(
+                    org_id,
+                    past_hours=active_past_hours,
+                    has_media=active_has_media,
+                    alert_types=active_alert_types or None,
+                    unacknowledged_only=active_unack,
+                )
+                if not al_res.get("ok"):
+                    return self._send_json(al_res, 400)
+                alerts = al_res["items"]
+            source = "live"
+
+        # Pre-render caption for every alert + status messages using universal templates
+        rendered_alerts = []
+        for al in alerts:
+            caption = ConfigStore.render_message("alert_messages", al.get("template_key", "generic"), {
+                "mention": mention,
+                "vehicle": al.get("vehicle_number", ""),
+                "location": al.get("location", ""),
+                "speed": al.get("speed", ""),
+                "time": al.get("incident_time", ""),
+                "alert_label": al.get("alert_label", "Alert"),
+            })
+            misalign_caption = ConfigStore.render_message("alert_messages", "camera_misalignment", {
+                "mention": mention,
+                "vehicle": al.get("vehicle_number", ""),
+            })
+            rendered_alerts.append({
+                **al,
+                "default_caption": caption,
+                "misalign_caption": misalign_caption,
+            })
+
+        status_vars = {
+            "mention": mention,
+            "running": status.get("running", 0),
+            "idle": status.get("idle", 0),
+            "stopped": status.get("stopped", 0),
+            "offline": status.get("offline", 0),
+            "live": status.get("live", 0),
+            "total": status.get("total", 0),
+            "alert_count": len(rendered_alerts),
+        }
+
+        return self._send_json({
+            "ok": True,
+            "source": source,
+            "needs_mapping": False,
+            "client": client_name,
+            "mapping": mapping,
+            "live_status": status,
+            "alerts": rendered_alerts,
+            "applied_filters": {
+                "past_hours": active_past_hours,
+                "has_media": active_has_media,
+                "unacknowledged": active_unack,
+                "alert_types": active_alert_types,
+            },
+            "alert_templates": ConfigStore.get_messages().get("alert_messages", {}),
+            "templates_rendered": {
+                "all_offline": ConfigStore.render_message("status_messages", "all_offline", status_vars),
+                "all_clear": ConfigStore.render_message("status_messages", "all_clear", status_vars),
+                "alerts_summary": ConfigStore.render_message("status_messages", "alerts_summary", status_vars),
+            },
+        })
+
+    def _handle_capture_snapshots(self, body: dict):
+        client_name = body.get("client", "")
+        settings = ConfigStore.get_settings()
+        is_demo = settings.get("data_source") == "demo"
+        mapping = _resolve_mapping(client_name, is_demo)
+        if not mapping or not mapping.get("org_id"):
+            return self._send_json({"ok": False, "error": "Client org_id not mapped"}, 400)
+
+        org_id = mapping["org_id"]
+        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+
+        if settings.get("data_source") == "demo":
+            demo = _get_demo()
+            snaps = demo["snapshots_by_org"].get(org_id) or demo["snapshots_by_org"]["demo-org-vaishali"]
+            enriched = []
+            for s in snaps:
+                enriched.append({
+                    **s,
+                    "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
+                        "mention": mention,
+                        "vehicle": s["vehicle_number"],
+                    }),
+                })
+            return self._send_json({"ok": True, "source": "demo", "items": enriched})
+
+        vehicles = body.get("vehicles") or []
+        channel = (body.get("channel") or "ADAS").strip().upper()
+        max_vehicles = int(body.get("max_vehicles") or 6)
+        res = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles)
+        if not res.get("ok"):
+            return self._send_json(res, 400)
+        enriched = []
+        for s in res.get("items", []):
+            enriched.append({
+                **s,
+                "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
+                    "mention": mention,
+                    "vehicle": s.get("vehicle_number", ""),
+                }),
+            })
+        return self._send_json({
+            "ok": True,
+            "source": res.get("source", "live"),
+            "composite": res.get("composite"),
+            "items": enriched,
+        })
+
+    def _handle_wa_send(self, body: dict):
+        settings = ConfigStore.get_settings()
+        dry_run = bool(settings.get("dry_run", True))
+        client_name = body.get("client", "")
+        mapping = ConfigStore.find_client_mapping(client_name) or {}
+        group_name = body.get("whatsapp_group") or mapping.get("whatsapp_group") or ""
+        group_link = body.get("whatsapp_link") or mapping.get("whatsapp_link") or ""
+        action = (body.get("action") or "send").strip()
+
+        res = whatsapp.send(
+            group_name=group_name,
+            group_link=group_link,
+            text=body.get("message", ""),
+            image_urls=body.get("images", []),
+            client_name=client_name,
+            kind=body.get("kind", "whatsapp_alert"),
+            dry_run=dry_run,
+            action=action,
+        )
+        if res.get("ok") and action != "stage" and settings.get("acknowledge_on_post") and body.get("alert_id") and mapping.get("org_id") and settings.get("data_source") == "live":
+            cautio.acknowledge_alert(mapping["org_id"], body["alert_id"], dry_run=dry_run)
+        return self._send_json(res, 200 if res.get("ok") else 400)
+
+    def _handle_wa_flush(self, body: dict):
+        settings = ConfigStore.get_settings()
+        dry_run = bool(settings.get("dry_run", True))
+        items = body.get("items") or []
+        results = []
+        for item in items:
+            client_name = item.get("client", "")
+            mapping = ConfigStore.find_client_mapping(client_name) or {}
+            group_name = item.get("whatsapp_group") or mapping.get("whatsapp_group") or ""
+            group_link = item.get("whatsapp_link") or mapping.get("whatsapp_link") or ""
+            r = whatsapp.send(
+                group_name=group_name,
+                group_link=group_link,
+                text=item.get("message", ""),
+                image_urls=item.get("images", []),
+                client_name=client_name,
+                kind=item.get("kind", "whatsapp_alert"),
+                dry_run=dry_run,
+            )
+            results.append({"id": item.get("id"), **r})
+            if not r.get("ok"):
+                return self._send_json({"ok": False, "error": r.get("error"), "results": results}, 400)
+        return self._send_json({"ok": True, "dry_run": dry_run, "sent": len(results), "results": results})
+
+    def _handle_crm_save(self, body: dict):
+        settings = ConfigStore.get_settings()
+        dry_run = bool(settings.get("dry_run", True))
+        client_name = (body.get("client") or "").strip()
+        if not client_name:
+            return self._send_json({"ok": False, "error": "client is required"}, 400)
+
+        form_data = body.get("form") or {}
+        if settings.get("data_source") == "demo":
+            res = crm.update_client(client_name, form_data, slot=body.get("slot"), dry_run=True)
+            if res.get("ok"):
+                demo = _get_demo()
+                for c in demo["clients"]:
+                    if c["client"] == client_name:
+                        c["status"] = form_data.get("status", "Updated")
+                        c["liveVehicles"] = form_data.get("liveVehicles", "")
+                        c["alertCount"] = form_data.get("alertCount", "0")
+                        c["misalignVehicles"] = form_data.get("misalignVehicles", "")
+                        c["fatigue"] = form_data.get("fatigue", "No")
+                        c["fatigueCount"] = form_data.get("fatigueCount", "")
+                        c["lastUpdated"] = "Just now (Demo)"
+            return self._send_json({**res, "demo_mode": True})
+
+        if not dry_run and not crm.status().get("connected") and bridge_hub.peer_status("crm").get("connected"):
+            import uuid as _uuid
+            slot_val = body.get("slot") if body.get("slot") is not None else crm.current_slot
+            permit = crm.save_permits.get(f"{slot_val}|{client_name}")
+            crm_body = {
+                "client": client_name,
+                "slot": slot_val,
+                "liveVehicles": str(form_data.get("liveVehicles", "0")).strip(),
+                "status": str(form_data.get("status", "")).strip(),
+                "misalignVehicles": str(form_data.get("misalignVehicles", "")).strip(),
+                "alertCount": str(form_data.get("alertCount", "0")).strip(),
+                "fatigue": "Yes" if str(form_data.get("fatigue", "No")).strip().lower() == "yes" else "No",
+                "fatigueCount": str(form_data.get("fatigueCount", "")).strip(),
+                "notes": str(form_data.get("notes", "")).strip(),
+            }
+            if permit:
+                crm_body.update({"requestId": str(_uuid.uuid4()), "saveToken": permit.get("token"), "recordVersion": permit.get("recordVersion")})
+            br = bridge_hub.enqueue_and_wait("crm", {"path": "/api/crm/update", "method": "POST", "body": crm_body}, timeout=25.0)
+            if not br.get("ok") or not (br.get("data") or {}).get("success"):
+                return self._send_json({"ok": False, "error": (br.get("data") or {}).get("error") or br.get("error") or "CRM Bridge update failed"}, 400)
+            ConfigStore.append_outbox({
+                "kind": "crm_update",
+                "dry_run": False,
+                "target": client_name,
+                "payload": crm_body,
+                "result": f"Saved via Chrome CRM Bridge ({(br.get('data') or {}).get('updatedAt', 'now')})",
+            })
+            return self._send_json({"ok": True, "dry_run": False, "payload": crm_body})
+
+        res = crm.update_client(client_name, form_data, slot=body.get("slot"), dry_run=dry_run)
+        return self._send_json(res, 200 if res.get("ok") else 400)
+
+
+def start_server():
+    port = ConfigStore.APP_PORT
+    server = ThreadingHTTPServer(("127.0.0.1", port), CautioRequestHandler)
+    log.info(f"Cautio Fleet Command UI running at http://127.0.0.1:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

@@ -1,0 +1,904 @@
+// Runs inside the user's active https://web.whatsapp.com tab in Chrome
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const INVITE_MAP_KEY = "cautio_wa_invite_map_v1";
+
+function isVisible(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+async function waitForFn(fn, timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const val = fn();
+    if (val) return val;
+    await sleep(200);
+  }
+  return null;
+}
+
+function extractInviteCode(val) {
+  const s = String(val || "").trim();
+  if (!s) return "";
+  const m1 = s.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{8,})/i);
+  if (m1) return m1[1];
+  const m2 = s.match(/web\.whatsapp\.com\/accept\?[^#]*\bcode=([A-Za-z0-9_-]{8,})/i);
+  if (m2) return m2[1];
+  return "";
+}
+
+function loadInviteMap() {
+  try {
+    return JSON.parse(localStorage.getItem(INVITE_MAP_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveInviteTitle(code, title) {
+  if (!code || !title) return;
+  try {
+    const m = loadInviteMap();
+    m[code] = title;
+    localStorage.setItem(INVITE_MAP_KEY, JSON.stringify(m));
+  } catch {}
+}
+
+function getStatus() {
+  const chatList = document.querySelector('[aria-label="Chat list"], #pane-side, [data-testid="chat-list"]');
+  const qr = document.querySelector('canvas[aria-label*="Scan"], [data-ref]');
+  if (chatList) return { connected: true, state: "connected" };
+  if (qr) return { connected: false, state: "qr_needed" };
+  return { connected: false, state: "loading" };
+}
+
+function normalizeName(s) {
+  return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function titleMatches(actual, target) {
+  const a = normalizeName(actual);
+  const t = normalizeName(target);
+  if (!a || !t || extractInviteCode(target)) return false;
+  if (a === t) return true;
+  if (a.includes(t) || t.includes(a)) {
+    return Math.min(a.length, t.length) >= 4;
+  }
+  const ca = a.replace(/[^a-z0-9]/g, "");
+  const ct = t.replace(/[^a-z0-9]/g, "");
+  return ca.length >= 4 && ct.length >= 4 && (ca === ct || ca.includes(ct) || ct.includes(ca));
+}
+
+function getActiveChatTitle() {
+  const main = document.querySelector("#main");
+  if (!main) return "";
+  const header = main.querySelector("header");
+  if (!header) return "";
+  const candidates = [
+    ...header.querySelectorAll('[data-testid="conversation-info-header-chat-title"], span[title]'),
+    ...header.querySelectorAll('span[dir="auto"]'),
+  ];
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    const t = (el.getAttribute("title") || el.textContent || "").trim();
+    if (t && !/^(click here|tap here|online|typing|last seen|select messages)/i.test(t)) {
+      return t;
+    }
+  }
+  return "";
+}
+
+function getFileInputContext(input) {
+  const row =
+    input.closest('[role="menuitem"], [role="option"], li, [role="button"], button, label') ||
+    input.parentElement?.parentElement ||
+    input.parentElement;
+  const text = (
+    (row?.textContent || "") +
+    " " +
+    (row?.getAttribute?.("aria-label") || "") +
+    " " +
+    (input.getAttribute("aria-label") || "")
+  )
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  const icons = Array.from(row?.querySelectorAll?.("[data-icon]") || [])
+    .map((el) => (el.getAttribute("data-icon") || "").toLowerCase())
+    .join(" ");
+  return {
+    row,
+    text,
+    icons,
+    accept: (input.getAttribute("accept") || "").toLowerCase(),
+  };
+}
+
+function isDisallowedFileInput(ctx) {
+  const labelAndIcons = `${ctx.text} ${ctx.icons}`;
+  if (/sticker|avatar|profile|emoji|catalog|contact|poll|document|audio/.test(labelAndIcons)) {
+    return true;
+  }
+  if (ctx.accept === "*" || ctx.accept === "*/*") return true;
+  if (!ctx.accept.includes("image")) return true;
+  return false;
+}
+
+function analyseWhatsAppUI() {
+  const st = getStatus();
+  const rectSummary = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+
+  const footerButtons = Array.from(document.querySelectorAll('#main footer button, #main footer [role="button"]'))
+    .filter(isVisible)
+    .map((b) => {
+      const icon = b.querySelector("[data-icon]");
+      const svgTitle = b.querySelector("svg title")?.textContent?.trim() || "";
+      return {
+        tag: b.tagName,
+        role: b.getAttribute("role") || "",
+        ariaLabel: b.getAttribute("aria-label") || "",
+        title: b.getAttribute("title") || "",
+        dataIcon: icon ? icon.getAttribute("data-icon") : (b.getAttribute("data-icon") || ""),
+        svgTitle,
+        rect: rectSummary(b),
+      };
+    });
+
+  const fileInputs = Array.from(document.querySelectorAll('input[type="file"]')).map((i) => {
+    const ctx = getFileInputContext(i);
+    return {
+      accept: ctx.accept,
+      multiple: !!i.multiple,
+      inMain: !!i.closest("#main"),
+      inMenu: !!i.closest('[role="application"], [role="menu"], ul'),
+      rowText: ctx.text.slice(0, 80),
+      rowIcons: ctx.icons,
+      disallowed: isDisallowedFileInput(ctx),
+    };
+  });
+
+  const sendRaw = [
+    ...document.querySelectorAll('[aria-label*="send" i], [title*="send" i], [data-icon*="send" i]'),
+    ...Array.from(document.querySelectorAll("svg title"))
+      .filter((t) => /send/i.test(t.textContent || ""))
+      .map((t) => t.closest('button, [role="button"], svg') || t),
+  ];
+  const seenSend = new Set();
+  const sendCandidates = [];
+  for (const el of sendRaw) {
+    if (!el || seenSend.has(el) || !isVisible(el)) continue;
+    seenSend.add(el);
+    sendCandidates.push({
+      tag: el.tagName,
+      role: el.getAttribute("role") || "",
+      ariaLabel: el.getAttribute("aria-label") || "",
+      dataIcon: el.getAttribute("data-icon") || "",
+      inFooter: !!el.closest("footer"),
+      inMain: !!el.closest("#main"),
+      inDialog: !!el.closest('[role="dialog"], [aria-modal="true"]'),
+      rect: rectSummary(el),
+    });
+  }
+
+  const editables = Array.from(
+    document.querySelectorAll('input:not([type="hidden"]):not([type="file"]), div[contenteditable="true"], [role="textbox"]')
+  )
+    .filter(isVisible)
+    .map((el) => ({
+      tag: el.tagName,
+      ariaLabel: el.getAttribute("aria-label") || "",
+      placeholder: el.getAttribute("aria-placeholder") || el.getAttribute("placeholder") || "",
+      inSide: !!el.closest("#side"),
+      inFooter: !!el.closest("footer"),
+      textLen: (el.value ?? el.textContent ?? "").trim().length,
+      rect: rectSummary(el),
+    }));
+
+  return {
+    ok: true,
+    timestamp: new Date().toISOString(),
+    url: location.href,
+    status: st,
+    activeChatTitle: getActiveChatTitle(),
+    footerButtons,
+    fileInputs,
+    sendCandidates,
+    editables,
+    mediaPreviewOpen: isMediaPreviewOpen(),
+    hasCaptionBox: !!findMediaCaptionBox(),
+  };
+}
+
+async function analyseWhatsAppWithAttachProbe() {
+  const previewAlready = isMediaPreviewOpen();
+  if (!previewAlready) {
+    const attachBtn = findAttachButton();
+    if (attachBtn && !document.querySelector('[role="application"], [role="menu"] input[type="file"]')) {
+      attachBtn.click();
+      await sleep(550);
+      const report = analyseWhatsAppUI();
+      // Close the attach popup cleanly via Escape or toggling attach again
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      await sleep(200);
+      if (document.querySelector('[role="menu"] input[type="file"]')) {
+        attachBtn.click();
+      }
+      return report;
+    }
+  }
+  return analyseWhatsAppUI();
+}
+
+async function setInputValue(el, text) {
+  el.focus();
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(el, text);
+    else el.value = text;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return;
+  }
+
+  // ContentEditable / Lexical editor: clear cleanly first, wait microtask, paste ONCE, only insertText if empty
+  try {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    document.execCommand("selectAll", false, null);
+    document.execCommand("delete", false, null);
+  } catch {}
+  await sleep(70);
+
+  if (!text) return;
+
+  let pasteAccepted = false;
+  try {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    el.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt,
+      })
+    );
+    await sleep(160);
+    if ((el.textContent || "").trim().length > 0) {
+      pasteAccepted = true;
+    }
+  } catch {}
+
+  if (!pasteAccepted) {
+    document.execCommand("insertText", false, text);
+    await sleep(80);
+  }
+}
+
+function findSearchBox() {
+  const selectors = [
+    '#side div[contenteditable="true"][data-tab]',
+    '#side div[contenteditable="true"]',
+    '#side input[type="text"]',
+    '#side input[type="search"]',
+    '#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"])',
+    '#side [role="textbox"]',
+    '[aria-label*="Search input" i]',
+    '[aria-label*="Search or start" i][contenteditable="true"]',
+    '[aria-label*="Search or start" i] input',
+    '[aria-label*="Search" i][role="textbox"]',
+    'div[title*="Search input" i]',
+    'input[placeholder*="Search" i]',
+    '[data-testid*="search" i] [contenteditable="true"]',
+    '[data-testid*="search" i] input',
+    '[data-tab="3"][contenteditable="true"]',
+  ];
+  for (const sel of selectors) {
+    const matches = Array.from(document.querySelectorAll(sel));
+    const el = matches.find(isVisible);
+    if (el) return el;
+  }
+  const allCandidates = Array.from(
+    document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), div[contenteditable="true"], [role="textbox"]')
+  );
+  return allCandidates.find((el) => {
+    if (!isVisible(el)) return false;
+    if (el.closest("#main") || el.closest("footer")) return false;
+    const r = el.getBoundingClientRect();
+    return r.left < window.innerWidth * 0.55 && r.top >= 15 && r.top < 320 && r.width > 60;
+  }) || null;
+}
+
+function findVisibleChatSpan(groupName) {
+  const normTarget = normalizeName(groupName);
+  const compactTarget = normTarget.replace(/[^a-z0-9]/g, "");
+  if (!normTarget || extractInviteCode(groupName)) return null;
+
+  const spans = Array.from(document.querySelectorAll(
+    '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results"] span[title], [role="listitem"] span[title], [role="row"] span[title]'
+  )).filter(isVisible);
+
+  let found = spans.find((s) => normalizeName(s.getAttribute("title")) === normTarget);
+  if (!found && normTarget.length >= 4) {
+    found = spans.find((s) => normalizeName(s.getAttribute("title")).includes(normTarget));
+  }
+  if (!found && compactTarget.length >= 4) {
+    found = spans.find((s) => normalizeName(s.getAttribute("title")).replace(/[^a-z0-9]/g, "").includes(compactTarget));
+  }
+  return found || null;
+}
+
+async function clickChatSpan(span) {
+  const clickable = span.closest('[role="listitem"], [role="row"], [tabindex="-1"]') || span;
+  clickable.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  clickable.click();
+  await sleep(650);
+}
+
+async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
+  const st = getStatus();
+  if (!st.connected) return { ok: false, opened: false, state: st.state };
+
+  const stored = loadInviteMap();
+  const candidates = [cached_title, invite_code ? stored[invite_code] : "", group_name]
+    .map((x) => String(x || "").trim())
+    .filter((x) => x && !extractInviteCode(x));
+
+  const current = getActiveChatTitle();
+  for (const cand of candidates) {
+    if (titleMatches(current, cand)) {
+      return { ok: true, opened: true, title: current };
+    }
+  }
+
+  for (const cand of candidates) {
+    const span = findVisibleChatSpan(cand);
+    if (span) {
+      await clickChatSpan(span);
+      const openedTitle = getActiveChatTitle() || span.getAttribute("title") || cand;
+      if (invite_code && openedTitle) saveInviteTitle(invite_code, openedTitle);
+      return { ok: true, opened: true, title: openedTitle };
+    }
+  }
+
+  return { ok: false, opened: false };
+}
+
+async function resolveInviteLinkAndWait(inviteCode) {
+  await sleep(500);
+  const start = Date.now();
+  while (Date.now() - start < 16000) {
+    const modal = Array.from(
+      document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-animate-modal-popup="true"]')
+    ).find(isVisible);
+
+    if (modal) {
+      const txt = (modal.textContent || "").toLowerCase();
+      if (
+        /invite link.*(reset|invalid|expired|revoked)|couldn'?t join|unable to join|link is invalid|no longer active/.test(txt)
+      ) {
+        throw new Error("WhatsApp group invite link is invalid, expired, or was reset.");
+      }
+      const buttons = Array.from(modal.querySelectorAll('button, [role="button"]')).filter(isVisible);
+      const actionBtn = buttons.find((b) =>
+        /^(view group|join group|view chat|join chat|join)$/i.test((b.textContent || "").trim())
+      );
+      if (actionBtn) {
+        actionBtn.click();
+        await sleep(800);
+        continue;
+      }
+    }
+
+    const composer = document.querySelector('#main footer div[contenteditable="true"], #main footer [role="textbox"]');
+    if (!modal && composer && isVisible(composer)) {
+      await sleep(300);
+      const title = getActiveChatTitle();
+      if (inviteCode && title) saveInviteTitle(inviteCode, title);
+      return title;
+    }
+    await sleep(250);
+  }
+  throw new Error("Timed out opening WhatsApp group from invite link.");
+}
+
+async function openGroupChat(groupName) {
+  if (titleMatches(getActiveChatTitle(), groupName)) return;
+
+  const directSpan = findVisibleChatSpan(groupName);
+  if (directSpan) {
+    await clickChatSpan(directSpan);
+    return;
+  }
+
+  let searchBox = findSearchBox();
+  if (!searchBox) {
+    const triggerSelectors = [
+      '#side button[aria-label*="Search" i]',
+      '#side [data-icon*="search" i]',
+      'button[aria-label*="Search" i]',
+      '[data-icon="search"]',
+      '[data-icon="search-refreshed"]',
+      '[aria-label*="Search or start" i]',
+    ];
+    for (const sel of triggerSelectors) {
+      const trigger = Array.from(document.querySelectorAll(sel)).find(isVisible);
+      if (trigger) {
+        (trigger.closest("button, [role='button']") || trigger).click();
+        await sleep(350);
+        if (
+          document.activeElement &&
+          (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
+          !document.activeElement.closest("#main")
+        ) {
+          searchBox = document.activeElement;
+          break;
+        }
+        searchBox = findSearchBox();
+        if (searchBox) break;
+      }
+    }
+    if (!searchBox) {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", code: "Slash", ctrlKey: true, altKey: true, bubbles: true }));
+      await sleep(350);
+      if (
+        document.activeElement &&
+        (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
+        !document.activeElement.closest("#main")
+      ) {
+        searchBox = document.activeElement;
+      } else {
+        searchBox = await waitForFn(findSearchBox, 3500);
+      }
+    }
+  }
+  if (!searchBox) {
+    const allInputs = document.querySelectorAll('input, [contenteditable="true"], [role="textbox"]').length;
+    throw new Error(`WhatsApp search box not found (page inputs: ${allInputs}). Paste the WhatsApp Group Invite Link (https://chat.whatsapp.com/...) in Client Mapping to skip search!`);
+  }
+
+  const backBtn = document.querySelector(
+    '#side [aria-label="Cancel search" i], #side [data-icon="x-alt"], #side [data-icon="back"]'
+  );
+  if (backBtn && (searchBox.value || searchBox.textContent || "").trim()) {
+    backBtn.click();
+    await sleep(300);
+    searchBox = findSearchBox() || searchBox;
+  }
+
+  searchBox.click();
+  await sleep(150);
+  if (
+    document.activeElement &&
+    (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
+    !document.activeElement.closest("#main")
+  ) {
+    searchBox = document.activeElement;
+  }
+  await setInputValue(searchBox, groupName);
+  await sleep(1200);
+
+  const match = await waitForFn(() => findVisibleChatSpan(groupName), 4500);
+  if (!match) {
+    const visibleTitles = Array.from(document.querySelectorAll("span[title]"))
+      .filter(isVisible)
+      .map((s) => s.getAttribute("title"))
+      .filter(Boolean)
+      .slice(0, 6);
+    throw new Error(`WhatsApp group '${groupName}' not found (visible chats: ${visibleTitles.join(" | ") || "none"})`);
+  }
+
+  await clickChatSpan(match);
+}
+
+function findAttachButton() {
+  const selectors = [
+    '#main footer button[title="Attach" i]',
+    '#main footer button[aria-label="Attach" i]',
+    '#main footer button[aria-label="Add" i]',
+    '#main footer [data-icon="plus-rounded"]',
+    '#main footer [data-icon="plus"]',
+    '#main footer [data-icon="clip"]',
+    '#main footer [data-icon*="attach" i]',
+    'button[title="Attach" i]',
+    'button[aria-label="Attach" i]',
+    '[data-icon="plus-rounded"]',
+    '[data-icon="plus"]',
+    '[data-icon="clip"]',
+  ];
+  for (const sel of selectors) {
+    const el = Array.from(document.querySelectorAll(sel)).find(isVisible);
+    if (el) return el.closest("button, [role='button']") || el;
+  }
+  return null;
+}
+
+function findAnySendButton({ preferOutsideFooter = false } = {}) {
+  const candidates = [];
+  const add = (el) => {
+    if (!el || !isVisible(el)) return;
+    const btn = el.closest('button, [role="button"]') || el;
+    if (!isVisible(btn)) return;
+    if (!candidates.includes(btn)) candidates.push(btn);
+  };
+
+  const selectors = [
+    'button[aria-label="Send" i]',
+    '[role="button"][aria-label="Send" i]',
+    'div[aria-label="Send" i]',
+    'span[aria-label="Send" i]',
+    '[data-icon="send"]',
+    '[data-icon="wds-ic-send-filled"]',
+    '[data-icon="wds-ic-send"]',
+    '[data-icon="send-filled"]',
+    '[data-icon*="send" i]',
+  ];
+  for (const sel of selectors) {
+    document.querySelectorAll(sel).forEach(add);
+  }
+  document.querySelectorAll("svg title").forEach((t) => {
+    if (/send/i.test((t.textContent || "").trim())) add(t.closest("svg"));
+  });
+
+  if (!candidates.length) return null;
+  if (preferOutsideFooter) {
+    const outside = candidates.find((b) => !b.closest("#main footer"));
+    if (outside) return outside;
+  }
+  return candidates[candidates.length - 1];
+}
+
+function findMediaCaptionBox() {
+  const specific = Array.from(
+    document.querySelectorAll(
+      '[aria-label*="caption" i], [aria-placeholder*="caption" i], [data-placeholder*="caption" i]'
+    )
+  ).filter((el) => isVisible(el) && !el.closest("#side"));
+  if (specific.length) {
+    const editable = specific.find((el) => el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+    if (editable) return editable;
+    const nested = specific[0].querySelector('div[contenteditable="true"], [role="textbox"]');
+    if (nested && isVisible(nested)) return nested;
+  }
+
+  const editables = Array.from(document.querySelectorAll('div[contenteditable="true"], [role="textbox"]')).filter(
+    (el) => isVisible(el) && !el.closest("#side") && !el.closest("#main footer")
+  );
+  return editables[editables.length - 1] || null;
+}
+
+function isMediaPreviewOpen() {
+  if (findMediaCaptionBox()) return true;
+
+  const hasMediaTools = Array.from(
+    document.querySelectorAll('[aria-label*="Add file" i], [data-icon*="hd" i], [aria-label*="HD" i]')
+  ).some(isVisible);
+  if (hasMediaTools) return true;
+
+  const outsideSend = Array.from(
+    document.querySelectorAll('button[aria-label="Send" i], [role="button"][aria-label="Send" i], [data-icon*="send" i]')
+  ).some((el) => isVisible(el) && !el.closest("#main footer"));
+  const hasLargeBlobImg = Array.from(document.querySelectorAll('img[src^="blob:"]')).some((img) => {
+    if (!isVisible(img) || img.closest("#side")) return false;
+    const r = img.getBoundingClientRect();
+    return r.width > 90 && r.height > 60;
+  });
+  return outsideSend && hasLargeBlobImg;
+}
+
+function pickPhotosAndVideosInput(beforeInputs = []) {
+  const all = Array.from(document.querySelectorAll('input[type="file"]'));
+  const added = all.filter((i) => !beforeInputs.includes(i));
+  const ordered = [...added, ...all.filter((i) => !added.includes(i))];
+
+  const candidates = ordered
+    .map((input) => ({ input, ctx: getFileInputContext(input) }))
+    .filter(({ ctx }) => !isDisallowedFileInput(ctx));
+
+  // Priority 1: Menu row explicitly labeled Photos / Videos / Gallery / Media
+  const byLabel = candidates.find(
+    ({ ctx }) => /photo|photos|video|gallery|media/.test(ctx.text) || /photo|media|gallery|image/.test(ctx.icons)
+  );
+  if (byLabel) return byLabel.input;
+
+  // Priority 2: Accepts BOTH image and video (WhatsApp's Photos & Videos option)
+  const bothImgVid = candidates.find(({ ctx }) => ctx.accept.includes("image") && ctx.accept.includes("video"));
+  if (bothImgVid) return bothImgVid.input;
+
+  // Priority 3: Newly mounted non-webp image/* input
+  const cleanAdded = candidates.find(
+    ({ input, ctx }) => added.includes(input) && ctx.accept.includes("image/*") && !ctx.accept.includes("webp")
+  );
+  if (cleanAdded) return cleanAdded.input;
+
+  // Priority 4: Any non-excluded image/* without webp
+  const cleanAny = candidates.find(({ ctx }) => ctx.accept.includes("image/*") && !ctx.accept.includes("webp"));
+  return cleanAny?.input || null;
+}
+
+function findFooterComposer() {
+  const els = Array.from(
+    document.querySelectorAll('#main footer div[contenteditable="true"], #main footer [role="textbox"]')
+  );
+  return els.find(isVisible) || null;
+}
+
+function dataUrlToFile(dataUrl, filename) {
+  const parts = String(dataUrl).split(",");
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+  const bin = atob(parts[1] || "");
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new File([arr], filename, { type: mime });
+}
+
+async function attachImagesToWhatsApp(images) {
+  const dt = new DataTransfer();
+  images.forEach((imgDataUrl, idx) => {
+    dt.items.add(dataUrlToFile(imgDataUrl, `cautio_${idx + 1}.jpg`));
+  });
+
+  // Way 1: Paste image directly into #main footer composer first if possible (never creates a sticker!)
+  // Wait: let's try Attach -> Photos & Videos input FIRST with strict label/sticker exclusion,
+  // and ONLY accept preview if it's real Photo Media Preview (has caption box / HD controls).
+  const beforeInputs = Array.from(document.querySelectorAll('input[type="file"]'));
+  const attachBtn = findAttachButton();
+  if (attachBtn) {
+    attachBtn.click();
+    await sleep(550);
+  }
+
+  const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2200);
+  if (fileInput) {
+    fileInput.files = dt.files;
+    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 3500);
+    if (opened) return true;
+    // Close attach menu cleanly if it stayed open
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+    await sleep(250);
+  }
+
+  // Way 2: Native ClipboardEvent image paste into composer
+  const composer = findFooterComposer();
+  if (composer) {
+    composer.focus();
+    try {
+      composer.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        })
+      );
+      const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 2200);
+      if (opened) return true;
+    } catch {}
+  }
+
+  // Way 3: Drag & Drop onto #main
+  const dropTarget = document.querySelector("#main") || document.body;
+  try {
+    dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 2200);
+    if (opened) return true;
+  } catch {}
+
+  return isMediaPreviewOpen();
+}
+
+async function execSend({ group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, action = "send" }) {
+  try {
+    const st = getStatus();
+    if (!st.connected) {
+      return { ok: false, error: `WhatsApp Web not logged in (${st.state})` };
+    }
+
+    const code = invite_code || extractInviteCode(group_link) || extractInviteCode(group_name);
+    let resolvedTitle = getActiveChatTitle();
+
+    if (skip_group_open) {
+      // Already open/selected
+    } else if (via_invite_url || code) {
+      resolvedTitle = await resolveInviteLinkAndWait(code);
+    } else if (group_name) {
+      await openGroupChat(group_name);
+      resolvedTitle = getActiveChatTitle();
+    } else {
+      return { ok: false, error: "No WhatsApp group name or invite link mapped for this client" };
+    }
+
+    const msgBox = await waitForFn(findFooterComposer, 6000);
+    if (!msgBox) {
+      return { ok: false, error: "WhatsApp message compose box not found", ui_report: analyseWhatsAppUI() };
+    }
+
+    if (images && images.length > 0) {
+      // Attach image FIRST (do not put text in #main footer text bar, paste straight into Media Caption!)
+      const opened = await attachImagesToWhatsApp(images);
+      if (!opened) {
+        return {
+          ok: false,
+          error: "Could not open WhatsApp Photo Preview (Photos & videos input not matched). Click 'Analyse WA UI' in Connections so we can inspect the exact Attach menu.",
+          ui_report: await analyseWhatsAppWithAttachProbe(),
+        };
+      }
+      await sleep(350);
+
+      const capBox = await waitForFn(findMediaCaptionBox, 2500);
+      if (!capBox) {
+        return {
+          ok: false,
+          error: "Preview opened without a caption box (aborted before sending). Click 'Analyse WA UI' in Connections to inspect DOM.",
+          ui_report: analyseWhatsAppUI(),
+        };
+      }
+
+      if (message) {
+        await setInputValue(capBox, message);
+        await sleep(250);
+      }
+
+      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 4500);
+      const titleAfter = resolvedTitle || getActiveChatTitle();
+      if (code && titleAfter) saveInviteTitle(code, titleAfter);
+
+      if (action === "stage") {
+        return {
+          ok: true,
+          staged: true,
+          has_media: images.length,
+          send_button_found: !!sendMediaBtn,
+          resolved_title: titleAfter,
+          ui_report: !sendMediaBtn ? analyseWhatsAppUI() : null,
+        };
+      }
+
+      if (!sendMediaBtn) {
+        return {
+          ok: false,
+          error: "WhatsApp media preview Send button did not appear",
+          ui_report: analyseWhatsAppUI(),
+        };
+      }
+      sendMediaBtn.click();
+      await sleep(1000);
+      return { ok: true, sent_with_media: images.length, resolved_title: titleAfter };
+    }
+
+    // Text-only message: paste ONCE into #main footer composer
+    if (message) {
+      await setInputValue(msgBox, message);
+      await sleep(250);
+    }
+
+    const titleAfter = resolvedTitle || getActiveChatTitle();
+    if (code && titleAfter) saveInviteTitle(code, titleAfter);
+    const sendBtn = findAnySendButton({ preferOutsideFooter: false });
+
+    if (action === "stage") {
+      return {
+        ok: true,
+        staged: true,
+        has_media: 0,
+        send_button_found: !!sendBtn,
+        resolved_title: titleAfter,
+      };
+    }
+
+    if (sendBtn) {
+      sendBtn.click();
+    } else {
+      msgBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+    }
+    await sleep(700);
+    return { ok: true, sent_with_media: 0, resolved_title: titleAfter };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || String(err),
+      ui_report: analyseWhatsAppUI(),
+    };
+  }
+}
+
+async function confirmStagedSend() {
+  try {
+    const st = getStatus();
+    if (!st.connected) {
+      return { ok: false, error: `WhatsApp Web not logged in (${st.state})` };
+    }
+    const previewOpen = isMediaPreviewOpen();
+    const sendBtn = findAnySendButton({ preferOutsideFooter: previewOpen });
+    const title = getActiveChatTitle();
+
+    if (sendBtn) {
+      sendBtn.click();
+      await sleep(900);
+      return { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title };
+    }
+
+    if (previewOpen) {
+      const capBox = findMediaCaptionBox();
+      if (capBox) {
+        capBox.focus();
+        capBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        await sleep(800);
+        if (!isMediaPreviewOpen()) {
+          return { ok: true, sent_with_media: 1, resolved_title: title };
+        }
+      }
+      return {
+        ok: false,
+        error: "WhatsApp Media Preview Send button was not found — click Send in WhatsApp and hit 'Already Sent Manually'.",
+        ui_report: analyseWhatsAppUI(),
+      };
+    }
+
+    const composer = findFooterComposer();
+    if (composer && (composer.textContent || "").trim()) {
+      composer.focus();
+      composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+      await sleep(700);
+      return { ok: true, sent_with_media: 0, resolved_title: title };
+    }
+
+    return {
+      ok: false,
+      error: "Nothing appears staged in WhatsApp right now — if you already sent it in WhatsApp, click 'Already Sent Manually'.",
+      ui_report: analyseWhatsAppUI(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || String(err),
+      ui_report: analyseWhatsAppUI(),
+    };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg) return false;
+  if (msg.type === "WA_CHECK_STATUS") {
+    sendResponse(getStatus());
+    return false;
+  }
+  if (msg.type === "WA_ANALYSE_UI") {
+    analyseWhatsAppWithAttachProbe()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "WA_TRY_OPEN_BY_LINK_CACHE") {
+    tryOpenCachedChat(msg.payload || {})
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, opened: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "WA_EXEC_SEND") {
+    execSend(msg.payload || {})
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: analyseWhatsAppUI() }));
+    return true;
+  }
+  if (msg.type === "WA_CONFIRM_SEND") {
+    confirmStagedSend()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: analyseWhatsAppUI() }));
+    return true;
+  }
+  return false;
+});

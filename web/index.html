@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cautio // Fleet Swipe Command</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">Cautio <span class="muted">//</span> Fleet Swipe</span>
+    </div>
+
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="deck">Swipe Deck</button>
+      <button class="nav-tab" data-tab="mappings">Client Mapping</button>
+      <button class="nav-tab" data-tab="templates">Templates</button>
+      <button class="nav-tab" data-tab="outbox">Outbox Log <span id="outbox-badge" class="badge">0</span></button>
+    </nav>
+
+    <div class="top-controls">
+      <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
+        <span class="dot"></span>
+        <span id="label-source">DEMO DATA</span>
+      </button>
+
+      <button id="btn-dryrun-toggle" class="pill pill-safe" title="When ON, no real WhatsApp messages or CRM updates are sent">
+        <span class="dot"></span>
+        <span id="label-dryrun">DRY RUN: ON</span>
+      </button>
+
+      <button id="btn-connections" class="btn btn-ghost btn-sm">
+        Connections
+        <span class="conn-dots">
+          <span id="dot-crm" class="conn-dot" title="CRM"></span>
+          <span id="dot-cautio" class="conn-dot" title="Cautio AI"></span>
+          <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
+        </span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN VIEW: SWIPE DECK -->
+  <main id="view-deck" class="workspace">
+    <!-- LEFT SIDEBAR: CLIENT LIST -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="sidebar-title-row">
+          <div>
+            <div class="eyebrow">SHIFT CLIENTS</div>
+            <div id="slot-label" class="slot-label">9:00 PM slot</div>
+          </div>
+          <button id="btn-refresh-clients" class="btn btn-icon" title="Reload client list">↻</button>
+        </div>
+        <input id="client-search" class="input input-sm" type="text" placeholder="Filter clients..." />
+        <div class="filter-pills">
+          <button class="filter-pill active" data-filter="pending">Pending <span id="count-pending">0</span></button>
+          <button class="filter-pill" data-filter="done">Done <span id="count-done">0</span></button>
+          <button class="filter-pill" data-filter="all">All <span id="count-all">0</span></button>
+        </div>
+      </div>
+      <div id="client-list" class="client-list"></div>
+    </aside>
+
+    <!-- RIGHT WORKSTAGE -->
+    <section class="stage">
+      <!-- Empty state when nothing selected -->
+      <div id="stage-empty" class="empty-card">
+        <div class="empty-icon">🚛</div>
+        <h2>Pick a client on the left to start</h2>
+        <p class="muted">Currently in <strong id="empty-mode-hint">Demo + Safe Dry-Run</strong> mode. Test every swipe, snapshot, and CRM review safely before connecting live credentials.</p>
+      </div>
+
+      <!-- Active Client Workspace -->
+      <div id="stage-active" class="hidden">
+        <!-- Client Header & Mode Switches -->
+        <div class="client-bar">
+          <div>
+            <div class="client-title-row">
+              <h1 id="active-client-name">—</h1>
+              <span id="active-client-wa-badge" class="tag">WA: —</span>
+              <span id="active-client-mention-badge" class="tag tag-muted">@Team</span>
+            </div>
+            <div id="active-client-sub" class="muted text-xs">—</div>
+          </div>
+
+          <div class="mode-switches">
+            <div class="segmented" title="Instant posts immediately on right-swipe; Queue collects them until Done">
+              <button id="mode-instant" class="seg-btn active" data-postmode="instant">Instant Send</button>
+              <button id="mode-queue" class="seg-btn" data-postmode="queue">Queue Mode</button>
+            </div>
+            <div class="segmented" title="Auto uses WhatsApp Web; Manual copies message for you">
+              <button id="wa-auto" class="seg-btn active" data-wamode="auto">WA Auto</button>
+              <button id="wa-manual" class="seg-btn" data-wamode="manual">WA Manual</button>
+            </div>
+            <div class="segmented" title="Confirm First stages text & image in WhatsApp and waits for your confirmation before clicking Send">
+              <button id="wa-confirm-on" class="seg-btn active" data-waconfirm="true">Confirm First</button>
+              <button id="wa-confirm-off" class="seg-btn" data-waconfirm="false">Auto Send</button>
+            </div>
+            <button id="btn-toggle-snapshot-view" class="btn btn-ghost hidden" title="Open Live Snapshot View & Fleet Summary Screenshot">
+              📸 Snapshot View
+            </button>
+            <button id="btn-done-client" class="btn btn-primary">
+              ✓ Done / CRM Review <span id="done-summary-pill" class="badge badge-dark">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Fleet Counts Strip -->
+        <div id="fleet-strip" class="fleet-strip hidden">
+          <div class="stat-box">
+            <span class="stat-label">LIVE CHECKED</span>
+            <span id="stat-live" class="stat-val accent">0 / 0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RUNNING</span>
+            <span id="stat-running" class="stat-val">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">IDLE</span>
+            <span id="stat-idle" class="stat-val warn">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">STOPPED</span>
+            <span id="stat-stopped" class="stat-val">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">OFFLINE</span>
+            <span id="stat-offline" class="stat-val danger">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">LOW NET</span>
+            <span id="stat-lownet" class="stat-val">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">MISALIGNED</span>
+            <span id="stat-misaligned" class="stat-val purple">0</span>
+          </div>
+        </div>
+
+        <!-- SUB-PANEL A: UNMAPPED CLIENT -->
+        <div id="panel-unmapped" class="card panel hidden">
+          <div class="panel-head">
+            <h3>⚠️ Client Not Mapped Yet</h3>
+            <p class="muted">CRM client names can differ from Cautio Monitoring org names and WhatsApp group names. Link it once and it saves forever.</p>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>CRM Client Name</label>
+              <input id="map-crm-name" class="input" type="text" readonly />
+            </div>
+            <div class="field">
+              <label>Cautio Monitoring Organisation <span id="map-suggest-hint" class="accent text-xs"></span></label>
+              <select id="map-org-select" class="input"></select>
+            </div>
+            <div class="field">
+              <label>WhatsApp Group Name (exact match from WhatsApp sidebar)</label>
+              <input id="map-wa-group" class="input" type="text" placeholder="e.g. BABA travels <> Cautio" />
+            </div>
+            <div class="field">
+              <label>WhatsApp Group Invite Link <span class="muted text-xs">(recommended — skips search)</span></label>
+              <input id="map-wa-link" class="input" type="text" placeholder="https://chat.whatsapp.com/..." />
+            </div>
+            <div class="field">
+              <label>Group Mention Tag</label>
+              <input id="map-mention" class="input" type="text" value="@Team" />
+            </div>
+          </div>
+          <div class="panel-actions">
+            <button id="btn-save-inline-mapping" class="btn btn-primary">Save Lookup & Load Alerts</button>
+          </div>
+        </div>
+
+        <!-- SUB-PANEL B: ALL OFFLINE -->
+        <div id="panel-offline" class="card panel hidden">
+          <div class="offline-hero">
+            <div class="offline-badge">ALL VEHICLES OFFLINE</div>
+            <h2>0 Live Vehicles — Alerts Skipped</h2>
+            <p class="muted">All vehicles for this client are offline. Decide whether to post an offline update to WhatsApp, then mark Done in CRM.</p>
+          </div>
+          <div class="field">
+            <label>WhatsApp Offline Message</label>
+            <textarea id="offline-message-input" class="input textarea" rows="3"></textarea>
+          </div>
+          <div class="panel-actions">
+            <button id="btn-offline-copy" class="btn btn-ghost">📋 Copy Text</button>
+            <button id="btn-offline-send" class="btn btn-amber">Send Offline Msg & Open CRM</button>
+            <button id="btn-offline-skip" class="btn btn-primary">Skip Msg & Open CRM →</button>
+          </div>
+        </div>
+
+        <!-- SUB-PANEL C: SNAPSHOT VIEW FLOW (0 ALERTS OR ACTIVE FLEET SUMMARY) -->
+        <div id="panel-snapshots" class="card panel hidden">
+          <div class="snapshot-header">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span id="snapshot-mode-tag" class="tag tag-green">ONLINE • SNAPSHOT VIEW</span>
+                <button id="btn-back-to-deck" class="btn btn-ghost btn-sm hidden">← Back to Alert Deck</button>
+                <button id="btn-show-alerts-filters" class="btn btn-ghost btn-sm">🔍 Alert Filters</button>
+              </div>
+              <h2 id="snapshot-heading">Active Fleet Snapshot View</h2>
+              <p id="snapshot-subtext" class="muted">Captures all live active vehicle snapshots together with Running &amp; Idle vehicle counts in one single screenshot — ready to send to the client.</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="segmented" title="Camera channel(s) to load in Snapshot View">
+                <button class="seg-btn active" data-snapch="ADAS">ADAS</button>
+                <button class="seg-btn" data-snapch="DMS">DMS</button>
+                <button class="seg-btn" data-snapch="PASSENGER">Passenger</button>
+                <button class="seg-btn" data-snapch="ALL">All Cameras</button>
+              </div>
+              <select id="snap-max-vehicles" class="input input-sm" style="width:auto;" title="How many active vehicles to load into Snapshot View">
+                <option value="2">2 Vehicles</option>
+                <option value="3">3 Vehicles</option>
+                <option value="4">4 Vehicles</option>
+                <option value="6" selected>6 Vehicles</option>
+                <option value="8">8 Vehicles</option>
+              </select>
+              <button id="btn-capture-snapshots" class="btn btn-primary">📸 Capture Live Snapshot View</button>
+            </div>
+          </div>
+
+          <div id="snapshot-composite-wrap" class="card hidden" style="padding:12px;margin-bottom:16px;background:#06080b;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong class="text-sm accent">Captured Snapshot View Screenshot (Saved &amp; Ready to Send)</strong>
+              <span id="snapshot-composite-meta" class="muted text-xs">—</span>
+            </div>
+            <img id="snapshot-composite-img" src="" alt="Captured Snapshot View" style="width:100%;max-height:520px;object-fit:contain;border-radius:8px;display:block;background:#000;" />
+          </div>
+
+          <div id="snapshot-grid" class="snapshot-grid"></div>
+
+          <div class="snapshot-footer">
+            <div class="field" style="flex:1">
+              <label>WhatsApp Fleet Snapshot Message (with Running / Idle counts)</label>
+              <textarea id="allclear-message-input" class="input textarea" rows="2"></textarea>
+            </div>
+            <div class="panel-actions">
+              <button id="btn-allclear-copy" class="btn btn-ghost">📋 Copy Message</button>
+              <button id="btn-allclear-send" class="btn btn-primary">✓ Post Snapshot View to WA</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-PANEL D: TINDER SWIPE DECK -->
+        <div id="panel-tinder" class="tinder-layout hidden">
+          <!-- Alert Filter Bar (mirrors cautio.ai filters + dedupe) -->
+          <div class="alert-filter-bar">
+            <div class="chip-row">
+              <span class="eyebrow">ALERTS:</span>
+              <button class="chip active" data-atype="5">Phone Call (5)</button>
+              <button class="chip active" data-atype="6">Smoking (6)</button>
+              <button class="chip active" data-atype="4">Fatigue (4)</button>
+              <button class="chip" data-atype="7">Distracted (7)</button>
+              <button class="chip" data-atype="8">No Seatbelt (8)</button>
+              <button class="chip" data-atype="9">Driver Missing (9)</button>
+              <button class="chip" data-atype="11">Overspeed (11)</button>
+              <button class="chip" data-atype="0">Collision (0)</button>
+              <button class="chip" data-atype="1">Lane Dep (1)</button>
+              <button class="chip" data-atype="16">SOS (16)</button>
+              <button class="chip" data-atype="35">Trip Dev (35)</button>
+              <button class="chip" data-atype="all">All Types</button>
+            </div>
+            <div class="filter-controls-row">
+              <div class="chip-row">
+                <select id="filter-past-hours" class="input input-sm" style="width:auto;" title="Time range filter matching cautio.ai">
+                  <option value="2" selected>Past 2h (Default)</option>
+                  <option value="6">Past 6h</option>
+                  <option value="12">Past 12h</option>
+                  <option value="24">Past 24h</option>
+                  <option value="0">All Time</option>
+                </select>
+                <button id="filter-has-media" class="chip active" title="Only show alerts with attachments (photo/video)">📎 With Attachments</button>
+                <button id="filter-unack" class="chip" title="Only show unacknowledged alerts">🔔 Unacknowledged</button>
+                <select id="filter-vehicle" class="input input-sm" style="width:auto;" title="Filter by vehicle plate">
+                  <option value="">All Vehicles</option>
+                </select>
+                <button id="filter-dedupe" class="chip" title="Keep only 1 alert per vehicle + alert type so repeat alerts do not clutter deck">✨ Dedupe Same Alert</button>
+              </div>
+              <div class="deck-stats">
+                <span id="deck-progress" class="tag">0 / 0</span>
+                <span class="tag tag-green">Posted: <strong id="stat-posted">0</strong></span>
+                <span class="tag tag-amber">Queued: <strong id="stat-queued">0</strong></span>
+                <span class="tag tag-muted">Skipped: <strong id="stat-skipped">0</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Swipe Card Container -->
+          <div id="swipe-card-wrap" class="swipe-card-wrap">
+            <div id="swipe-card" class="swipe-card">
+              <div class="card-media">
+                <div class="media-main-box">
+                  <img id="card-main-img" src="" alt="Alert Evidence" />
+                  <video id="card-main-video" controls class="hidden" style="width:100%;height:100%;object-fit:contain;"></video>
+                  <span id="card-alert-badge" class="media-badge">Phone Call</span>
+                  <span id="card-time-badge" class="media-time">—</span>
+                </div>
+                <div id="card-thumbs" class="media-thumbs"></div>
+              </div>
+
+              <div class="card-body">
+                <div class="meta-grid">
+                  <div class="meta-item">
+                    <span class="eyebrow">VEHICLE</span>
+                    <strong id="card-vehicle" class="plate-text">—</strong>
+                  </div>
+                  <div class="meta-item">
+                    <span class="eyebrow">SPEED</span>
+                    <strong id="card-speed">—</strong>
+                  </div>
+                  <div class="meta-item">
+                    <span class="eyebrow">DRIVER</span>
+                    <strong id="card-driver">—</strong>
+                  </div>
+                  <div class="meta-item meta-wide">
+                    <span class="eyebrow">LOCATION</span>
+                    <span id="card-location" class="text-sm">—</span>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <div class="label-row">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <label>WhatsApp Caption (Editable)</label>
+                      <span id="card-repeat-badge" class="tag tag-amber hidden"></span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <button id="btn-skip-similar" class="link-btn hidden" title="Skip remaining identical alerts for this vehicle &amp; type">Skip similar</button>
+                      <button id="btn-reset-caption" class="link-btn">Reset to template</button>
+                    </div>
+                  </div>
+                  <div id="card-template-pills" class="template-switch-row" title="Wrong alert tag? Click to switch message text (e.g. Fatigue photo showing Phone Call)">
+                    <span class="eyebrow">TEXT AS:</span>
+                    <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone Call</button>
+                    <button type="button" class="tmpl-chip" data-tkey="smoking" data-label="Smoking">Smoking</button>
+                    <button type="button" class="tmpl-chip" data-tkey="fatigue" data-label="Fatigued Driving">Fatigue</button>
+                    <button type="button" class="tmpl-chip" data-tkey="distracted" data-label="Distracted Driving">Distracted</button>
+                    <button type="button" class="tmpl-chip" data-tkey="seatbelt" data-label="No Seatbelt">Seatbelt</button>
+                    <button type="button" class="tmpl-chip" data-tkey="overspeeding" data-label="Overspeeding">Overspeed</button>
+                    <button type="button" class="tmpl-chip" data-tkey="camera_misalignment" data-label="Misaligned">Misaligned</button>
+                    <button type="button" class="tmpl-chip" data-tkey="generic" data-label="Alert">Generic</button>
+                  </div>
+                  <textarea id="card-caption" class="input textarea" rows="3"></textarea>
+                </div>
+
+                <!-- TINDER ACTION BUTTONS -->
+                <div class="swipe-actions">
+                  <button id="btn-swipe-left" class="swipe-btn swipe-skip" title="Shortcut: Left Arrow">
+                    <span class="swipe-icon">✕</span>
+                    <span>Skip <kbd>←</kbd></span>
+                  </button>
+
+                  <button id="btn-flag-misaligned" class="swipe-btn swipe-misalign" title="Shortcut: M">
+                    <span class="swipe-icon">⚠</span>
+                    <span>Flag Misaligned <kbd>M</kbd></span>
+                  </button>
+
+                  <button id="btn-copy-alert" class="swipe-btn swipe-copy" title="Shortcut: C">
+                    <span class="swipe-icon">📋</span>
+                    <span>Copy <kbd>C</kbd></span>
+                  </button>
+
+                  <button id="btn-swipe-right" class="swipe-btn swipe-post" title="Shortcut: Right Arrow">
+                    <span class="swipe-icon">✓</span>
+                    <span id="label-post-btn">Post Now <kbd>→</kbd></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Deck Completed Banner -->
+          <div id="deck-finished" class="card panel hidden">
+            <div class="offline-hero">
+              <div id="deck-finished-badge" class="tag tag-green">DECK COMPLETE</div>
+              <h2 id="deck-finished-title">All Alerts Reviewed!</h2>
+              <p id="deck-finished-sub" class="muted">Click below to review your queued posts & auto-filled CRM numbers before saving.</p>
+              <div class="panel-actions" style="justify-content:center; margin-top:14px;">
+                <button id="btn-reset-filters-inline" class="btn btn-ghost hidden">↻ Expand Filters (All Types · 24h)</button>
+                <button id="btn-open-snap-empty" class="btn btn-ghost hidden">📸 Open Snapshot View</button>
+                <button id="btn-reopen-deck" class="btn btn-ghost">↺ Review Again</button>
+                <button id="btn-finish-to-crm" class="btn btn-primary">Proceed to CRM Review →</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Queue Drawer -->
+          <div id="queue-drawer" class="card queue-drawer hidden">
+            <div class="queue-head">
+              <h3>Queued WhatsApp Posts (<span id="queue-count">0</span>)</h3>
+              <button id="btn-flush-queue" class="btn btn-amber btn-sm">Send All Queued Now</button>
+            </div>
+            <div id="queue-list" class="queue-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- VIEW: CLIENT MAPPING -->
+  <section id="view-mappings" class="subpage hidden">
+    <div class="subpage-head">
+      <div>
+        <h2>Client Lookup Mapping</h2>
+        <p class="muted">Connects CRM client names to Cautio Monitoring org IDs, WhatsApp group names, and custom @mentions.</p>
+      </div>
+      <button id="btn-add-mapping-row" class="btn btn-primary">+ Add Mapping</button>
+    </div>
+    <div class="card">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>CRM Client Name</th>
+            <th>Monitoring Org Name</th>
+            <th>Monitoring Org ID</th>
+            <th>WhatsApp Group Name</th>
+            <th>WhatsApp Group Link</th>
+            <th>@Mention</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="mappings-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- VIEW: TEMPLATES -->
+  <section id="view-templates" class="subpage hidden">
+    <div class="subpage-head">
+      <div>
+        <h2>Universal Message Templates</h2>
+        <p class="muted">Saved to <code>config/messages.json</code>. Variables: <code>{mention}</code>, <code>{vehicle}</code>, <code>{location}</code>, <code>{speed}</code>, <code>{time}</code>, <code>{running}</code>, <code>{idle}</code>, <code>{live}</code>, <code>{total}</code>, <code>{alert_count}</code></p>
+      </div>
+      <button id="btn-save-templates" class="btn btn-primary">💾 Save All Templates</button>
+    </div>
+    <div id="templates-form" class="templates-grid"></div>
+  </section>
+
+  <!-- VIEW: OUTBOX LOG -->
+  <section id="view-outbox" class="subpage hidden">
+    <div class="subpage-head">
+      <div>
+        <h2>Dry-Run & Live Outbox Log</h2>
+        <p class="muted">Every WhatsApp post and CRM payload executed or simulated is logged here for inspection.</p>
+      </div>
+      <div class="panel-actions">
+        <button id="btn-refresh-outbox" class="btn btn-ghost">↻ Refresh</button>
+        <button id="btn-clear-outbox" class="btn btn-danger btn-sm">Clear Log</button>
+      </div>
+    </div>
+    <div id="outbox-list" class="outbox-list"></div>
+  </section>
+
+  <!-- MODAL: CONNECTIONS -->
+  <div id="modal-connections" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>Platform Connections (Step-by-Step Setup)</h3>
+        <button class="btn btn-icon close-modal" data-close="modal-connections">✕</button>
+      </div>
+      <div style="padding:10px 20px;border-bottom:1px solid var(--border);background:rgba(15,23,42,0.55);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span class="eyebrow" style="margin:0;">BACKEND WORKER URL:</span>
+        <input id="inp-backend-url" class="input input-sm" type="text" style="flex:1;min-width:220px;" placeholder="http://127.0.0.1:8765 or https://your-tunnel" />
+        <button id="btn-backend-save" class="btn btn-primary btn-sm">Connect</button>
+        <button id="btn-backend-local" class="btn btn-ghost btn-sm">Use Local :8765</button>
+      </div>
+      <div class="modal-body conn-grid">
+        <!-- 1. CRM -->
+        <div class="conn-card">
+          <div class="conn-card-head">
+            <h4>1. Cautio CRM</h4>
+            <span id="conn-crm-badge" class="tag">Disconnected</span>
+          </div>
+          <div id="crm-bridge-box" class="alert-box" style="margin-bottom:4px;padding:8px 10px;font-size:11.5px;">
+            <strong>Best (No Kicks):</strong> Load <code>chrome-bridge/</code> once in <code>chrome://extensions</code> so Fleet Swipe shares your active Chrome profile tab automatically.
+          </div>
+          <div class="field">
+            <label>Or Paste <code>cautio_token</code> from Chrome DevTools</label>
+            <div style="display:flex;gap:6px;">
+              <input id="inp-crm-token" class="input input-sm" type="password" placeholder="Application -> Cookies -> cautio_token" />
+              <button id="btn-crm-token" class="btn btn-amber btn-sm">Attach</button>
+            </div>
+          </div>
+          <hr style="border:0;border-top:1px solid var(--border);margin:2px 0;" />
+          <div class="field">
+            <label>Or Direct Login (kicks other CRM tab)</label>
+            <input id="inp-crm-empid" class="input input-sm" type="text" placeholder="Employee ID" />
+          </div>
+          <div class="field">
+            <input id="inp-crm-pass" class="input input-sm" type="password" placeholder="CRM password" />
+          </div>
+          <div class="panel-actions">
+            <button id="btn-crm-login" class="btn btn-primary btn-sm">Login CRM</button>
+            <button id="btn-crm-logout" class="btn btn-ghost btn-sm">Logout</button>
+          </div>
+        </div>
+
+        <!-- 2. Cautio AI -->
+        <div class="conn-card">
+          <div class="conn-card-head">
+            <h4>2. Cautio AI Monitoring</h4>
+            <span id="conn-cautio-badge" class="tag">Disconnected</span>
+          </div>
+          <p class="muted text-xs">Opens Keycloak login in the persistent Chromium window (or auto-fills if entered below).</p>
+          <div class="field">
+            <label>Username / Email (optional if logging in browser)</label>
+            <input id="inp-cautio-user" class="input input-sm" type="text" placeholder="Optional" />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input id="inp-cautio-pass" class="input input-sm" type="password" placeholder="Optional" />
+          </div>
+          <div class="panel-actions">
+            <button id="btn-cautio-login" class="btn btn-primary btn-sm">Open / Connect Cautio AI</button>
+            <button id="btn-cautio-check" class="btn btn-ghost btn-sm">Check</button>
+          </div>
+        </div>
+
+        <!-- 3. WhatsApp Web -->
+        <div class="conn-card">
+          <div class="conn-card-head">
+            <h4>3. WhatsApp Web</h4>
+            <span id="conn-wa-badge" class="tag">Disconnected</span>
+          </div>
+          <p class="muted text-xs">Uses your existing Chrome <code>web.whatsapp.com</code> tab via Chrome Bridge — <strong>no new QR scan / 4-device limit needed</strong>.</p>
+          <pre id="wa-analyse-out" class="wa-ui-pre hidden"></pre>
+          <div class="panel-actions" style="margin-top:auto;">
+            <button id="btn-wa-open" class="btn btn-primary btn-sm">Focus / Open WA Tab</button>
+            <button id="btn-wa-check" class="btn btn-ghost btn-sm">Check Status</button>
+            <button id="btn-wa-analyse" class="btn btn-ghost btn-sm">🔍 Analyse WA UI</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CRM REVIEW & SAVE -->
+  <div id="modal-crm-review" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">FINAL REVIEW BEFORE SAVING</div>
+          <h3 id="crm-review-title">BABA travels</h3>
+        </div>
+        <button class="btn btn-icon close-modal" data-close="modal-crm-review">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="crm-queue-warning" class="alert-box hidden"></div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label>Live Vehicles Checked (Running + Idle)</label>
+            <input id="crm-inp-live" class="input" type="number" min="0" />
+          </div>
+          <div class="field">
+            <label>CRM Status</label>
+            <select id="crm-inp-status" class="input">
+              <option value="Updated">Updated</option>
+              <option value="No Misalignment">No Misalignment</option>
+              <option value="No New Misalignment">No New Misalignment</option>
+              <option value="All Vehicles are Offline">All Vehicles are Offline</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Alert Count</label>
+            <input id="crm-inp-alerts" class="input" type="number" min="0" />
+          </div>
+          <div class="field">
+            <label>Misaligned Vehicles (comma separated)</label>
+            <input id="crm-inp-misaligned" class="input" type="text" placeholder="e.g. BR06PH3949, MH31FC5706" />
+          </div>
+          <div class="field">
+            <label>Fatigue</label>
+            <select id="crm-inp-fatigue" class="input">
+              <option value="No">No</option>
+              <option value="Yes">Yes</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Fatigue Count</label>
+            <input id="crm-inp-fatigue-count" class="input" type="number" min="0" />
+          </div>
+          <div class="field field-full">
+            <label>Notes (optional)</label>
+            <textarea id="crm-inp-notes" class="input textarea" rows="2" placeholder="Anything worth passing on..."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost close-modal" data-close="modal-crm-review">Back</button>
+        <button id="btn-crm-confirm-save" class="btn btn-primary">Simulate CRM Save (Dry Run)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MISALIGNMENT CONFIRMATION -->
+  <div id="modal-misalign" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>⚠️ Flag Misaligned Camera</h3>
+        <button class="btn btn-icon close-modal" data-close="modal-misalign">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted text-sm">Vehicle <strong id="misalign-veh-label">—</strong> will be added to CRM <code>Misaligned Vehicles</code>.</p>
+        <div class="field">
+          <label>Misalignment WhatsApp Message</label>
+          <textarea id="misalign-msg-input" class="input textarea" rows="3"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-misalign-flag-only" class="btn btn-ghost">Flag Only (No WA)</button>
+        <button id="btn-misalign-post" class="btn btn-amber">Flag & Post/Queue to WA</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: WHATSAPP CONFIRMATION -->
+  <div id="modal-wa-confirm" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">STAGED IN WHATSAPP WEB</div>
+          <h3>Confirm &amp; Send Alert</h3>
+        </div>
+        <button id="btn-wa-confirm-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="wa-confirm-status" class="alert-box">Ready in Chrome WhatsApp Web — inspect preview, then confirm.</div>
+        <div id="wa-confirm-img-wrap" style="background:#000;border-radius:10px;overflow:hidden;margin-bottom:12px;display:flex;justify-content:center;align-items:center;">
+          <img id="wa-confirm-img" src="" alt="Staged Media Preview" style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;display:block;" />
+        </div>
+        <div class="field">
+          <label>Pasted Message / Caption</label>
+          <textarea id="wa-confirm-caption" class="input textarea" rows="3" readonly></textarea>
+        </div>
+      </div>
+      <div class="modal-foot" style="flex-wrap:wrap;">
+        <button id="btn-wa-confirm-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-wa-confirm-manual" class="btn btn-amber">✓ Already Sent in WA</button>
+        <button id="btn-wa-confirm-send" class="btn btn-primary">🚀 Confirm &amp; Send Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast-host" class="toast-host"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

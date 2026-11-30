@@ -1,0 +1,23 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime sessions, cookies, cache, logs & screenshots (NEVER commit!)
+browser-data/
+cache/
+data/
+logs/
+screenshots/
+
+# Secrets & live client WhatsApp invite links
+.env
+.env.*
+!.env.example
+config/clients.json
+
+# Vercel & OS
+.vercel/
+.DS_Store
