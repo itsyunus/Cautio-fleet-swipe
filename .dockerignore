@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+browser-data
+cache
+data
+logs
+screenshots
+node_modules
+.env

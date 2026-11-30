@@ -669,9 +669,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
 
 
 def start_server():
-    port = ConfigStore.APP_PORT
-    server = ThreadingHTTPServer(("127.0.0.1", port), CautioRequestHandler)
-    log.info(f"Cautio Fleet Command UI running at http://127.0.0.1:{port}")
+    port = int(os.getenv("PORT") or ConfigStore.APP_PORT)
+    host = os.getenv("HOST") or ("0.0.0.0" if (os.getenv("PORT") or os.getenv("RAILWAY_ENVIRONMENT")) else "127.0.0.1")
+    server = ThreadingHTTPServer((host, port), CautioRequestHandler)
+    log.info(f"Cautio Fleet Command UI running at http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
