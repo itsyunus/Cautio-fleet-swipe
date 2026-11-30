@@ -215,6 +215,7 @@ async function runBridgeLoop() {
                 action: task.action || "send",
                 group_name: task.group_name || "",
                 group_link: task.group_link || "",
+                expected_title: task.expected_title || "",
                 message: task.message,
                 images: task.images || [],
               });

@@ -97,6 +97,7 @@ class WhatsAppClient:
         dry_run: bool = True,
         group_link: str = "",
         action: str = "send",
+        expected_title: str = "",
     ) -> dict:
         group_name = (group_name or "").strip()
         group_link = (group_link or "").strip()
@@ -139,6 +140,7 @@ class WhatsAppClient:
                     "action": action,
                     "group_name": group_name,
                     "group_link": group_link,
+                    "expected_title": expected_title,
                     "message": text,
                     "images": data_urls,
                 },

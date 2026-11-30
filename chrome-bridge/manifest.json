@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cautio Fleet Swipe - CRM & WhatsApp Bridge",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Cross-profile Chrome Bridge for Fleet Swipe (localhost:8765 & Vercel UI) sharing CRM and WhatsApp Web tabs seamlessly.",
   "permissions": [
     "tabs",

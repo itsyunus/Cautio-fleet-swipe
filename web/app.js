@@ -133,7 +133,7 @@ async function reportWaTelemetry(payload) {
   } catch {}
 }
 
-async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send" }) {
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "" }) {
   const useChromeWa = !state.settings.dry_run && state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge";
   if (useChromeWa) {
     const groupName = state.overview?.mapping?.whatsapp_group || "";
@@ -145,7 +145,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       }
     }
     const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
-      payload: { action, group_name: groupName, group_link: groupLink, message, images: dataUrls },
+      payload: { action, group_name: groupName, group_link: groupLink, expected_title, message, images: dataUrls },
     }, 55000);
     if (res.ui_report || !res.ok) {
       await reportWaTelemetry({
@@ -176,7 +176,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
 
   return api("/api/whatsapp/send", {
     method: "POST",
-    body: JSON.stringify({ client, alert_id, message, images, kind, action }),
+    body: JSON.stringify({ client, alert_id, message, images, kind, action, expected_title }),
   });
 }
 
@@ -1875,7 +1875,11 @@ function bindUI() {
     btn.disabled = true;
     btn.textContent = "Sending...";
     try {
-      const res = await dispatchWhatsAppPost({ ...pending.postParams, action: "confirm" });
+      const res = await dispatchWhatsAppPost({
+        ...pending.postParams,
+        action: "confirm",
+        expected_title: pending.stageRes?.resolved_title || "",
+      });
       closeWaConfirm();
       await pending.onCompleted(res);
     } catch (e) {

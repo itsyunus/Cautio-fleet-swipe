@@ -582,6 +582,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             kind=body.get("kind", "whatsapp_alert"),
             dry_run=dry_run,
             action=action,
+            expected_title=body.get("expected_title", ""),
         )
         if res.get("ok") and action != "stage" and settings.get("acknowledge_on_post") and body.get("alert_id") and mapping.get("org_id") and settings.get("data_source") == "live":
             cautio.acknowledge_alert(mapping["org_id"], body["alert_id"], dry_run=dry_run)
