@@ -9,7 +9,8 @@
   ],
   "host_permissions": [
     "https://cautio-crm-workforce.vercel.app/*",
-    "https://cautio-fleet-swipe*.vercel.app/*",
+    "https://cautio-fleet-swipe.vercel.app/*",
+    "https://cautio-fleet-swipe-itsyunus-projects.vercel.app/*",
     "https://web.whatsapp.com/*",
     "http://127.0.0.1:8765/*",
     "http://localhost:8765/*"
@@ -22,7 +23,8 @@
       "matches": [
         "http://127.0.0.1:8765/*",
         "http://localhost:8765/*",
-        "https://cautio-fleet-swipe*.vercel.app/*"
+        "https://cautio-fleet-swipe.vercel.app/*",
+        "https://cautio-fleet-swipe-itsyunus-projects.vercel.app/*"
       ],
       "js": ["content.js"],
       "run_at": "document_start"
