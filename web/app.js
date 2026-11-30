@@ -1336,25 +1336,29 @@ async function loadMappingsTab() {
       </td>
     `;
     tr.querySelector(".btn-save-row").onclick = async () => {
-      await api("/api/mappings", {
-        method: "POST",
-        body: JSON.stringify({
-          crm_name: tr.querySelector(".m-crm").value,
-          monitoring_org_name: tr.querySelector(".m-orgname").value,
-          org_id: tr.querySelector(".m-orgid").value,
-          whatsapp_group: tr.querySelector(".m-wa").value,
-          whatsapp_link: tr.querySelector(".m-walink").value,
-          mention: tr.querySelector(".m-mention").value,
-        }),
-      });
-      toast("Mapping saved");
-      refreshClients();
+      try {
+        await api("/api/mappings", {
+          method: "POST",
+          body: JSON.stringify({
+            crm_name: tr.querySelector(".m-crm").value,
+            monitoring_org_name: tr.querySelector(".m-orgname").value,
+            org_id: tr.querySelector(".m-orgid").value,
+            whatsapp_group: tr.querySelector(".m-wa").value,
+            whatsapp_link: tr.querySelector(".m-walink").value,
+            mention: tr.querySelector(".m-mention").value,
+          }),
+        });
+        toast("Mapping saved");
+        refreshClients();
+      } catch (e) { toast(e.message, "err"); }
     };
     tr.querySelector(".btn-del-row").onclick = async () => {
-      await api(`/api/mappings?crm_name=${encodeURIComponent(crmName)}`, { method: "DELETE" });
-      toast("Mapping removed");
-      loadMappingsTab();
-      refreshClients();
+      try {
+        await api(`/api/mappings?crm_name=${encodeURIComponent(crmName)}`, { method: "DELETE" });
+        toast("Mapping removed");
+        loadMappingsTab();
+        refreshClients();
+      } catch (e) { toast(e.message, "err"); }
     };
     tbody.appendChild(tr);
   });
@@ -1511,22 +1515,30 @@ function bindUI() {
 
   // Inline unmapped save
   $("btn-save-inline-mapping").onclick = async () => {
-    const sel = $("map-org-select");
-    const opt = sel.options[sel.selectedIndex];
-    await api("/api/mappings", {
-      method: "POST",
-      body: JSON.stringify({
-        crm_name: $("map-crm-name").value,
-        org_id: sel.value,
-        monitoring_org_name: opt?.dataset?.name || $("map-crm-name").value,
-        whatsapp_group: $("map-wa-group").value,
-        whatsapp_link: $("map-wa-link")?.value || "",
-        mention: $("map-mention").value,
-      }),
-    });
-    toast("Mapping saved! Loading client...");
-    await refreshClients();
-    selectClient(state.activeClient);
+    try {
+      const sel = $("map-org-select");
+      const opt = sel.options[sel.selectedIndex];
+      if (!sel.value) {
+        toast("Select a Monitoring Org first!", "err");
+        return;
+      }
+      await api("/api/mappings", {
+        method: "POST",
+        body: JSON.stringify({
+          crm_name: $("map-crm-name").value,
+          org_id: sel.value,
+          monitoring_org_name: opt?.dataset?.name || $("map-crm-name").value,
+          whatsapp_group: $("map-wa-group").value,
+          whatsapp_link: $("map-wa-link")?.value || "",
+          mention: $("map-mention").value,
+        }),
+      });
+      toast("Mapping saved! Loading client...");
+      await refreshClients();
+      selectClient(state.activeClient);
+    } catch (e) {
+      toast(e.message, "err");
+    }
   };
 
   // Offline panel buttons
@@ -1936,15 +1948,53 @@ function bindUI() {
 
   // Mappings / Templates / Outbox buttons
   $("btn-add-mapping-row").onclick = async () => {
-    const name = prompt("Enter exact CRM client name:");
-    if (!name) return;
-    await api("/api/mappings", {
-      method: "POST",
-      body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "@Team" }),
-    });
-    loadMappingsTab();
-    refreshClients();
+    try {
+      const name = prompt("Enter exact CRM client name:");
+      if (!name) return;
+      await api("/api/mappings", {
+        method: "POST",
+        body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "@Team" }),
+      });
+      loadMappingsTab();
+      refreshClients();
+    } catch (e) { toast(e.message, "err"); }
   };
+  if ($("btn-import-mappings") && $("inp-import-mappings")) {
+    $("btn-import-mappings").onclick = () => $("inp-import-mappings").click();
+    $("inp-import-mappings").onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const res = await api("/api/mappings/import", {
+          method: "POST",
+          body: JSON.stringify(parsed),
+        });
+        toast(`Imported ${res.imported} client mappings (${res.total} total)!`);
+        await loadMappingsTab();
+        await refreshClients();
+      } catch (err) {
+        toast(`Import failed: ${err.message}`, "err");
+      } finally {
+        e.target.value = "";
+      }
+    };
+  }
+  if ($("btn-export-mappings")) {
+    $("btn-export-mappings").onclick = async () => {
+      try {
+        const data = await api("/api/mappings");
+        const blob = new Blob([JSON.stringify({ clients: data.clients || {} }, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "clients.json";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+  }
   $("btn-save-templates").onclick = saveTemplatesTab;
   $("btn-refresh-outbox").onclick = loadOutboxTab;
   $("btn-clear-outbox").onclick = async () => {

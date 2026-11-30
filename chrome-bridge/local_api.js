@@ -53,12 +53,31 @@ const ALERT_TYPE_LABELS = {
   35: ["Trip Deviation", "generic", false],
 };
 
+function ensureStorage() {
+  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+    throw new Error("Extension storage unavailable — reload Cautio Bridge (v1.5.0+) in chrome://extensions.");
+  }
+  return chrome.storage.local;
+}
+
 function storageGet(keys) {
-  return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
+  const store = ensureStorage();
+  return new Promise((resolve, reject) => {
+    store.get(keys, (res) => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve(res || {});
+    });
+  });
 }
 
 function storageSet(obj) {
-  return new Promise((resolve) => chrome.storage.local.set(obj, resolve));
+  const store = ensureStorage();
+  return new Promise((resolve, reject) => {
+    store.set(obj, () => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve();
+    });
+  });
 }
 
 async function getSettings() {
@@ -79,6 +98,8 @@ async function getClientsMap() {
 }
 
 async function upsertClientMap(crmName, mapping) {
+  const key = String(crmName || "").trim();
+  if (!key) throw new Error("crm_name is required");
   const clients = await getClientsMap();
   const cleanOrgId = String(mapping.org_id || "").split(":")[0].trim();
   let rawGroup = String(mapping.whatsapp_group || "").trim();
@@ -87,15 +108,15 @@ async function upsertClientMap(crmName, mapping) {
     rawLink = rawGroup;
     rawGroup = "";
   }
-  clients[crmName] = {
-    monitoring_org_name: String(mapping.monitoring_org_name || crmName).trim(),
+  clients[key] = {
+    monitoring_org_name: String(mapping.monitoring_org_name || key).trim(),
     org_id: cleanOrgId,
     whatsapp_group: rawGroup,
     whatsapp_link: rawLink,
     mention: String(mapping.mention || "@Team").trim(),
   };
   await storageSet({ cautio_clients: clients });
-  return clients[crmName];
+  return clients[key];
 }
 
 async function deleteClientMap(crmName) {
@@ -279,6 +300,26 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     if (!crmName) return { ok: false, error: "crm_name is required" };
     const saved = await upsertClientMap(crmName, body);
     return { ok: true, crm_name: crmName, mapping: saved };
+  }
+  if (m === "POST" && path === "/api/mappings/import") {
+    const incoming = body?.clients && typeof body.clients === "object" ? body.clients : (body && typeof body === "object" ? body : {});
+    const clients = await getClientsMap();
+    let count = 0;
+    for (const [k, v] of Object.entries(incoming)) {
+      if (!k || !v || typeof v !== "object") continue;
+      const orgId = String(v.org_id || "").split(":")[0].trim();
+      if (!orgId) continue;
+      clients[k.trim()] = {
+        monitoring_org_name: String(v.monitoring_org_name || k).trim(),
+        org_id: orgId,
+        whatsapp_group: String(v.whatsapp_group || "").trim(),
+        whatsapp_link: String(v.whatsapp_link || "").trim(),
+        mention: String(v.mention || "@Team").trim(),
+      };
+      count++;
+    }
+    await storageSet({ cautio_clients: clients });
+    return { ok: true, imported: count, total: Object.keys(clients).length };
   }
   if (m === "DELETE" && path === "/api/mappings") {
     await deleteClientMap(url.searchParams.get("crm_name") || "");

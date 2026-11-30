@@ -407,7 +407,12 @@
         <h2>Client Lookup Mapping</h2>
         <p class="muted">Connects CRM client names to Cautio Monitoring org IDs, WhatsApp group names, and custom @mentions.</p>
       </div>
-      <button id="btn-add-mapping-row" class="btn btn-primary">+ Add Mapping</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="inp-import-mappings" type="file" accept=".json,application/json" class="hidden" />
+        <button id="btn-import-mappings" class="btn btn-ghost">📥 Import JSON</button>
+        <button id="btn-export-mappings" class="btn btn-ghost">📤 Export JSON</button>
+        <button id="btn-add-mapping-row" class="btn btn-primary">+ Add Mapping</button>
+      </div>
     </div>
     <div class="card">
       <table class="data-table">
