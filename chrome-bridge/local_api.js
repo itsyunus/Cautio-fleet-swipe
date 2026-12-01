@@ -92,9 +92,44 @@ async function updateSettings(patch) {
   return next;
 }
 
+const CLOUD_STORE_BASE = "https://cautio-fleet-swipe.vercel.app/api/cloud-store";
+let _cloudClientsHydrated = false;
+let _cloudTemplatesHydrated = false;
+
+async function cloudGet(key) {
+  try {
+    const r = await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && j.ok ? j.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function cloudSet(key, data) {
+  try {
+    await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data }),
+    });
+  } catch {}
+}
+
 async function getClientsMap() {
   const { cautio_clients } = await storageGet(["cautio_clients"]);
-  return cautio_clients || {};
+  const local = cautio_clients || {};
+  if (!_cloudClientsHydrated || Object.keys(local).length === 0) {
+    _cloudClientsHydrated = true;
+    const remote = await cloudGet("clients");
+    if (remote && typeof remote === "object" && Object.keys(remote).length > 0) {
+      const merged = { ...remote, ...local };
+      await storageSet({ cautio_clients: merged });
+      return merged;
+    }
+  }
+  return local;
 }
 
 async function upsertClientMap(crmName, mapping) {
@@ -116,6 +151,7 @@ async function upsertClientMap(crmName, mapping) {
     mention: String(mapping.mention || "@Team").trim(),
   };
   await storageSet({ cautio_clients: clients });
+  await cloudSet("clients", clients);
   return clients[key];
 }
 
@@ -123,6 +159,7 @@ async function deleteClientMap(crmName) {
   const clients = await getClientsMap();
   delete clients[crmName];
   await storageSet({ cautio_clients: clients });
+  await cloudSet("clients", clients);
 }
 
 function findClientMapping(clients, crmName) {
@@ -136,7 +173,16 @@ function findClientMapping(clients, crmName) {
 
 async function getMessages() {
   const { cautio_messages } = await storageGet(["cautio_messages"]);
-  const m = cautio_messages || {};
+  let m = cautio_messages || null;
+  if (!_cloudTemplatesHydrated || !m) {
+    _cloudTemplatesHydrated = true;
+    const remote = await cloudGet("templates");
+    if (remote && typeof remote === "object") {
+      m = { ...remote, ...(m || {}) };
+      await storageSet({ cautio_messages: m });
+    }
+  }
+  m = m || {};
   return {
     default_mention: m.default_mention || DEFAULT_MESSAGES.default_mention,
     alert_messages: { ...DEFAULT_MESSAGES.alert_messages, ...(m.alert_messages || {}) },
@@ -154,6 +200,7 @@ async function saveMessages(payload) {
     cur.status_messages = { ...cur.status_messages, ...payload.status_messages };
   }
   await storageSet({ cautio_messages: cur });
+  await cloudSet("templates", cur);
   return cur;
 }
 
@@ -319,6 +366,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       count++;
     }
     await storageSet({ cautio_clients: clients });
+    await cloudSet("clients", clients);
     return { ok: true, imported: count, total: Object.keys(clients).length };
   }
   if (m === "DELETE" && path === "/api/mappings") {
