@@ -52,6 +52,7 @@ export default async function handler(req, res) {
         headers: {
           Authorization: `Bearer ${token}`,
           "x-api-version": "7",
+          "x-access": "private",
           "x-add-random-suffix": "0",
           "x-allow-overwrite": "1",
           "content-type": "application/json",
