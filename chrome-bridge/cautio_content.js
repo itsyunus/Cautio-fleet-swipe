@@ -67,6 +67,7 @@ if (!window.__cautioContentInstalled) {
           }
           let resp = await fetch(item.fullUrl, {
             method: item.method,
+            cache: "no-store",
             headers,
             body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
           });
@@ -84,6 +85,7 @@ if (!window.__cautioContentInstalled) {
                 headers.DPoP = j2.proofs[0];
                 resp = await fetch(item.fullUrl, {
                   method: item.method,
+                  cache: "no-store",
                   headers,
                   body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
                 });
@@ -146,7 +148,7 @@ if (!window.__cautioContentInstalled) {
     const candidates = Array.from(sideEl.querySelectorAll("div")).filter((d) => {
       const st = getComputedStyle(d);
       const scrollable = (st.overflowY === "auto" || st.overflowY === "scroll" || d.scrollHeight > d.clientHeight + 24);
-      return scrollable && d.clientHeight >= 150 && /In-trip|Idle since|Idling|Offline since|Stopped since/i.test(d.innerText || "");
+      return scrollable && d.clientHeight >= 150 && /In-trip|Idle since|Idling|Offline since|Stopped since|Network Unavailable/i.test(d.innerText || "");
     });
     if (candidates.length) {
       candidates.sort((a, b) => a.scrollHeight - b.scrollHeight);
@@ -483,26 +485,37 @@ if (!window.__cautioContentInstalled) {
     };
   }
 
+  function inspectVehiclePanelState(tick = 0) {
+    const sideEl = findVehicleStatusPanel();
+    const stxt = sideEl ? (sideEl.innerText || "") : "";
+    const hasSkeleton = !!(sideEl && (sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]') || /animate-pulse/i.test(sideEl.innerHTML)));
+    const grab = (label) => {
+      const m = stxt.match(new RegExp(`\\b${label}\\s*(\\d+)`, "i"));
+      return m ? parseInt(m[1], 10) : null;
+    };
+    const counts = {
+      all: grab("All"),
+      running: grab("Running"),
+      idle: grab("Idle"),
+      stopped: grab("Stopped"),
+      offline: grab("Offline"),
+      low_network: grab("Low network"),
+    };
+    const stripped = stxt.replace(/Low network\s*\d+/gi, "");
+    const hasCards = /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(stripped);
+    const hasActive = /In-trip|Idle since|Idling/i.test(stripped);
+    const isZeroConfirmed = (counts.all === 0 && /No vehicles found/i.test(stxt) && tick >= 8);
+    const ready = Boolean(sideEl && !hasSkeleton && counts.all !== null && ((counts.all > 0 && hasCards) || isZeroConfirmed));
+    return { sideEl, ready, counts, hasActive, hasSkeleton };
+  }
+
   async function readLiveTrackingCounts() {
-    for (let i = 0; i < 20; i++) {
-      const text = document.body.innerText || "";
-      const grab = (label) => {
-        const re = new RegExp(label + "\\s+(\\d+)", "i");
-        const m = text.match(re);
-        return m ? parseInt(m[1], 10) : null;
-      };
-      const counts = {
-        all: grab("All"),
-        running: grab("Running"),
-        idle: grab("Idle"),
-        stopped: grab("Stopped"),
-        offline: grab("Offline"),
-        low_network: grab("Low network"),
-      };
-      if (counts.all !== null && counts.all >= 0 && /Vehicle Status/i.test(text)) {
-        return { ok: true, counts };
+    for (let i = 0; i < 25; i++) {
+      const st = inspectVehiclePanelState(i);
+      if (st.ready) {
+        return { ok: true, counts: st.counts };
       }
-      await sleep(400);
+      await sleep(450);
     }
     return { ok: false, counts: null };
   }
@@ -561,8 +574,8 @@ if (!window.__cautioContentInstalled) {
     const cards = Array.from(sideEl.querySelectorAll("div")).filter((d) => {
       const r = d.getBoundingClientRect();
       const t = d.innerText || "";
-      return r.width >= 160 && r.height >= 55 && r.height <= 260 && /Offline since|Stopped since|In-trip|Idle since/i.test(t) &&
-        (t.match(/(Offline since|Stopped since|In-trip|Idle since)/gi) || []).length === 1;
+      return r.width >= 160 && r.height >= 55 && r.height <= 260 && /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t) &&
+        (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
     });
     if (!cards.length) return null;
     let maxBottom = 0;
@@ -581,41 +594,52 @@ if (!window.__cautioContentInstalled) {
     }
 
     restoreSnapshotLayout();
-    const cleanMode = String(mode || "live").toLowerCase();
-    const isOfflineMode = cleanMode === "offline" || cleanMode === "offline_list";
+    let cleanMode = String(mode || "live").toLowerCase();
+    let isOfflineMode = cleanMode === "offline" || cleanMode === "offline_list";
 
-    // Wait for Vehicle Status panel & vehicle counts to hydrate
-    let ready = false;
+    // Wait strictly until skeletons/spinners disappear and real counts + vehicle cards hydrate
+    let panelState = null;
     for (let i = 0; i < 32; i++) {
-      const txt = document.body.innerText || "";
-      const hasHeader = /Vehicle Status/i.test(txt);
-      const m = txt.match(/All\s+(\d+)/i);
-      const allCount = m ? parseInt(m[1], 10) : -1;
-      if (isOfflineMode) {
-        const hasCardsOrEmpty = /Offline since|Stopped since|No vehicles|In-trip|Idle since/i.test(txt) || allCount === 0;
-        if (hasHeader && allCount >= 0 && hasCardsOrEmpty) {
-          ready = true;
-          break;
-        }
-      } else {
-        const hasActive = /In-trip|Idle since|Idling/i.test(txt);
-        if (hasHeader && hasActive && allCount > 0) {
-          ready = true;
-          break;
-        }
+      const st = inspectVehiclePanelState(i);
+      if (st.ready) {
+        panelState = st;
+        break;
       }
       await sleep(450);
     }
 
-    if (!ready) {
+    if (!panelState || !panelState.ready) {
       return {
         ok: false,
         error: isOfflineMode
           ? "Cautio Vehicle Status panel did not finish loading."
-          : "Cautio Live Tracking did not load active vehicles.",
+          : "Cautio Live Tracking did not finish loading vehicles.",
       };
     }
-    await sleep(450);
+
+    const pillCounts = panelState.counts || {};
+    if ((pillCounts.all || 0) === 0) {
+      return {
+        ok: false,
+        reason: "no_vehicles",
+        counts: pillCounts,
+        error: "No vehicles linked in Cautio for this organisation.",
+      };
+    }
+
+    if (!isOfflineMode && !panelState.hasActive) {
+      if ((pillCounts.running || 0) === 0 && (pillCounts.idle || 0) === 0 && (pillCounts.stopped || 0) === 0) {
+        isOfflineMode = true;
+        cleanMode = "offline";
+      } else {
+        return {
+          ok: false,
+          counts: pillCounts,
+          error: "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream.",
+        };
+      }
+    }
+    await sleep(350);
 
     const sideEl = findVehicleStatusPanel();
     const scrollEl = findVehicleScrollContainer(sideEl);
@@ -627,12 +651,17 @@ if (!window.__cautioContentInstalled) {
           .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
         if (offPill) {
           offPill.click();
-          await sleep(500);
+          await sleep(450);
+          for (let w = 0; w < 10; w++) {
+            const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
+            if (!sk) break;
+            await sleep(250);
+          }
         }
       }
       if (scrollEl) scrollEl.scrollTop = 0;
       window.scrollTo(0, 0);
-      await sleep(250);
+      await sleep(220);
 
       const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
       const vw = window.innerWidth;
@@ -650,6 +679,7 @@ if (!window.__cautioContentInstalled) {
       return {
         ok: true,
         mode: cleanMode,
+        counts: pillCounts,
         loaded_count: 0,
         total_opened: 0,
         channel: "OFFLINE",
@@ -952,6 +982,7 @@ if (!window.__cautioContentInstalled) {
     return {
       ok: true,
       mode: "live",
+      counts: pillCounts,
       loaded_count: capturedList.length,
       total_opened: capturedList.length,
       attempted_count: targets.length,

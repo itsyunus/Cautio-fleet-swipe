@@ -12,7 +12,7 @@
   },
   "status_messages": {
     "all_offline": "{mention} Fleet update: All {total} vehicles are currently offline.",
-    "all_clear": "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. Live channels verified — no alerts detected. All clear.",
-    "alerts_summary": "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. {alert_count} alert(s) posted."
+    "all_clear": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+    "alerts_summary": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}."
   }
 }

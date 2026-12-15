@@ -470,6 +470,7 @@ async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = 6, c
     return {
       ok: true,
       source: mode === "offline" || mode === "offline_list" ? "chrome_offline_status" : "chrome_capture",
+      counts: prep.counts || null,
       composite: {
         mode: prep.mode || mode,
         channel: prep.channel || channel,
@@ -478,6 +479,7 @@ async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = 6, c
         attempted_count: prep.attempted_count || prep.total_opened || 0,
         has_connecting: false,
         captured_at: capturedAt,
+        counts: prep.counts || null,
         image_url: croppedDataUrl,
       },
       items,

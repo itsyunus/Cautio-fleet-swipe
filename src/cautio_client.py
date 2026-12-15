@@ -114,97 +114,67 @@ class CautioClient:
 
     def get_org_live_status(self, org_id: str) -> dict:
         """
-        Fetches vehicle counts (Running, Idle, Stopped, Offline, Low network)
-        via Live Tracking UI / API so counts match the Cautio Live Tracking panel exactly.
+        Fetches exact linked vehicle counts (Running, Idle, Stopped, Offline, Low network)
+        from Cautio's /vehicles?is_linked=true endpoint so counts match Live Tracking UI pills.
         """
         clean_id = _clean_org_id(org_id)
         org_filter = _org_filter_param(org_id)
-
-        # Batch fetch: full vehicle list + India viewport in-bounds (zoom 5) + safe wider viewport fallback
-        india_bounds = {
-            "viewport": {
-                "vertices": [
-                    {"latitude": 5.0, "longitude": 65.0},
-                    {"latitude": 38.0, "longitude": 65.0},
-                    {"latitude": 38.0, "longitude": 99.0},
-                    {"latitude": 5.0, "longitude": 99.0},
-                    {"latitude": 5.0, "longitude": 65.0},
-                ]
-            },
-            "zoom": 5,
-            "organisations": [{"id": clean_id, "is_directly_assigned": org_filter.endswith(":1")}],
+        state_map = {
+            0: "offline",
+            1: "running",
+            2: "idle",
+            3: "stopped",
+            4: "low_network",
         }
-        batch = worker.submit(
-            lambda w: w.cautio_api_batch([
-                {"method": "GET", "path": f"/v2/organisations/{clean_id}/vehicles", "params": {"entity_type": 0, "limit": 1000, "organisations": org_filter}},
-                {"method": "POST", "path": f"/v2/organisations/{clean_id}/vehicles/in-bounds", "params": {"entity_type": 0}, "body": india_bounds},
-            ]),
-            timeout=30.0,
-        )
-        veh_res, map_res = batch[0], batch[1]
 
-        if not veh_res.get("ok"):
-            veh_res = worker.submit(
-                lambda w: w.cautio_api("GET", f"/v2/organisations/{clean_id}/vehicles", params={"entity_type": 1, "limit": 1000, "organisations": org_filter}),
-                timeout=25.0,
-            )
+        def _fetch_linked_vehicles(entity_type: int) -> tuple[bool, list, dict]:
+            collected = []
+            last_res = {}
+            for page_num in range(1, 11):
+                res = worker.submit(
+                    lambda w: w.cautio_api(
+                        "GET",
+                        f"/v2/organisations/{clean_id}/vehicles",
+                        params={
+                            "entity_type": entity_type,
+                            "limit": 1000,
+                            "page": page_num,
+                            "is_linked": "true",
+                            "organisations": org_filter,
+                        },
+                    ),
+                    timeout=30.0,
+                )
+                last_res = res or {}
+                if not res.get("ok"):
+                    return (len(collected) > 0, collected, last_res)
+                payload = (res.get("data") or {}).get("data") or {}
+                items = payload.get("items") or []
+                collected.extend(items)
+                pag = payload.get("pagination") or {}
+                if not pag.get("has_next") or not items:
+                    break
+            return (True, collected, last_res)
 
-        vehicles_raw = []
-        if veh_res.get("ok"):
-            vehicles_raw = ((veh_res.get("data") or {}).get("data") or {}).get("items") or []
+        ok, vehicles_raw, last_res = _fetch_linked_vehicles(0)
+        if not ok:
+            ok1, items1, res1 = _fetch_linked_vehicles(1)
+            if ok1:
+                ok, vehicles_raw, last_res = True, items1, res1
 
-        def _tally_markers(m_res):
-            c = {"running": 0, "idle": 0, "stopped": 0, "offline": 0, "low_network": 0}
-            if not m_res.get("ok"):
-                return c
-            m_data = ((m_res.get("data") or {}).get("data") or {})
-            for marker in m_data.get("items") or []:
-                if marker.get("type") == "cluster" and marker.get("cluster", {}).get("stats"):
-                    st = marker["cluster"]["stats"]
-                    c["running"] += st.get("moving", 0)
-                    c["idle"] += st.get("idle", 0)
-                    c["stopped"] += st.get("stopped", 0)
-                    c["offline"] += st.get("offline", 0)
-                elif marker.get("type") == "vehicle":
-                    state_num = (marker.get("vehicle", {}).get("status") or {}).get("state")
-                    if state_num == 0:
-                        c["running"] += 1
-                    elif state_num == 1:
-                        c["idle"] += 1
-                    elif state_num == 2:
-                        c["stopped"] += 1
-                    elif state_num == 3:
-                        c["offline"] += 1
-                    elif state_num == 4:
-                        c["low_network"] += 1
-            return c
+        if not ok:
+            return {"ok": False, "error": last_res.get("error") or "Failed querying Cautio vehicles"}
 
-        counts = _tally_markers(map_res)
-        if not map_res.get("ok"):
-            log.warning(f"in-bounds failed ({map_res.get('status')}): {map_res.get('data')}")
+        counts = {"running": 0, "idle": 0, "stopped": 0, "offline": 0, "low_network": 0}
+        for v in vehicles_raw:
+            state_val = v.get("state")
+            if state_val is None and v.get("devices"):
+                state_val = (v["devices"][0] or {}).get("state")
+            key = state_map.get(state_val)
+            if key:
+                counts[key] += 1
 
-        # Wider global viewport fallback if vehicles exist outside India bounds
-        if len(vehicles_raw) > 0 and sum(counts.values()) == 0:
-            global_bounds = {
-                "viewport": {
-                    "vertices": [
-                        {"latitude": -60.0, "longitude": -170.0},
-                        {"latitude": 70.0, "longitude": -170.0},
-                        {"latitude": 70.0, "longitude": 170.0},
-                        {"latitude": -60.0, "longitude": 170.0},
-                        {"latitude": -60.0, "longitude": -170.0},
-                    ]
-                },
-                "zoom": 3,
-                "organisations": [{"id": clean_id, "is_directly_assigned": org_filter.endswith(":1")}],
-            }
-            map_res2 = worker.submit(
-                lambda w: w.cautio_api("POST", f"/v2/organisations/{clean_id}/vehicles/in-bounds", params={"entity_type": 0}, body=global_bounds),
-                timeout=25.0,
-            )
-            counts = _tally_markers(map_res2)
-
-        log.info(f"org={clean_id} map_counts={counts} veh_count={len(vehicles_raw)}")
+        log.info(f"org={clean_id} veh_counts={counts} linked_count={len(vehicles_raw)}")
 
         if len(vehicles_raw) > 0 and sum(counts.values()) == 0:
             log.info(f"Using Live Tracking UI fallback counts for org {clean_id}")
@@ -237,6 +207,7 @@ class CautioClient:
             parsed_vehicles.append({
                 "id": v.get("id"),
                 "plate_number": plate,
+                "state": v.get("state"),
                 "devices": devices,
             })
 

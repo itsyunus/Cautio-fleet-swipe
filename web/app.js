@@ -292,6 +292,7 @@ async function api(url, opts = {}) {
   let res;
   try {
     res = await fetch(withApiBase(url), {
+      cache: "no-store",
       headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
       ...opts,
     });
@@ -630,6 +631,42 @@ function hideAllPanels() {
   $("panel-tinder").classList.add("hidden");
 }
 
+function nowClockTime() {
+  return new Date()
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function applyLiveCountsUpdate(counts) {
+  if (!counts || typeof counts !== "object" || !state.overview?.live_status) return;
+  const st = state.overview.live_status;
+  const running = Number(counts.running ?? st.running ?? 0);
+  const idle = Number(counts.idle ?? st.idle ?? 0);
+  const stopped = Number(counts.stopped ?? st.stopped ?? 0);
+  const offline = Number(counts.offline ?? st.offline ?? 0);
+  const lowNetwork = Number(counts.low_network ?? st.low_network ?? 0);
+  const total = Number(counts.all ?? counts.total ?? (running + idle + stopped + offline + lowNetwork) ?? st.total ?? 0);
+  const live = running + idle;
+  st.running = running;
+  st.idle = idle;
+  st.stopped = stopped;
+  st.offline = offline;
+  st.low_network = lowNetwork;
+  st.total = total;
+  st.live = live;
+  st.all_offline = (total > 0 && offline === total) || (total > 0 && live === 0 && stopped === 0);
+  renderFleetStrip(st);
+
+  if (state.activeClient && Array.isArray(state.clients)) {
+    const cli = state.clients.find((c) => c.client === state.activeClient);
+    if (cli && total > 0 && cli.vehicleCount !== total) {
+      cli.vehicleCount = total;
+      renderClientList();
+    }
+  }
+}
+
 function renderFleetStrip(st) {
   $("fleet-strip").classList.remove("hidden");
   $("stat-live").textContent = `${st.live} / ${st.total}`;
@@ -703,7 +740,11 @@ function renderOfflineSnapshotBox() {
     return;
   }
   if (state.offlineSnapshotError) {
-    if (statusEl) statusEl.innerHTML = `<span style="color:#fca5a5;">⚠ Status screenshot not captured: ${escapeHtml(state.offlineSnapshotError)}</span>`;
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#fca5a5;">⚠ Status screenshot not captured: ${escapeHtml(state.offlineSnapshotError)}</span> <button id="btn-retry-offline-snap" class="btn btn-amber btn-sm" style="margin-left:8px;">↻ Retry</button>`;
+      const retryBtn = $("btn-retry-offline-snap");
+      if (retryBtn) retryBtn.onclick = captureOfflineStatusScreenshot;
+    }
     wrap?.classList.add("hidden");
     return;
   }
@@ -736,8 +777,13 @@ async function captureOfflineStatusScreenshot() {
         mode: "offline",
       }),
     });
+    const snapCounts = data.counts || data.composite?.counts;
+    if (snapCounts) applyLiveCountsUpdate(snapCounts);
     state.offlineSnapshot = data.composite || null;
     state.offlineSnapshotError = null;
+    if (state.overview?.templates_rendered?.all_offline && $("offline-message-input")) {
+      $("offline-message-input").value = state.overview.templates_rendered.all_offline;
+    }
     if (state.offlineSnapshot?.image_url) {
       toast("Offline Vehicle Status screenshot ready!");
     }
@@ -813,6 +859,8 @@ async function captureLiveSnapshotView(mode = "live") {
       }),
     });
     const comp = data.composite || null;
+    const snapCounts = data.counts || comp?.counts;
+    if (snapCounts) applyLiveCountsUpdate(snapCounts);
     const isOffResult = comp && (comp.mode === "offline" || comp.mode === "offline_list");
     if (comp && !isOffResult && (comp.has_connecting || (comp.loaded_count || 0) === 0 || comp.loaded_count < comp.total_opened)) {
       throw new Error("Blocked: snapshot has Connecting cameras — retry until all cameras are live.");
@@ -822,6 +870,8 @@ async function captureLiveSnapshotView(mode = "live") {
     state.snapshotError = null;
     if (isOffResult && state.overview?.templates_rendered?.all_offline) {
       $("allclear-message-input").value = state.overview.templates_rendered.all_offline;
+    } else if (!isOffResult && $("allclear-message-input")?.value) {
+      $("allclear-message-input").value = $("allclear-message-input").value.replace(/\bat\s+\d{1,2}:\d{2}\s*[AP]M\b/i, `at ${nowClockTime()}`);
     }
     renderSnapshotGrid();
     let msg = `Captured ${state.snapshots.length} snapshot(s)`;
@@ -1666,6 +1716,15 @@ function bindUI() {
       toast(e.message, "err");
     }
   };
+
+  // Refresh active client live counts & alerts
+  if ($("btn-refresh-client")) {
+    $("btn-refresh-client").onclick = async () => {
+      if (!state.activeClient) return;
+      await selectClient(state.activeClient, { preserveDeckView: false });
+      toast("Live vehicle counts & alerts refreshed");
+    };
+  }
 
   // Offline panel buttons
   $("btn-offline-copy").onclick = () => copyToClipboard($("offline-message-input").value);

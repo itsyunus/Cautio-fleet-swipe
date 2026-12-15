@@ -27,8 +27,8 @@ const DEFAULT_MESSAGES = {
   },
   status_messages: {
     all_offline: "{mention} Fleet update: All {total} vehicles are currently offline.",
-    all_clear: "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. Live channels verified — no alerts detected. All clear.",
-    alerts_summary: "{mention} Fleet update: {live} Vehicles are active ({running} running, {idle} idle) out of {total}. {alert_count} alert(s) posted.",
+    all_clear: "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+    alerts_summary: "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
   },
 };
 
@@ -287,25 +287,22 @@ function orgFilterParam(orgId) {
   return raw.includes(":") ? raw : `${raw}:0`;
 }
 
-function tallyMarkers(mRes) {
+const VEHICLE_STATE_KEY = {
+  0: "offline",
+  1: "running",
+  2: "idle",
+  3: "stopped",
+  4: "low_network",
+};
+
+function tallyLinkedVehicles(items) {
   const c = { running: 0, idle: 0, stopped: 0, offline: 0, low_network: 0 };
-  if (!mRes || !mRes.ok) return c;
-  const items = mRes.data?.data?.items || [];
-  for (const marker of items) {
-    if (marker.type === "cluster" && marker.cluster?.stats) {
-      const st = marker.cluster.stats;
-      c.running += st.moving || 0;
-      c.idle += st.idle || 0;
-      c.stopped += st.stopped || 0;
-      c.offline += st.offline || 0;
-    } else if (marker.type === "vehicle") {
-      const sn = marker.vehicle?.status?.state;
-      if (sn === 0) c.running += 1;
-      else if (sn === 1) c.idle += 1;
-      else if (sn === 2) c.stopped += 1;
-      else if (sn === 3) c.offline += 1;
-      else if (sn === 4) c.low_network += 1;
-    }
+  for (const v of items || []) {
+    const rawState = v?.state !== undefined && v?.state !== null
+      ? v.state
+      : v?.devices?.[0]?.state;
+    const key = VEHICLE_STATE_KEY[rawState];
+    if (key) c[key] += 1;
   }
   return c;
 }
@@ -511,60 +508,41 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const unackRaw = url.searchParams.get("unacknowledged");
     const unack = unackRaw !== null ? unackRaw === "true" : !!settings.unacknowledged_only;
 
-    const indiaBounds = {
-      viewport: {
-        vertices: [
-          { latitude: 5.0, longitude: 65.0 },
-          { latitude: 38.0, longitude: 65.0 },
-          { latitude: 38.0, longitude: 99.0 },
-          { latitude: 5.0, longitude: 99.0 },
-          { latitude: 5.0, longitude: 65.0 },
-        ],
-      },
-      zoom: 5,
-      organisations: [{ id: cleanId, is_directly_assigned: orgFilter.endsWith(":1") }],
+    const fetchLinkedVehicles = async (entityType) => {
+      const collected = [];
+      let lastRes = null;
+      for (let page = 1; page <= 10; page++) {
+        const [vRes] = await helpers.cautioBatch([
+          {
+            method: "GET",
+            path: `/v2/organisations/${cleanId}/vehicles`,
+            params: { entity_type: entityType, limit: 1000, page, is_linked: "true", organisations: orgFilter },
+          },
+        ]);
+        lastRes = vRes;
+        if (!vRes?.ok) {
+          return { ok: collected.length > 0, items: collected, lastRes };
+        }
+        const payload = vRes.data?.data || {};
+        const items = payload.items || [];
+        collected.push(...items);
+        if (!payload.pagination?.has_next || !items.length) break;
+      }
+      return { ok: true, items: collected, lastRes };
     };
 
-    let [vehRes, mapRes] = await helpers.cautioBatch([
-      { method: "GET", path: `/v2/organisations/${cleanId}/vehicles`, params: { entity_type: 0, limit: 1000, organisations: orgFilter } },
-      { method: "POST", path: `/v2/organisations/${cleanId}/vehicles/in-bounds`, params: { entity_type: 0 }, body: indiaBounds },
-    ]);
-
-    if (!vehRes?.ok) {
-      const [vehRetry] = await helpers.cautioBatch([
-        { method: "GET", path: `/v2/organisations/${cleanId}/vehicles`, params: { entity_type: 1, limit: 1000, organisations: orgFilter } },
-      ]);
-      if (vehRetry?.ok) vehRes = vehRetry;
+    let vehFetch = await fetchLinkedVehicles(0);
+    if (!vehFetch.ok) {
+      const vehRetry = await fetchLinkedVehicles(1);
+      if (vehRetry.ok) vehFetch = vehRetry;
+    }
+    if (!vehFetch.ok) {
+      return { ok: false, error: vehFetch.lastRes?.error || "Failed querying Cautio AI tab" };
     }
 
-    if (!vehRes?.ok && !mapRes?.ok) {
-      return { ok: false, error: vehRes?.error || mapRes?.error || "Failed querying Cautio AI tab" };
-    }
-
-    const vehiclesRaw = vehRes?.ok ? (vehRes.data?.data?.items || []) : [];
-    let counts = tallyMarkers(mapRes);
+    const vehiclesRaw = vehFetch.items || [];
+    let counts = tallyLinkedVehicles(vehiclesRaw);
     let summed = Object.values(counts).reduce((a, b) => a + b, 0);
-
-    if (vehiclesRaw.length > 0 && summed === 0) {
-      const globalBounds = {
-        viewport: {
-          vertices: [
-            { latitude: -60.0, longitude: -170.0 },
-            { latitude: 70.0, longitude: -170.0 },
-            { latitude: 70.0, longitude: 170.0 },
-            { latitude: -60.0, longitude: 170.0 },
-            { latitude: -60.0, longitude: -170.0 },
-          ],
-        },
-        zoom: 3,
-        organisations: [{ id: cleanId, is_directly_assigned: orgFilter.endsWith(":1") }],
-      };
-      const [mapRes2] = await helpers.cautioBatch([
-        { method: "POST", path: `/v2/organisations/${cleanId}/vehicles/in-bounds`, params: { entity_type: 0 }, body: globalBounds },
-      ]);
-      counts = tallyMarkers(mapRes2);
-      summed = Object.values(counts).reduce((a, b) => a + b, 0);
-    }
 
     if (vehiclesRaw.length > 0 && summed === 0 && helpers.readCautioCounts) {
       const uiCounts = await helpers.readCautioCounts(cleanId).catch(() => null);
@@ -594,6 +572,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       vehicles: vehiclesRaw.map((v) => ({
         id: v.id,
         plate_number: v.license?.plate_number || v.plate_number || "Unknown",
+        state: v.state,
         devices: (v.devices || []).map((d) => ({
           id: d.id,
           device_number: d.device_number,
@@ -671,7 +650,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       live: status.live,
       total: status.total,
       alert_count: alerts.length,
-      time: nowDt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
+      time: nowDt.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true }).replace(/\s+/g, " ").trim(),
       date: nowDt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }),
     };
 

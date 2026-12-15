@@ -274,6 +274,7 @@ class PlaywrightWorker:
                     }
                     let resp = await fetch(item.fullUrl, {
                         method: item.method,
+                        cache: 'no-store',
                         headers,
                         body: item.body ? JSON.stringify(item.body) : undefined,
                     });
@@ -291,6 +292,7 @@ class PlaywrightWorker:
                                 headers['DPoP'] = j2.proofs[0];
                                 resp = await fetch(item.fullUrl, {
                                     method: item.method,
+                                    cache: 'no-store',
                                     headers,
                                     body: item.body ? JSON.stringify(item.body) : undefined,
                                 });
@@ -315,22 +317,39 @@ class PlaywrightWorker:
             "calls": calls,
         })
 
-    def cautio_read_live_tracking_counts(self, org_id: str) -> dict:
-        """Reads exact Running/Idle/Stopped/Offline/Low network pill counts from Live Tracking UI."""
-        page = self.get_cautio_page()
-        clean_id = org_id.split(":")[0]
-        target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
-        page.goto(target, wait_until="domcontentloaded")
-        for _ in range(25):
-            time.sleep(0.4)
-            counts = page.evaluate("""() => {
-                const text = document.body.innerText || '';
-                const grab = (label) => {
-                    const re = new RegExp(label + '\\\\s+(\\\\d+)', 'i');
-                    const m = text.match(re);
+    def _wait_and_read_panel(self, page, timeout_ticks: int = 30) -> dict:
+        """Waits until Cautio's Vehicle Status sidebar has zero skeletons/spinners and returns pill counts."""
+        state_info = {}
+        for tick in range(timeout_ticks):
+            time.sleep(0.45)
+            state_info = page.evaluate("""({ tick }) => {
+                const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+                let side = searchInp ? searchInp.parentElement : null;
+                let best = null;
+                while (side && side !== document.body) {
+                    const r = side.getBoundingClientRect();
+                    const txt = side.innerText || '';
+                    if (r.width >= 200 && r.width <= 580 && r.height >= 200 && /Vehicle Status/i.test(txt)) best = side;
+                    else if (r.width > 580) break;
+                    side = side.parentElement;
+                }
+                if (!best) {
+                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                    let el = hdr ? hdr.parentElement : null;
+                    while (el && el !== document.body) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width >= 200 && r.width <= 580 && r.height >= 200 && /All\\s*\\d+/i.test(el.innerText || '')) best = el;
+                        else if (r.width > 580) break;
+                        el = el.parentElement;
+                    }
+                }
+                const stxt = best ? (best.innerText || '') : '';
+                const hasSkeleton = !!(best && (best.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]') || /animate-pulse/i.test(best.innerHTML)));
+                const grab = (lbl) => {
+                    const m = stxt.match(new RegExp('\\\\b' + lbl + '\\\\s*(\\\\d+)', 'i'));
                     return m ? parseInt(m[1], 10) : null;
                 };
-                return {
+                const counts = {
                     all: grab('All'),
                     running: grab('Running'),
                     idle: grab('Idle'),
@@ -338,10 +357,29 @@ class PlaywrightWorker:
                     offline: grab('Offline'),
                     low_network: grab('Low network'),
                 };
-            }""")
-            if counts and (counts.get("all") or 0) > 0:
-                return counts
-        return counts
+                const stripped = stxt.replace(/Low network\\s*\\d+/gi, '');
+                const hasCards = /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(stripped);
+                const hasActive = /In-trip|Idle since|Idling/i.test(stripped);
+                const isZeroConfirmed = (counts.all === 0 && /No vehicles found/i.test(stxt) && tick >= 8);
+                const ready = Boolean(best && !hasSkeleton && counts.all !== null && ((counts.all > 0 && hasCards) || isZeroConfirmed));
+                return { ready, counts, hasActive, hasSkeleton };
+            }""", {"tick": tick})
+            if state_info.get("ready"):
+                return state_info
+        return state_info
+
+    def cautio_read_live_tracking_counts(self, org_id: str) -> dict:
+        """Reads exact Running/Idle/Stopped/Offline/Low network pill counts from Live Tracking UI."""
+        page = self.get_cautio_page()
+        clean_id = org_id.split(":")[0]
+        target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
+        page.goto(target, wait_until="domcontentloaded")
+        try:
+            page.wait_for_selector("text=Vehicle Status", timeout=20000)
+        except Exception:
+            return {}
+        info = self._wait_and_read_panel(page, timeout_ticks=25)
+        return info.get("counts") or {}
 
     def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 6, mode: str = "live") -> dict:
         """Opens Cautio Live Tracking for the org, progressively captures each camera as it becomes live, stitches them into one grid matching Cautio UI, or captures offline Vehicle Status."""
@@ -365,33 +403,40 @@ class PlaywrightWorker:
             except Exception:
                 return {"ok": False, "error": "Cautio Live Tracking did not load Vehicle Status panel."}
 
-            # Wait for Vehicle Status counts & cards to hydrate cleanly
-            hydrated = False
-            for _ in range(30):
-                time.sleep(0.45)
-                ready_st = page.evaluate("""({ isOfflineMode }) => {
-                    const txt = document.body.innerText || '';
-                    const hasHdr = /Vehicle Status/i.test(txt);
-                    const m = txt.match(/All\\s+(\\d+)/i);
-                    const allNum = m ? parseInt(m[1], 10) : -1;
-                    if (isOfflineMode) {
-                        const hasCards = /Offline since|Stopped since|No vehicles|In-trip|Idle since/i.test(txt) || allNum === 0;
-                        return { ok: hasHdr && allNum >= 0 && hasCards };
-                    }
-                    const hasActive = /In-trip|Idle since|Idling/i.test(txt);
-                    return { ok: hasHdr && allNum > 0 && hasActive };
-                }""", {"isOfflineMode": is_offline_mode})
-                if ready_st.get("ok"):
-                    hydrated = True
-                    break
-
-            if not hydrated:
+            # Wait strictly until skeletons disappear and real counts + vehicle cards hydrate
+            ready_st = self._wait_and_read_panel(page, timeout_ticks=30)
+            if not ready_st.get("ready"):
                 return {
                     "ok": False,
-                    "error": "Cautio Vehicle Status panel did not finish loading." if is_offline_mode else "Cautio Live Tracking did not load active vehicles.",
+                    "error": "Cautio Vehicle Status panel did not finish loading." if is_offline_mode else "Cautio Live Tracking did not finish loading vehicles.",
                 }
 
-            time.sleep(0.5)
+            pill_counts = ready_st.get("counts") or {}
+            all_num = pill_counts.get("all") or 0
+            if all_num == 0:
+                return {
+                    "ok": False,
+                    "reason": "no_vehicles",
+                    "counts": pill_counts,
+                    "error": "No vehicles linked in Cautio for this organisation.",
+                }
+
+            if not is_offline_mode and not ready_st.get("hasActive"):
+                run_n = pill_counts.get("running") or 0
+                idle_n = pill_counts.get("idle") or 0
+                stop_n = pill_counts.get("stopped") or 0
+                if run_n == 0 and idle_n == 0 and stop_n == 0:
+                    # Fleet transitioned offline — capture offline status screenshot automatically instead of failing 400
+                    is_offline_mode = True
+                    clean_mode = "offline"
+                else:
+                    return {
+                        "ok": False,
+                        "counts": pill_counts,
+                        "error": "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream.",
+                    }
+
+            time.sleep(0.35)
 
             if is_offline_mode:
                 meta = page.evaluate("""async ({ cleanMode }) => {
@@ -428,22 +473,30 @@ class PlaywrightWorker:
                     if (cleanMode === 'offline_list' && sideEl) {
                         const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
                             .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
-                        if (offPill) { offPill.click(); await sleep(500); }
+                        if (offPill) {
+                            offPill.click();
+                            await sleep(450);
+                            for (let w = 0; w < 10; w++) {
+                                const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
+                                if (!sk) break;
+                                await sleep(250);
+                            }
+                        }
                     }
                     if (sideEl) {
                         const sc = Array.from(sideEl.querySelectorAll('div')).find(d => d.scrollHeight > d.clientHeight + 24 && d.clientHeight >= 150);
                         if (sc) sc.scrollTop = 0;
                     }
                     window.scrollTo(0, 0);
-                    await sleep(200);
+                    await sleep(220);
                     const b = sideEl ? sideEl.getBoundingClientRect() : null;
                     if (!b || b.width < 100) return { crop: null };
                     const cards = sideEl ? Array.from(sideEl.querySelectorAll('div')).filter(d => {
                         const r = d.getBoundingClientRect();
                         const t = d.innerText || '';
                         return r.width >= 160 && r.height >= 55 && r.height <= 260 &&
-                            /Offline since|Stopped since|In-trip|Idle since/i.test(t) &&
-                            (t.match(/(Offline since|Stopped since|In-trip|Idle since)/gi) || []).length === 1;
+                            /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t) &&
+                            (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
                     }) : [];
                     let maxBottom = 0;
                     for (const c of cards) {
@@ -468,6 +521,7 @@ class PlaywrightWorker:
                 return {
                     "ok": True,
                     "source": "live_offline_status",
+                    "counts": pill_counts,
                     "composite": {
                         "mode": clean_mode,
                         "image_url": f"/cache/snapshots/{clean_id}/{off_file}",
@@ -477,6 +531,7 @@ class PlaywrightWorker:
                         "total_opened": 0,
                         "has_connecting": False,
                         "channel": "OFFLINE",
+                        "counts": pill_counts,
                     },
                     "items": [],
                 }
@@ -578,7 +633,7 @@ class PlaywrightWorker:
                     const st = getComputedStyle(d);
                     return (st.overflowY === 'auto' || st.overflowY === 'scroll' || d.scrollHeight > d.clientHeight + 24)
                         && d.clientHeight >= 150
-                        && /In-trip|Idle since|Idling|Offline since|Stopped since/i.test(d.innerText || '');
+                        && /In-trip|Idle since|Idling|Offline since|Stopped since|Network Unavailable/i.test(d.innerText || '');
                 });
 
                 const collectVisible = () => {
@@ -960,6 +1015,7 @@ class PlaywrightWorker:
             return {
                 "ok": True,
                 "source": "live_snapshot_view",
+                "counts": pill_counts,
                 "composite": {
                     "mode": "live",
                     "image_url": f"/cache/snapshots/{clean_id}/{full_file}",
@@ -970,6 +1026,7 @@ class PlaywrightWorker:
                     "attempted_count": meta.get("attempted_count", loaded_count),
                     "has_connecting": False,
                     "channel": preferred,
+                    "counts": pill_counts,
                 },
                 "items": items or [{
                     "vehicle_number": "Snapshot View Grid",

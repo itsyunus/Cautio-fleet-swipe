@@ -500,7 +500,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             "live": status.get("live", 0),
             "total": status.get("total", 0),
             "alert_count": len(rendered_alerts),
-            "time": now_dt.strftime("%I:%M %p"),
+            "time": now_dt.strftime("%I:%M %p").lstrip("0") or now_dt.strftime("%I:%M %p"),
             "date": now_dt.strftime("%d %b %y"),
         }
 
@@ -573,6 +573,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             "ok": True,
             "source": res.get("source", "live"),
             "composite": res.get("composite"),
+            "counts": (res.get("composite") or {}).get("counts") or res.get("counts"),
             "items": enriched,
         })
 
