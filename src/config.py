@@ -9,6 +9,7 @@ import os
 import threading
 from datetime import datetime
 from difflib import SequenceMatcher
+import requests
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -60,24 +61,64 @@ class ConfigStore:
 
     APP_PORT = int(os.getenv("APP_PORT", "8765"))
     HEADLESS = os.getenv("HEADLESS", "true").lower() == "true"
+    CLOUD_STORE_URL = os.getenv("CLOUD_STORE_URL", "https://cautio-fleet-swipe.vercel.app/api/cloud-store").rstrip("/")
 
     _lock = threading.RLock()
+    _cloud_clients_synced = False
+    _cloud_templates_synced = False
     _clients_path = os.path.join(CONFIG_DIR, "clients.json")
     _messages_path = os.path.join(CONFIG_DIR, "messages.json")
     _settings_path = os.path.join(CONFIG_DIR, "settings.json")
     _outbox_path = os.path.join(DATA_DIR, "outbox_log.json")
 
     @classmethod
+    def _cloud_get(cls, key: str):
+        if not cls.CLOUD_STORE_URL:
+            return None
+        try:
+            r = requests.get(cls.CLOUD_STORE_URL, params={"key": key}, timeout=8)
+            if r.ok:
+                j = r.json()
+                if j.get("ok"):
+                    return j.get("data")
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _cloud_set(cls, key: str, data):
+        if not cls.CLOUD_STORE_URL:
+            return
+        try:
+            requests.post(cls.CLOUD_STORE_URL, params={"key": key}, json={"data": data}, timeout=8)
+        except Exception:
+            pass
+
+    @classmethod
     def get_clients(cls) -> dict:
         with cls._lock:
             data = _load_json(cls._clients_path, {"clients": {}})
-            return data.get("clients", {})
+            clients = data.get("clients", {})
+            if not cls._cloud_clients_synced:
+                cls._cloud_clients_synced = True
+                remote = cls._cloud_get("clients")
+                if isinstance(remote, dict) and remote:
+                    merged = dict(remote)
+                    for k, v in clients.items():
+                        if k not in merged or (v.get("org_id") and not merged[k].get("org_id")):
+                            merged[k] = v
+                    if merged != clients:
+                        data["clients"] = merged
+                        _save_json(cls._clients_path, data)
+                        clients = merged
+            return clients
 
     @classmethod
     def upsert_client(cls, crm_name: str, mapping: dict) -> dict:
         with cls._lock:
+            clients = dict(cls.get_clients())
             data = _load_json(cls._clients_path, {"clients": {}})
-            clients = data.setdefault("clients", {})
+            data["clients"] = clients
             clean_org_id = (mapping.get("org_id") or "").split(":")[0].strip()
             raw_group = (mapping.get("whatsapp_group") or "").strip()
             raw_link = (mapping.get("whatsapp_link") or "").strip()
@@ -92,14 +133,43 @@ class ConfigStore:
                 "mention": (mapping.get("mention") or "@Team").strip(),
             }
             _save_json(cls._clients_path, data)
+            cls._cloud_set("clients", clients)
             return clients[crm_name]
+
+    @classmethod
+    def import_clients(cls, incoming: dict) -> tuple[int, int]:
+        with cls._lock:
+            clients = dict(cls.get_clients())
+            count = 0
+            for k, v in (incoming or {}).items():
+                if not k or not isinstance(v, dict):
+                    continue
+                org_id = (v.get("org_id") or "").split(":")[0].strip()
+                if not org_id:
+                    continue
+                clients[str(k).strip()] = {
+                    "monitoring_org_name": str(v.get("monitoring_org_name") or k).strip(),
+                    "org_id": org_id,
+                    "whatsapp_group": str(v.get("whatsapp_group") or "").strip(),
+                    "whatsapp_link": str(v.get("whatsapp_link") or "").strip(),
+                    "mention": str(v.get("mention") or "@Team").strip(),
+                }
+                count += 1
+            data = _load_json(cls._clients_path, {"clients": {}})
+            data["clients"] = clients
+            _save_json(cls._clients_path, data)
+            cls._cloud_set("clients", clients)
+            return count, len(clients)
 
     @classmethod
     def delete_client(cls, crm_name: str):
         with cls._lock:
+            clients = dict(cls.get_clients())
+            clients.pop(crm_name, None)
             data = _load_json(cls._clients_path, {"clients": {}})
-            data.get("clients", {}).pop(crm_name, None)
+            data["clients"] = clients
             _save_json(cls._clients_path, data)
+            cls._cloud_set("clients", clients)
 
     @classmethod
     def find_client_mapping(cls, crm_name: str) -> dict | None:
@@ -134,11 +204,24 @@ class ConfigStore:
     @classmethod
     def get_messages(cls) -> dict:
         with cls._lock:
-            return _load_json(cls._messages_path, {
+            local = _load_json(cls._messages_path, {
                 "default_mention": "@Team",
                 "alert_messages": {},
                 "status_messages": {},
             })
+            if not cls._cloud_templates_synced:
+                cls._cloud_templates_synced = True
+                remote = cls._cloud_get("templates")
+                if isinstance(remote, dict) and remote:
+                    merged = {
+                        "default_mention": remote.get("default_mention") or local.get("default_mention", "@Team"),
+                        "alert_messages": {**local.get("alert_messages", {}), **remote.get("alert_messages", {})},
+                        "status_messages": {**local.get("status_messages", {}), **remote.get("status_messages", {})},
+                    }
+                    if merged != local:
+                        _save_json(cls._messages_path, merged)
+                        return merged
+            return local
 
     @classmethod
     def save_messages(cls, payload: dict) -> dict:
@@ -151,6 +234,7 @@ class ConfigStore:
             if "status_messages" in payload and isinstance(payload["status_messages"], dict):
                 current.setdefault("status_messages", {}).update(payload["status_messages"])
             _save_json(cls._messages_path, current)
+            cls._cloud_set("templates", current)
             return current
 
     @classmethod

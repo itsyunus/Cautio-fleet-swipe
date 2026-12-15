@@ -107,19 +107,38 @@ if (!window.__cautioContentInstalled) {
   }
 
   function findVehicleStatusPanel() {
+    const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+    if (searchInp) {
+      let el = searchInp.parentElement;
+      let best = null;
+      while (el && el !== document.body) {
+        const r = el.getBoundingClientRect();
+        const txt = el.innerText || "";
+        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\s*\d+/i.test(txt)) {
+          best = el;
+        } else if (r.width > 580) {
+          break;
+        }
+        el = el.parentElement;
+      }
+      if (best) return best;
+    }
     const hdr = Array.from(document.querySelectorAll("h1,h2,h3,h4,div,span,p"))
       .find((el) => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || "").trim()));
     if (!hdr) return null;
     let el = hdr.parentElement;
+    let best = null;
     while (el && el !== document.body) {
       const r = el.getBoundingClientRect();
       const txt = el.innerText || "";
-      if (/All\s+\d+/i.test(txt) && /Running\s+\d+/i.test(txt) && r.width >= 200 && r.width <= 540 && r.height >= 220) {
-        return el;
+      if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\s*\d+/i.test(txt) && /Running\s*\d+/i.test(txt)) {
+        best = el;
+      } else if (r.width > 580) {
+        break;
       }
       el = el.parentElement;
     }
-    return hdr.closest("div[class]")?.parentElement || null;
+    return best || hdr.closest("div[class]")?.parentElement || null;
   }
 
   function findVehicleScrollContainer(sideEl) {
@@ -173,10 +192,22 @@ if (!window.__cautioContentInstalled) {
   }
 
   function findRightWorkspaceContainer(sideEl) {
+    const mapNode = document.querySelector('.gm-style, canvas[aria-label*="Map" i]');
+    if (mapNode) {
+      let el = mapNode;
+      let highest = null;
+      while (el && el !== document.body) {
+        if (sideEl && (el === sideEl || el.contains(sideEl))) break;
+        const r = el.getBoundingClientRect();
+        if (r.width >= 250 && r.height >= 200) highest = el;
+        el = el.parentElement;
+      }
+      if (highest) return highest;
+    }
     let cur = sideEl;
-    for (let depth = 0; depth < 4 && cur && cur.parentElement && cur.parentElement !== document.body; depth++) {
+    for (let depth = 0; depth < 5 && cur && cur.parentElement && cur.parentElement !== document.body; depth++) {
       for (const sib of Array.from(cur.parentElement.children)) {
-        if (sib !== cur && sib.getBoundingClientRect().width > 200) {
+        if (sib !== cur && sib.getBoundingClientRect().width > 200 && (!sideEl || !sib.contains(sideEl))) {
           return sib;
         }
       }
@@ -192,23 +223,29 @@ if (!window.__cautioContentInstalled) {
         if (ch.id === "__cautio_stitched_panel") continue;
         setSavedStyle(ch, "display", "none");
       }
+      setSavedStyle(rightContainer, "display", "flex");
+      setSavedStyle(rightContainer, "flexDirection", "column");
+      setSavedStyle(rightContainer, "overflow", "visible");
+      setSavedStyle(rightContainer, "background", "#ffffff");
     }
 
     const old = document.getElementById("__cautio_stitched_panel");
     if (old) old.remove();
 
-    const host = rightContainer || sideEl?.parentElement || document.body;
+    const host = rightContainer || document.body;
     const panel = document.createElement("div");
     panel.id = "__cautio_stitched_panel";
-    const sideRect = sideEl ? sideEl.getBoundingClientRect() : { top: 64, right: 380 };
-    const hostRect = host.getBoundingClientRect();
-    const availW = Math.max(520, (rightContainer ? hostRect.width : window.innerWidth - sideRect.right - 24));
+    const sideRect = sideEl && sideEl.getBoundingClientRect().width <= 600
+      ? sideEl.getBoundingClientRect()
+      : { top: 64, left: 60, right: 380 };
+    const hostRect = rightContainer ? host.getBoundingClientRect() : null;
+    const availW = Math.max(520, hostRect && hostRect.width > 300 ? hostRect.width : (window.innerWidth - sideRect.right - 20));
     const topAnchor = Math.max(8, Math.round(sideRect.top));
     const availH = Math.max(300, window.innerHeight - topAnchor - 18);
 
     panel.style.cssText = [
       "box-sizing:border-box",
-      "width:100%",
+      rightContainer ? "width:100%" : `position:fixed;left:${Math.round(sideRect.right + 6)}px;top:${Math.round(sideRect.top)}px;width:${availW}px;z-index:9999`,
       "padding:10px 14px",
       "background:#ffffff",
       "display:flex",
@@ -878,7 +915,8 @@ if (!window.__cautioContentInstalled) {
 
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
+    const rawSideBox = sideEl ? sideEl.getBoundingClientRect() : null;
+    const sideBox = rawSideBox && rawSideBox.width > 120 && rawSideBox.width <= 600 ? rawSideBox : null;
     const panelBox = stitchedPanel.getBoundingClientRect();
     const clearBox = clearBar.getBoundingClientRect();
     const gridBox = grid.getBoundingClientRect();

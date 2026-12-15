@@ -398,15 +398,33 @@ class PlaywrightWorker:
                     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                     const clr = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test((b.textContent || '').trim()));
                     if (clr) { clr.click(); await sleep(350); }
-                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                    let sideEl = hdr ? hdr.parentElement : null;
-                    while (sideEl && sideEl !== document.body) {
-                        const r = sideEl.getBoundingClientRect();
-                        const txt = sideEl.innerText || '';
-                        if (/All\\s+\\d+/i.test(txt) && /Running\\s+\\d+/i.test(txt) && r.width >= 200 && r.width <= 540 && r.height >= 220) break;
-                        sideEl = sideEl.parentElement;
-                    }
-                    if (!sideEl || sideEl === document.body) sideEl = hdr ? hdr.closest('div[class]')?.parentElement : null;
+                    const findSideEl = () => {
+                        const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+                        if (searchInp) {
+                            let el = searchInp.parentElement;
+                            let best = null;
+                            while (el && el !== document.body) {
+                                const r = el.getBoundingClientRect();
+                                const txt = el.innerText || '';
+                                if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
+                                else if (r.width > 580) break;
+                                el = el.parentElement;
+                            }
+                            if (best) return best;
+                        }
+                        const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                        let el = hdr ? hdr.parentElement : null;
+                        let best = null;
+                        while (el && el !== document.body) {
+                            const r = el.getBoundingClientRect();
+                            const txt = el.innerText || '';
+                            if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
+                            else if (r.width > 580) break;
+                            el = el.parentElement;
+                        }
+                        return best || (hdr ? hdr.closest('div[class]')?.parentElement : null);
+                    };
+                    const sideEl = findSideEl();
                     if (cleanMode === 'offline_list' && sideEl) {
                         const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
                             .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
@@ -528,15 +546,33 @@ class PlaywrightWorker:
                     }
                 };
 
-                const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                let sideEl = hdr ? hdr.parentElement : null;
-                while (sideEl && sideEl !== document.body) {
-                    const r = sideEl.getBoundingClientRect();
-                    const txt = sideEl.innerText || '';
-                    if (/All\\s+\\d+/i.test(txt) && /Running\\s+\\d+/i.test(txt) && r.width >= 200 && r.width <= 540 && r.height >= 220) break;
-                    sideEl = sideEl.parentElement;
-                }
-                if (!sideEl || sideEl === document.body) sideEl = hdr ? hdr.closest('div[class]')?.parentElement : document.body;
+                const findSideEl = () => {
+                    const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+                    if (searchInp) {
+                        let el = searchInp.parentElement;
+                        let best = null;
+                        while (el && el !== document.body) {
+                            const r = el.getBoundingClientRect();
+                            const txt = el.innerText || '';
+                            if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
+                            else if (r.width > 580) break;
+                            el = el.parentElement;
+                        }
+                        if (best) return best;
+                    }
+                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                    let el = hdr ? hdr.parentElement : null;
+                    let best = null;
+                    while (el && el !== document.body) {
+                        const r = el.getBoundingClientRect();
+                        const txt = el.innerText || '';
+                        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
+                        else if (r.width > 580) break;
+                        el = el.parentElement;
+                    }
+                    return best || (hdr ? hdr.closest('div[class]')?.parentElement : document.body);
+                };
+                const sideEl = findSideEl();
 
                 const scrollEl = Array.from(sideEl.querySelectorAll('div')).find(d => {
                     const st = getComputedStyle(d);
@@ -778,29 +814,54 @@ class PlaywrightWorker:
                 window.scrollTo(0, 0);
                 await sleep(150);
 
-                // Find right workspace pane and render stitched Cautio grid
+                // Find right workspace pane (containing Google Map, NOT sideEl) and render stitched Cautio grid
                 let rightHost = null;
-                let cur = sideEl;
-                for (let d = 0; d < 4 && cur && cur.parentElement && cur.parentElement !== document.body; d++) {
-                    for (const sib of Array.from(cur.parentElement.children)) {
-                        if (sib !== cur && sib.getBoundingClientRect().width > 200) { rightHost = sib; break; }
+                const mapNode = document.querySelector('.gm-style, canvas[aria-label*="Map" i]');
+                if (mapNode) {
+                    let el = mapNode;
+                    while (el && el !== document.body) {
+                        if (sideEl && (el === sideEl || el.contains(sideEl))) break;
+                        const r = el.getBoundingClientRect();
+                        if (r.width >= 250 && r.height >= 200) rightHost = el;
+                        el = el.parentElement;
                     }
-                    if (rightHost) break;
-                    cur = cur.parentElement;
+                }
+                if (!rightHost) {
+                    let cur = sideEl;
+                    for (let d = 0; d < 5 && cur && cur.parentElement && cur.parentElement !== document.body; d++) {
+                        for (const sib of Array.from(cur.parentElement.children)) {
+                            if (sib !== cur && sib.getBoundingClientRect().width > 200 && (!sideEl || !sib.contains(sideEl))) { rightHost = sib; break; }
+                        }
+                        if (rightHost) break;
+                        cur = cur.parentElement;
+                    }
                 }
                 if (rightHost) {
                     for (const ch of Array.from(rightHost.children)) ch.style.display = 'none';
-                } else {
-                    rightHost = sideEl.parentElement || document.body;
+                    rightHost.style.display = 'flex';
+                    rightHost.style.flexDirection = 'column';
+                    rightHost.style.overflow = 'visible';
+                    rightHost.style.background = '#ffffff';
                 }
 
-                const sideRect = sideEl.getBoundingClientRect();
-                const hostRect = rightHost.getBoundingClientRect();
-                const availW = Math.max(540, hostRect.width || (window.innerWidth - sideRect.right - 24));
+                const rawSideRect = sideEl ? sideEl.getBoundingClientRect() : null;
+                const sideRect = rawSideRect && rawSideRect.width > 120 && rawSideRect.width <= 600
+                    ? rawSideRect
+                    : { top: 64, left: 60, right: 380, bottom: 1380 };
+                const hostRect = rightHost ? rightHost.getBoundingClientRect() : null;
+                const availW = Math.max(540, hostRect && hostRect.width > 300 ? hostRect.width : (window.innerWidth - sideRect.right - 20));
                 const availH = Math.max(360, window.innerHeight - Math.max(8, Math.round(sideRect.top)) - 18);
 
                 const panel = document.createElement('div');
-                panel.style.cssText = 'box-sizing:border-box;width:100%;padding:10px 14px;background:#ffffff;display:flex;flex-direction:column;gap:12px;';
+                panel.style.cssText = [
+                    'box-sizing:border-box',
+                    rightHost ? 'width:100%' : `position:fixed;left:${Math.round(sideRect.right + 6)}px;top:${Math.round(sideRect.top)}px;width:${availW}px;z-index:9999`,
+                    'padding:10px 14px',
+                    'background:#ffffff',
+                    'display:flex',
+                    'flex-direction:column',
+                    'gap:12px'
+                ].join(';');
                 const clearBar = document.createElement('button');
                 clearBar.type = 'button';
                 clearBar.textContent = 'Clear All Videos';
@@ -841,10 +902,11 @@ class PlaywrightWorker:
                     grid.appendChild(tile);
                 }
                 panel.appendChild(grid);
-                rightHost.appendChild(panel);
+                (rightHost || document.body).appendChild(panel);
                 await sleep(220);
 
-                const sb = sideEl.getBoundingClientRect();
+                const rawSb = sideEl ? sideEl.getBoundingClientRect() : null;
+                const sb = rawSb && rawSb.width > 120 && rawSb.width <= 600 ? rawSb : sideRect;
                 const pb = panel.getBoundingClientRect();
                 const cb = clearBar.getBoundingClientRect();
                 const gb = grid.getBoundingClientRect();

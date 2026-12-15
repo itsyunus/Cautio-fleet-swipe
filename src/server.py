@@ -260,6 +260,11 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             saved = ConfigStore.upsert_client(crm_name, body)
             return self._send_json({"ok": True, "crm_name": crm_name, "mapping": saved})
 
+        if path == "/api/mappings/import":
+            incoming = body.get("clients") if isinstance(body.get("clients"), dict) else (body if isinstance(body, dict) else {})
+            imported, total = ConfigStore.import_clients(incoming)
+            return self._send_json({"ok": True, "imported": imported, "total": total})
+
         if path == "/api/connect/crm/login":
             res = crm.login(body.get("empId", ""), body.get("password", ""))
             return self._send_json(res, 200 if res.get("ok") else 400)
