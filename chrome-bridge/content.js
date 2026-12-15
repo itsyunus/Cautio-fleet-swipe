@@ -40,5 +40,7 @@ window.addEventListener("message", (event) => {
     forward({ type: "WA_SEND", payload: event.data.payload });
   } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {
     forward({ type: "WA_ANALYSE" });
+  } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {
+    forward({ type: "FETCH_IMAGE_DATA_URL", url: event.data.url });
   }
 });

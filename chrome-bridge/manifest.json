@@ -1,14 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Cautio Fleet Swipe - CRM & WhatsApp Bridge",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Standalone Chrome Bridge for Fleet Swipe (Vercel UI) sharing CRM, Cautio AI, and WhatsApp Web tabs with zero local server required.",
   "permissions": [
     "tabs",
     "alarms",
-    "storage"
+    "storage",
+    "scripting"
   ],
   "host_permissions": [
+    "<all_urls>",
     "https://cautio-crm-workforce.vercel.app/*",
     "https://cautio-fleet-swipe.vercel.app/*",
     "https://cautio-fleet-swipe-itsyunus-projects.vercel.app/*",

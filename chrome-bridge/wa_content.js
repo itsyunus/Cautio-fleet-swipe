@@ -737,7 +737,10 @@ function dataUrlToFile(dataUrl, filename) {
 async function attachImagesToWhatsApp(images) {
   const dt = new DataTransfer();
   images.forEach((imgDataUrl, idx) => {
-    dt.items.add(dataUrlToFile(imgDataUrl, `cautio_${idx + 1}.jpg`));
+    const mimeMatch = String(imgDataUrl).split(",")[0].match(/:(.*?);/);
+    const mime = (mimeMatch ? mimeMatch[1] : "image/jpeg").toLowerCase();
+    const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+    dt.items.add(dataUrlToFile(imgDataUrl, `cautio_${idx + 1}.${ext}`));
   });
 
   // Way 1: Paste image directly into #main footer composer first if possible (never creates a sticker!)
@@ -750,12 +753,12 @@ async function attachImagesToWhatsApp(images) {
     await sleep(550);
   }
 
-  const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2200);
+  const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
   if (fileInput) {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("input", { bubbles: true }));
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 3500);
+    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 5000);
     if (opened) return true;
     // Close attach menu cleanly if it stayed open
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));

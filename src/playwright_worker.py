@@ -343,14 +343,16 @@ class PlaywrightWorker:
                 return counts
         return counts
 
-    def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 6) -> dict:
-        """Opens Cautio Live Tracking for the org, opens active vehicle camera feeds (single channel or ALL), strictly waits until 0 Connecting... remain, and captures one full composite screenshot."""
+    def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 6, mode: str = "live") -> dict:
+        """Opens Cautio Live Tracking for the org, progressively captures each camera as it becomes live, stitches them into one grid matching Cautio UI, or captures offline Vehicle Status."""
         page = self.get_cautio_page()
         clean_id = org_id.split(":")[0]
         target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
         snap_dir = os.path.join(CACHE_DIR, "snapshots", clean_id)
         os.makedirs(snap_dir, exist_ok=True)
         ts = int(time.time())
+        clean_mode = (mode or "live").strip().lower()
+        is_offline_mode = clean_mode in ("offline", "offline_list")
         preferred = (channel or "ADAS").strip().upper()
         if preferred in ("ALL", "ALL_CAMERAS", "ALL CAMERAS"):
             preferred = "ALL"
@@ -363,198 +365,506 @@ class PlaywrightWorker:
             except Exception:
                 return {"ok": False, "error": "Cautio Live Tracking did not load Vehicle Status panel."}
 
-            # Wait for active cards & org counts to hydrate cleanly
-            for _ in range(25):
-                time.sleep(0.4)
-                ready_st = page.evaluate("""() => {
+            # Wait for Vehicle Status counts & cards to hydrate cleanly
+            hydrated = False
+            for _ in range(30):
+                time.sleep(0.45)
+                ready_st = page.evaluate("""({ isOfflineMode }) => {
                     const txt = document.body.innerText || '';
+                    const hasHdr = /Vehicle Status/i.test(txt);
                     const m = txt.match(/All\\s+(\\d+)/i);
+                    const allNum = m ? parseInt(m[1], 10) : -1;
+                    if (isOfflineMode) {
+                        const hasCards = /Offline since|Stopped since|No vehicles|In-trip|Idle since/i.test(txt) || allNum === 0;
+                        return { ok: hasHdr && allNum >= 0 && hasCards };
+                    }
                     const hasActive = /In-trip|Idle since|Idling/i.test(txt);
-                    return { allNum: m ? parseInt(m[1], 10) : 0, hasActive };
-                }""")
-                if ready_st.get("allNum", 0) > 0 and ready_st.get("hasActive"):
+                    return { ok: hasHdr && allNum > 0 && hasActive };
+                }""", {"isOfflineMode": is_offline_mode})
+                if ready_st.get("ok"):
+                    hydrated = True
                     break
 
-            time.sleep(0.8)
-
-            # Click active vehicle camera chips (either specific channel or ALL available cameras per active vehicle)
-            opened_feeds = page.evaluate("""({ preferred, maxVehicles }) => {
-                const nodes = Array.from(document.querySelectorAll('div')).filter((d) => {
-                    const r = d.getBoundingClientRect();
-                    if (r.left > 350 || r.width < 180 || r.width > 360 || r.height < 60 || r.height > 180) return false;
-                    const t = d.innerText || '';
-                    if (!/In-trip|Idle since|Idling/i.test(t)) return false;
-                    if (/Offline|Stopped|Network Unavailable/i.test(t)) return false;
-                    const btns = Array.from(d.querySelectorAll('button, span')).filter(b => /^(ADAS|DMS|Passenger)$/i.test((b.textContent || '').trim()));
-                    return btns.length > 0;
-                });
-
-                const picked = [];
-                const seenCard = new Set();
-                let vehCount = 0;
-                for (const card of nodes) {
-                    if (vehCount >= maxVehicles) break;
-                    let isChild = false;
-                    for (const prev of seenCard) {
-                        if (prev.contains(card) || card.contains(prev)) { isChild = true; break; }
-                    }
-                    if (isChild) continue;
-                    seenCard.add(card);
-
-                    const pills = Array.from(card.querySelectorAll('button, span')).filter(b => /^(ADAS|DMS|Passenger)$/i.test((b.textContent || '').trim()));
-                    const uniqueByCh = new Map();
-                    for (const p of pills) {
-                        const ch = (p.textContent || '').trim().toUpperCase();
-                        if (!uniqueByCh.has(ch)) uniqueByCh.set(ch, p);
-                    }
-                    const plate = ((card.innerText || '').split('\\n').find(Boolean) || '').trim().split(/\\s+/)[0] || 'Vehicle';
-
-                    if (preferred === 'ALL') {
-                        if (uniqueByCh.size === 0) continue;
-                        card.scrollIntoView({ block: 'nearest' });
-                        vehCount++;
-                        for (const [chName, btn] of uniqueByCh.entries()) {
-                            btn.click();
-                            picked.push({ plate, channel: chName });
-                        }
-                    } else {
-                        const targetBtn =
-                            uniqueByCh.get(preferred) ||
-                            (uniqueByCh.size === 1 ? Array.from(uniqueByCh.values())[0] : null);
-                        if (targetBtn) {
-                            card.scrollIntoView({ block: 'nearest' });
-                            vehCount++;
-                            targetBtn.click();
-                            picked.push({ plate, channel: (targetBtn.textContent || '').trim().toUpperCase() });
-                        }
-                    }
-                }
-                return picked;
-            }""", {"preferred": preferred, "maxVehicles": max_vehicles})
-
-            if not opened_feeds:
-                return {"ok": False, "error": f"No active Running/Idle vehicles have '{channel}' cameras available."}
-
-            time.sleep(0.8)
-
-            # Expand right video grid panel across the map to render a clean multi-column grid (zero scrolling/clipping)
-            page.evaluate("""() => {
-                const clearBtn = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test(b.textContent || ''));
-                if (!clearBtn) return;
-                const vidPane = clearBtn.parentElement;
-                let panelWrapper = vidPane.closest('[data-panel]') || vidPane.parentElement;
-                if (panelWrapper && panelWrapper.parentElement) {
-                    for (const sib of Array.from(panelWrapper.parentElement.children)) {
-                        if (sib !== panelWrapper && (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') || sib.getAttribute('role') === 'separator' || sib.hasAttribute('data-panel-resize-handle-id'))) {
-                            sib.style.display = 'none';
-                        }
-                    }
-                    panelWrapper.style.flex = '1 1 0%';
-                    panelWrapper.style.maxWidth = 'none';
-                    panelWrapper.style.width = '100%';
-                    vidPane.style.width = '100%';
-                    vidPane.style.maxHeight = 'none';
-                    vidPane.style.overflow = 'visible';
-                    window.dispatchEvent(new Event('resize'));
-                }
-            }""")
-            time.sleep(0.4)
-
-            # Strictly wait up to 32s until ALL opened streams load live frames AND 0 'Connecting...' badges exist
-            expected = len(opened_feeds)
-            last_st = {"vidsCount": 0, "readyVids": 0, "connecting": expected, "stuckLabels": []}
-            for _ in range(64):
-                time.sleep(0.5)
-                st = page.evaluate("""() => {
-                    const clearBtn = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test(b.textContent || ''));
-                    const container = clearBtn ? clearBtn.parentElement : null;
-                    const vids = Array.from(container ? container.querySelectorAll('video') : document.querySelectorAll('video')).map(v => ({
-                        ready: v.readyState, w: v.videoWidth, h: v.videoHeight
-                    }));
-                    const connEls = container
-                        ? Array.from(container.querySelectorAll('*')).filter(el => el.children.length === 0 && /Connecting/i.test(el.textContent || ''))
-                        : [];
-                    const stuckLabels = connEls.map(el => {
-                        const card = el.closest('div[class]')?.parentElement;
-                        return (card?.innerText || '').replace(/Connecting\\.\\.\\./ig, '').replace(/\\s+/g, ' ').trim();
-                    }).filter(Boolean).slice(0, 6);
-                    return {
-                        vidsCount: vids.length,
-                        readyVids: vids.filter(v => v.ready >= 2 && v.w > 0).length,
-                        connecting: connEls.length,
-                        stuckLabels,
-                        scrollBottom: container ? Math.round(container.getBoundingClientRect().top + container.scrollHeight) : 0
-                    };
-                }""")
-                last_st = st
-                if st["vidsCount"] >= expected and st["readyVids"] >= expected and st["connecting"] == 0:
-                    time.sleep(0.8)
-                    # Double-check after settle delay that no stream dropped back to Connecting...
-                    recheck = page.evaluate("""() => {
-                        const clearBtn = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test(b.textContent || ''));
-                        const container = clearBtn ? clearBtn.parentElement : null;
-                        const vids = Array.from(container ? container.querySelectorAll('video') : []).map(v => ({ ready: v.readyState, w: v.videoWidth }));
-                        const conn = container ? Array.from(container.querySelectorAll('*')).filter(el => el.children.length === 0 && /Connecting/i.test(el.textContent || '')).length : 99;
-                        return { readyVids: vids.filter(v => v.ready >= 2 && v.w > 0).length, vidsCount: vids.length, connecting: conn };
-                    }""")
-                    if recheck["connecting"] == 0 and recheck["readyVids"] >= expected:
-                        last_st["readyVids"] = recheck["readyVids"]
-                        last_st["connecting"] = 0
-                        break
-
-            if last_st.get("connecting", 1) > 0 or last_st.get("readyVids", 0) < expected:
-                stuck_txt = ", ".join(last_st.get("stuckLabels") or []) or f"{expected - last_st.get('readyVids', 0)} feed(s)"
+            if not hydrated:
                 return {
                     "ok": False,
-                    "reason": "cameras_still_connecting",
-                    "error": f"Blocked: cameras still Connecting... ({last_st.get('readyVids', 0)}/{expected} ready; pending: {stuck_txt}). Click Capture to retry or lower Vehicle count.",
+                    "error": "Cautio Vehicle Status panel did not finish loading." if is_offline_mode else "Cautio Live Tracking did not load active vehicles.",
                 }
 
-            # Ensure viewport tall enough to show every grid row unclipped
-            needed_h = max(1080, min(2600, (last_st.get("scrollBottom") or 900) + 40))
-            if needed_h > 1400:
-                page.set_viewport_size({"width": 1680, "height": needed_h})
-                time.sleep(0.4)
+            time.sleep(0.5)
 
-            # Extract individual frame JPEGs from loaded videos + calculate tight clean crop
-            meta = page.evaluate("""({ maxH }) => {
-                const hdr = Array.from(document.querySelectorAll('*')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                const sideEl = hdr ? hdr.closest('div[class]')?.parentElement : null;
-                const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
-                const clearBtn = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test(b.textContent || ''));
-                const vidContainer = clearBtn ? clearBtn.parentElement : null;
-                const vidBox = vidContainer ? vidContainer.getBoundingClientRect() : null;
+            if is_offline_mode:
+                meta = page.evaluate("""async ({ cleanMode }) => {
+                    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                    const clr = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test((b.textContent || '').trim()));
+                    if (clr) { clr.click(); await sleep(350); }
+                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                    let sideEl = hdr ? hdr.parentElement : null;
+                    while (sideEl && sideEl !== document.body) {
+                        const r = sideEl.getBoundingClientRect();
+                        const txt = sideEl.innerText || '';
+                        if (/All\\s+\\d+/i.test(txt) && /Running\\s+\\d+/i.test(txt) && r.width >= 200 && r.width <= 540 && r.height >= 220) break;
+                        sideEl = sideEl.parentElement;
+                    }
+                    if (!sideEl || sideEl === document.body) sideEl = hdr ? hdr.closest('div[class]')?.parentElement : null;
+                    if (cleanMode === 'offline_list' && sideEl) {
+                        const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
+                            .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
+                        if (offPill) { offPill.click(); await sleep(500); }
+                    }
+                    if (sideEl) {
+                        const sc = Array.from(sideEl.querySelectorAll('div')).find(d => d.scrollHeight > d.clientHeight + 24 && d.clientHeight >= 150);
+                        if (sc) sc.scrollTop = 0;
+                    }
+                    window.scrollTo(0, 0);
+                    await sleep(200);
+                    const b = sideEl ? sideEl.getBoundingClientRect() : null;
+                    if (!b || b.width < 100) return { crop: null };
+                    const cards = sideEl ? Array.from(sideEl.querySelectorAll('div')).filter(d => {
+                        const r = d.getBoundingClientRect();
+                        const t = d.innerText || '';
+                        return r.width >= 160 && r.height >= 55 && r.height <= 260 &&
+                            /Offline since|Stopped since|In-trip|Idle since/i.test(t) &&
+                            (t.match(/(Offline since|Stopped since|In-trip|Idle since)/gi) || []).length === 1;
+                    }) : [];
+                    let maxBottom = 0;
+                    for (const c of cards) {
+                        const cr = c.getBoundingClientRect();
+                        if (cr.top < 1400 && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, b.bottom);
+                    }
+                    const x = Math.max(0, Math.round(b.left - 4));
+                    const y = Math.max(0, Math.round(b.top - 4));
+                    const right = Math.min(1676, Math.round(b.right + 4));
+                    const tightBottom = maxBottom ? Math.min(b.bottom + 4, maxBottom + 14) : b.bottom + 4;
+                    const bottom = Math.min(1396, Math.max(y + 180, Math.round(tightBottom)));
+                    return { crop: { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y) } };
+                }""", {"cleanMode": clean_mode})
+                time.sleep(0.2)
+                off_file = f"offline_status_{ts}.png"
+                off_path = os.path.join(snap_dir, off_file)
+                crop = meta.get("crop")
+                if crop:
+                    page.screenshot(path=off_path, clip=crop)
+                else:
+                    page.screenshot(path=off_path, full_page=False)
+                return {
+                    "ok": True,
+                    "source": "live_offline_status",
+                    "composite": {
+                        "mode": clean_mode,
+                        "image_url": f"/cache/snapshots/{clean_id}/{off_file}",
+                        "local_path": off_path,
+                        "captured_at": time.strftime("%H:%M:%S"),
+                        "loaded_count": 0,
+                        "total_opened": 0,
+                        "has_connecting": False,
+                        "channel": "OFFLINE",
+                    },
+                    "items": [],
+                }
 
-                const frames = [];
-                if (vidContainer) {
-                    const cards = Array.from(vidContainer.querySelectorAll('video')).map((v, idx) => {
-                        let dataUrl = '';
+            # Progressive per-camera capture (Pass 1 parallel + Pass 2 rescue in batches of 2) + stitched grid
+            meta = page.evaluate("""async ({ preferred, maxVehicles }) => {
+                const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                const CAM_RE = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\\s*\\d+|Cam\\s*\\d+)$/i;
+
+                const findClearBtn = () => Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test((b.textContent || '').trim())) || null;
+                const clearVideos = async () => {
+                    const clr = findClearBtn();
+                    if (!clr) return;
+                    clr.click();
+                    for (let w = 0; w < 12; w++) {
+                        await sleep(220);
+                        if (!findClearBtn() && document.querySelectorAll('video').length === 0) break;
+                    }
+                    await sleep(220);
+                };
+
+                const findVidPane = () => {
+                    const cb = findClearBtn();
+                    if (!cb) return null;
+                    let el = cb.parentElement;
+                    for (let d = 0; d < 5 && el && el !== document.body; d++) {
+                        if (el.querySelector('video') || el.querySelector("[class*='grid']")) return el;
+                        const p = el.parentElement;
+                        if (!p || /Vehicle Status/i.test(p.innerText || '') || p.querySelector('.gm-style, canvas[aria-label*="Map" i]')) return el;
+                        el = p;
+                    }
+                    return cb.parentElement;
+                };
+
+                const savedStyles = [];
+                const setSt = (el, prop, val) => {
+                    if (!el) return;
+                    savedStyles.push({ el, prop, prev: el.style[prop] || '' });
+                    el.style[prop] = val;
+                };
+                const restoreSt = () => {
+                    for (let i = savedStyles.length - 1; i >= 0; i--) {
+                        const s = savedStyles[i];
+                        try { if (s.el && s.el.isConnected) s.el.style[s.prop] = s.prev; } catch {}
+                    }
+                    savedStyles.length = 0;
+                    window.dispatchEvent(new Event('resize'));
+                };
+
+                const expandPane = () => {
+                    const vp = findVidPane();
+                    if (!vp) return;
+                    const pw = vp.closest('[data-panel]') || vp.parentElement;
+                    if (pw && pw.parentElement) {
+                        for (const sib of Array.from(pw.parentElement.children)) {
+                            if (sib !== pw && (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') || sib.getAttribute('role') === 'separator' || sib.hasAttribute('data-panel-resize-handle-id'))) {
+                                setSt(sib, 'display', 'none');
+                            }
+                        }
+                        setSt(pw, 'flex', '1 1 0%');
+                        setSt(pw, 'maxWidth', 'none');
+                        setSt(pw, 'width', '100%');
+                        setSt(vp, 'width', '100%');
+                        setSt(vp, 'maxHeight', 'none');
+                        setSt(vp, 'overflow', 'visible');
+                        window.dispatchEvent(new Event('resize'));
+                    }
+                };
+
+                const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                let sideEl = hdr ? hdr.parentElement : null;
+                while (sideEl && sideEl !== document.body) {
+                    const r = sideEl.getBoundingClientRect();
+                    const txt = sideEl.innerText || '';
+                    if (/All\\s+\\d+/i.test(txt) && /Running\\s+\\d+/i.test(txt) && r.width >= 200 && r.width <= 540 && r.height >= 220) break;
+                    sideEl = sideEl.parentElement;
+                }
+                if (!sideEl || sideEl === document.body) sideEl = hdr ? hdr.closest('div[class]')?.parentElement : document.body;
+
+                const scrollEl = Array.from(sideEl.querySelectorAll('div')).find(d => {
+                    const st = getComputedStyle(d);
+                    return (st.overflowY === 'auto' || st.overflowY === 'scroll' || d.scrollHeight > d.clientHeight + 24)
+                        && d.clientHeight >= 150
+                        && /In-trip|Idle since|Idling|Offline since|Stopped since/i.test(d.innerText || '');
+                });
+
+                const collectVisible = () => {
+                    const pills = Array.from(sideEl.querySelectorAll('button, span')).filter(b => CAM_RE.test((b.textContent || '').trim()));
+                    const cardSet = new Set();
+                    for (const pill of pills) {
+                        let cur = pill.parentElement;
+                        let best = null;
+                        while (cur && cur !== sideEl && cur !== document.body) {
+                            const r = cur.getBoundingClientRect();
+                            const t = cur.innerText || '';
+                            const matches = t.match(/(In-trip|Idle since|Idling|Offline since|Stopped since|Network Unavailable)/gi) || [];
+                            if (matches.length === 1 && r.width >= 160 && r.height >= 55 && r.height <= 260) best = cur;
+                            else if (matches.length > 1) break;
+                            cur = cur.parentElement;
+                        }
+                        if (best) cardSet.add(best);
+                    }
+                    const out = [];
+                    for (const card of cardSet) {
+                        const t = card.innerText || '';
+                        const isRunning = /In-trip/i.test(t);
+                        const isIdle = /Idle since|Idling/i.test(t);
+                        if (!isRunning && !isIdle) continue;
+                        if (/Offline since|Stopped since|Network Unavailable/i.test(t)) continue;
+                        const cp = Array.from(card.querySelectorAll('button, span')).filter(b => CAM_RE.test((b.textContent || '').trim()));
+                        if (!cp.length) continue;
+                        const plate = ((t || '').split('\\n').find(Boolean) || '').trim().split(/\\s+/)[0] || 'Vehicle';
+                        out.push({ card, plate, isRunning, pills: cp });
+                    }
+                    return out;
+                };
+
+                const scanCards = async () => {
+                    const map = new Map();
+                    const grab = () => { for (const c of collectVisible()) if (!map.has(c.plate)) map.set(c.plate, c); };
+                    if (scrollEl) scrollEl.scrollTop = 0;
+                    await sleep(140);
+                    grab();
+                    if (scrollEl && map.size < maxVehicles) {
+                        const maxSc = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+                        const step = Math.max(180, Math.round(scrollEl.clientHeight * 0.75));
+                        for (let pos = step; pos <= maxSc + step && map.size < maxVehicles * 2; pos += step) {
+                            scrollEl.scrollTop = Math.min(pos, maxSc);
+                            await sleep(160);
+                            grab();
+                            if (pos >= maxSc) break;
+                        }
+                    }
+                    return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
+                };
+
+                await clearVideos();
+                const candidates = await scanCards();
+                const buildTargets = (allowFallback, limitVeh = maxVehicles, skipPlates = new Set()) => {
+                    const list = [];
+                    let vc = 0;
+                    for (const item of candidates) {
+                        if (skipPlates.has(item.plate)) continue;
+                        if (vc >= limitVeh) break;
+                        const u = new Map();
+                        for (const p of item.pills) {
+                            const ch = (p.textContent || '').trim().toUpperCase();
+                            if (!u.has(ch)) u.set(ch, p);
+                        }
+                        if (!u.size) continue;
+                        if (preferred === 'ALL') {
+                            vc++;
+                            for (const [chName, btn] of u.entries()) list.push({ plate: item.plate, channel: chName, card: item.card, btn });
+                        } else {
+                            let tb = u.get(preferred) || (u.size === 1 ? Array.from(u.values())[0] : null);
+                            if (!tb && allowFallback) tb = Array.from(u.values())[0];
+                            if (tb) {
+                                vc++;
+                                list.push({ plate: item.plate, channel: (tb.textContent || '').trim().toUpperCase(), card: item.card, btn: tb });
+                            }
+                        }
+                    }
+                    return list;
+                };
+
+                let usedFallback = false;
+                let targets = buildTargets(false, maxVehicles);
+                if (!targets.length && candidates.length) {
+                    usedFallback = true;
+                    targets = buildTargets(true, maxVehicles);
+                }
+                if (!targets.length) return { ok: false, error: `No active Running/Idle vehicles have '${preferred}' cameras available.` };
+                const initialPlates = new Set(targets.map(t => t.plate));
+                const backupTargets = buildTargets(usedFallback, 4, initialPlates);
+
+                const captureLive = (capturedMap, fallbackTargets) => {
+                    const scope = findVidPane() || document.body;
+                    const vids = Array.from(scope.querySelectorAll('video'));
+                    vids.forEach((v, idx) => {
+                        if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return;
+                        const tile = v.closest('div[class]')?.parentElement || v.parentElement;
+                        const tTxt = tile ? (tile.innerText || '') : '';
+                        if (/Connecting|Loading|Failed|Unable to|Offline|Retry/i.test(tTxt)) return;
+                        const raw = tTxt.replace(/\\s+/g, ' ').trim();
+                        const chM = raw.match(/\\b(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Ch\\s*\\d+)\\b/i);
+                        const toks = raw.split(/\\s+/).filter(tok => /^[A-Z0-9]{5,14}$/.test(tok) && !/^(ADAS|PASSENGER|CABIN|FRONT|CARGO)$/i.test(tok));
+                        const fb = fallbackTargets[idx] || { plate: `Vehicle ${idx + 1}`, channel: preferred };
+                        const plate = toks[0] || fb.plate;
+                        const ch = chM ? chM[1].toUpperCase() : fb.channel;
+                        const key = `${plate}__${ch}`;
                         try {
-                            if (v.readyState >= 2 && v.videoWidth > 0) {
-                                const c = document.createElement('canvas');
-                                c.width = v.videoWidth;
-                                c.height = v.videoHeight;
-                                c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-                                dataUrl = c.toDataURL('image/jpeg', 0.9);
+                            const c = document.createElement('canvas');
+                            c.width = v.videoWidth;
+                            c.height = v.videoHeight;
+                            c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+                            const dataUrl = c.toDataURL('image/jpeg', 0.92);
+                            if (dataUrl && dataUrl.length > 500) {
+                                const prev = capturedMap.get(key);
+                                capturedMap.set(key, { key, plate, channel: ch, dataUrl, ticksLive: (prev?.ticksLive || 0) + 1 });
                             }
                         } catch {}
-                        return { idx, dataUrl };
                     });
-                    frames.push(...cards);
+                };
+
+                const capturedMap = new Map();
+
+                // Pass 1: Parallel open + capture each camera as it becomes active
+                for (const t of targets) {
+                    try { t.card.scrollIntoView({ block: 'nearest' }); t.btn.click(); } catch {}
+                    await sleep(70);
+                }
+                if (scrollEl) scrollEl.scrollTop = 0;
+                await sleep(450);
+                expandPane();
+
+                for (let i = 0; i < 34; i++) {
+                    await sleep(450);
+                    captureLive(capturedMap, targets);
+                    if (targets.every(t => (capturedMap.get(`${t.plate}__${t.channel}`)?.ticksLive || 0) >= 2)) break;
                 }
 
-                let crop = null;
-                if (vidBox) {
-                    const x = Math.max(0, Math.round((sideBox ? sideBox.left : 50) - 6));
-                    const y = Math.max(0, Math.round(Math.min(sideBox ? sideBox.top : vidBox.top, vidBox.top) - 6));
-                    const right = Math.min(1676, Math.round(vidBox.right - 2));
-                    const bottom = Math.min(maxH - 4, Math.round(Math.max(vidBox.bottom + 8, Math.min(sideBox ? sideBox.bottom : vidBox.bottom, vidBox.bottom + 90))));
-                    if (right - x > 300 && bottom - y > 200) {
-                        crop = { x, y, width: right - x, height: bottom - y };
+                // Pass 2: Progressive rescue in pairs of 2 for any camera that stayed Connecting/failed
+                const missing = targets.filter(t => !capturedMap.has(`${t.plate}__${t.channel}`));
+                if (missing.length > 0) {
+                    await clearVideos();
+                    restoreSt();
+                    await sleep(250);
+                    for (let off = 0; off < missing.length; off += 2) {
+                        const batch = missing.slice(off, off + 2);
+                        const fresh = await scanCards();
+                        const bTargets = [];
+                        for (const mItem of batch) {
+                            const cardObj = fresh.find(c => c.plate === mItem.plate);
+                            if (!cardObj) continue;
+                            const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === mItem.channel);
+                            if (btn) {
+                                cardObj.card.scrollIntoView({ block: 'nearest' });
+                                btn.click();
+                                bTargets.push(mItem);
+                                await sleep(80);
+                            }
+                        }
+                        if (!bTargets.length) continue;
+                        if (scrollEl) scrollEl.scrollTop = 0;
+                        await sleep(400);
+                        expandPane();
+                        for (let tick = 0; tick < 22; tick++) {
+                            await sleep(450);
+                            captureLive(capturedMap, bTargets);
+                            if (bTargets.every(bt => (capturedMap.get(`${bt.plate}__${bt.channel}`)?.ticksLive || 0) >= 2)) break;
+                        }
+                        await clearVideos();
+                        restoreSt();
+                    }
+
+                    // Pass 2b: Pull backup active vehicles if any target streams stayed dead
+                    if (capturedMap.size < targets.length && backupTargets.length > 0) {
+                        for (let off = 0; off < backupTargets.length && capturedMap.size < targets.length; off += 2) {
+                            const batch = backupTargets.slice(off, off + 2);
+                            const fresh = await scanCards();
+                            const bTargets = [];
+                            for (const bItem of batch) {
+                                const cardObj = fresh.find(c => c.plate === bItem.plate);
+                                if (!cardObj) continue;
+                                const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === bItem.channel);
+                                if (btn) {
+                                    cardObj.card.scrollIntoView({ block: 'nearest' });
+                                    btn.click();
+                                    bTargets.push(bItem);
+                                    await sleep(80);
+                                }
+                            }
+                            if (!bTargets.length) continue;
+                            if (scrollEl) scrollEl.scrollTop = 0;
+                            await sleep(400);
+                            expandPane();
+                            for (let tick = 0; tick < 20; tick++) {
+                                await sleep(450);
+                                captureLive(capturedMap, bTargets);
+                                if (bTargets.every(bt => (capturedMap.get(`${bt.plate}__${bt.channel}`)?.ticksLive || 0) >= 2) || capturedMap.size >= targets.length) break;
+                            }
+                            await clearVideos();
+                            restoreSt();
+                        }
+                    }
+                } else {
+                    await clearVideos();
+                    restoreSt();
+                }
+
+                const capturedList = [];
+                const used = new Set();
+                for (const t of targets) {
+                    const k = `${t.plate}__${t.channel}`;
+                    if (capturedMap.has(k) && !used.has(k)) { used.add(k); capturedList.push(capturedMap.get(k)); }
+                }
+                for (const [k, v] of capturedMap.entries()) {
+                    if (!used.has(k)) { used.add(k); capturedList.push(v); }
+                }
+
+                if (!capturedList.length) {
+                    return { ok: false, reason: 'cameras_still_connecting', error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting.` };
+                }
+
+                // Highlight captured pills on Vehicle Status
+                const activeSet = new Set(capturedList.map(x => `${x.plate}__${x.channel}`));
+                for (const c of collectVisible()) {
+                    for (const p of c.pills) {
+                        if (activeSet.has(`${c.plate}__${(p.textContent || '').trim().toUpperCase()}`)) {
+                            p.style.backgroundColor = '#111315';
+                            p.style.color = '#ffffff';
+                            p.style.borderColor = '#111315';
+                        }
                     }
                 }
-                return { crop, frames };
-            }""", {"maxH": needed_h})
+                if (scrollEl) scrollEl.scrollTop = 0;
+                window.scrollTo(0, 0);
+                await sleep(150);
+
+                // Find right workspace pane and render stitched Cautio grid
+                let rightHost = null;
+                let cur = sideEl;
+                for (let d = 0; d < 4 && cur && cur.parentElement && cur.parentElement !== document.body; d++) {
+                    for (const sib of Array.from(cur.parentElement.children)) {
+                        if (sib !== cur && sib.getBoundingClientRect().width > 200) { rightHost = sib; break; }
+                    }
+                    if (rightHost) break;
+                    cur = cur.parentElement;
+                }
+                if (rightHost) {
+                    for (const ch of Array.from(rightHost.children)) ch.style.display = 'none';
+                } else {
+                    rightHost = sideEl.parentElement || document.body;
+                }
+
+                const sideRect = sideEl.getBoundingClientRect();
+                const hostRect = rightHost.getBoundingClientRect();
+                const availW = Math.max(540, hostRect.width || (window.innerWidth - sideRect.right - 24));
+                const availH = Math.max(360, window.innerHeight - Math.max(8, Math.round(sideRect.top)) - 18);
+
+                const panel = document.createElement('div');
+                panel.style.cssText = 'box-sizing:border-box;width:100%;padding:10px 14px;background:#ffffff;display:flex;flex-direction:column;gap:12px;';
+                const clearBar = document.createElement('button');
+                clearBar.type = 'button';
+                clearBar.textContent = 'Clear All Videos';
+                clearBar.style.cssText = 'width:100%;height:40px;border:none;border-radius:8px;background:#111315;color:#fff;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;';
+                panel.appendChild(clearBar);
+
+                const n = capturedList.length;
+                let cols = n === 1 ? 1 : n >= 7 ? 3 : 2;
+                let rows = Math.ceil(n / cols);
+                const gap = 12;
+                const gridMaxH = Math.max(260, availH - 64);
+                let tileW = cols === 1 ? Math.min(720, Math.floor(availW - 28)) : Math.floor((availW - 28 - gap * (cols - 1)) / cols);
+                let tileH = Math.round((tileW * 9) / 16);
+                if (n >= 5 && cols === 2 && rows * tileH + (rows - 1) * gap > gridMaxH) {
+                    cols = 3; rows = Math.ceil(n / cols);
+                    tileW = Math.floor((availW - 28 - gap * (cols - 1)) / cols);
+                    tileH = Math.round((tileW * 9) / 16);
+                }
+                if (rows * tileH + (rows - 1) * gap > gridMaxH) {
+                    tileH = Math.max(140, Math.floor((gridMaxH - (rows - 1) * gap) / rows));
+                    tileW = Math.min(tileW, Math.round((tileH * 16) / 9));
+                }
+
+                const grid = document.createElement('div');
+                grid.style.cssText = `display:flex;flex-wrap:wrap;justify-content:center;gap:${gap}px;width:100%;`;
+                for (const item of capturedList) {
+                    const tile = document.createElement('div');
+                    tile.style.cssText = `position:relative;width:${tileW}px;height:${tileH}px;border-radius:10px;overflow:hidden;background:#000;flex:0 0 auto;`;
+                    const img = document.createElement('img');
+                    img.src = item.dataUrl;
+                    img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+                    tile.appendChild(img);
+                    const ov = document.createElement('div');
+                    ov.style.cssText = 'position:absolute;top:10px;right:10px;display:flex;align-items:center;gap:6px;z-index:5;';
+                    const bs = 'background:rgba(17,24,39,0.72);backdrop-filter:blur(4px);color:#fff;font-size:12px;font-weight:500;line-height:1;padding:6px 11px;border-radius:9999px;white-space:nowrap;';
+                    ov.innerHTML = `<span style="${bs}">${item.channel}</span><span style="${bs}">${item.plate}</span><span style="background:rgba(17,24,39,0.72);color:#fff;width:24px;height:24px;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;">✕</span>`;
+                    tile.appendChild(ov);
+                    grid.appendChild(tile);
+                }
+                panel.appendChild(grid);
+                rightHost.appendChild(panel);
+                await sleep(220);
+
+                const sb = sideEl.getBoundingClientRect();
+                const pb = panel.getBoundingClientRect();
+                const cb = clearBar.getBoundingClientRect();
+                const gb = grid.getBoundingClientRect();
+                const x = Math.max(0, Math.round(sb.left - 4));
+                const y = Math.max(0, Math.round(Math.min(sb.top, cb.top) - 6));
+                const right = Math.min(1676, Math.round(Math.max(cb.right, pb.right) + 4));
+                const tilesBottom = Math.max(cb.bottom, gb.bottom) + 12;
+                const bottom = Math.min(1396, Math.round(Math.max(tilesBottom, Math.min(sb.bottom, tilesBottom + 80))));
+
+                return {
+                    ok: true,
+                    crop: { x, y, width: Math.max(280, right - x), height: Math.max(180, bottom - y) },
+                    loaded_count: capturedList.length,
+                    attempted_count: targets.length,
+                    frames: capturedList.map(it => ({ plate: it.plate, channel: it.channel, dataUrl: it.dataUrl })),
+                };
+            }""", {"preferred": preferred, "maxVehicles": max_vehicles})
+
+            if not meta or not meta.get("ok"):
+                return meta if isinstance(meta, dict) else {"ok": False, "error": "Snapshot stitch failed."}
 
             full_file = f"snapshot_view_{ts}.png"
             full_path = os.path.join(snap_dir, full_file)
@@ -567,31 +877,35 @@ class PlaywrightWorker:
             import base64
             items = []
             for idx, fr in enumerate(meta.get("frames") or []):
-                info = opened_feeds[idx] if idx < len(opened_feeds) else {"plate": f"Vehicle {idx+1}", "channel": preferred}
+                plate = fr.get("plate") or f"Vehicle {idx+1}"
+                ch_name = fr.get("channel") or preferred
                 durl = fr.get("dataUrl") or ""
                 if durl and "," in durl:
-                    fname = f"{info['plate']}_{info['channel']}_{ts}.jpg"
+                    fname = f"{plate}_{ch_name}_{ts}.jpg"
                     fpath = os.path.join(snap_dir, fname)
                     with open(fpath, "wb") as f:
                         f.write(base64.b64decode(durl.split(",", 1)[1]))
                     items.append({
-                        "vehicle_number": info["plate"],
-                        "channel": info["channel"],
+                        "vehicle_number": plate,
+                        "channel": ch_name,
                         "image_url": f"/cache/snapshots/{clean_id}/{fname}",
                         "local_path": fpath,
                         "captured_at": time.strftime("%H:%M:%S"),
                     })
 
-            log.info(f"Snapshot View composite saved for {clean_id} (ch={preferred}): {last_st.get('readyVids')}/{expected} live ({full_file})")
+            loaded_count = meta.get("loaded_count", len(items))
+            log.info(f"Snapshot View stitched for {clean_id} (ch={preferred}): {loaded_count}/{meta.get('attempted_count', loaded_count)} live ({full_file})")
             return {
                 "ok": True,
                 "source": "live_snapshot_view",
                 "composite": {
+                    "mode": "live",
                     "image_url": f"/cache/snapshots/{clean_id}/{full_file}",
                     "local_path": full_path,
                     "captured_at": time.strftime("%H:%M:%S"),
-                    "loaded_count": last_st.get("readyVids", 0),
-                    "total_opened": expected,
+                    "loaded_count": loaded_count,
+                    "total_opened": loaded_count,
+                    "attempted_count": meta.get("attempted_count", loaded_count),
                     "has_connecting": False,
                     "channel": preferred,
                 },

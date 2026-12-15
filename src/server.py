@@ -9,6 +9,7 @@ import os
 import posixpath
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime
 from src.config import ConfigStore, BASE_DIR, CACHE_DIR
 from src.bridge_hub import bridge_hub
 from src.crm_client import CrmClient
@@ -484,6 +485,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 "misalign_caption": misalign_caption,
             })
 
+        now_dt = datetime.now()
         status_vars = {
             "mention": mention,
             "running": status.get("running", 0),
@@ -493,6 +495,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             "live": status.get("live", 0),
             "total": status.get("total", 0),
             "alert_count": len(rendered_alerts),
+            "time": now_dt.strftime("%I:%M %p"),
+            "date": now_dt.strftime("%d %b %y"),
         }
 
         return self._send_json({
@@ -528,7 +532,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         org_id = mapping["org_id"]
         mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
 
+        mode = (body.get("mode") or "live").strip().lower()
         if settings.get("data_source") == "demo":
+            if mode in ("offline", "offline_list"):
+                return self._send_json({"ok": True, "source": "demo", "composite": None, "items": []})
             demo = _get_demo()
             snaps = demo["snapshots_by_org"].get(org_id) or demo["snapshots_by_org"]["demo-org-vaishali"]
             enriched = []
@@ -545,7 +552,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         vehicles = body.get("vehicles") or []
         channel = (body.get("channel") or "ADAS").strip().upper()
         max_vehicles = int(body.get("max_vehicles") or 6)
-        res = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles)
+        res = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles, mode=mode)
         if not res.get("ok"):
             return self._send_json(res, 400)
         enriched = []

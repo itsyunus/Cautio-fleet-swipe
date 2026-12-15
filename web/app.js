@@ -37,6 +37,9 @@ const state = {
   snapshotMaxVehicles: 6,
   snapshotLoading: false,
   snapshotError: null,
+  offlineSnapshot: null,
+  offlineSnapshotLoading: false,
+  offlineSnapshotError: null,
   selectedThumbIdx: 0,
   misalignPendingItem: null,
   pendingWaConfirm: null,
@@ -113,16 +116,25 @@ function bridgeFetch(path, method = "GET", body = null) {
 }
 
 async function fetchImageAsDataUrl(url) {
-  if (url && url.startsWith("data:")) return url;
-  const resp = await fetch(withApiBase(url));
-  if (!resp.ok) throw new Error(`Failed loading image ${url}`);
-  const blob = await resp.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error("Image encode error"));
-    reader.readAsDataURL(blob);
-  });
+  if (!url) return "";
+  if (url.startsWith("data:")) return url;
+  try {
+    const resp = await fetch(withApiBase(url));
+    if (!resp.ok) throw new Error(`Failed loading image ${url}`);
+    const blob = await resp.blob();
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Image encode error"));
+      reader.readAsDataURL(blob);
+    });
+  } catch (err) {
+    if (state.bridgeAvailable && (url.startsWith("http://") || url.startsWith("https://"))) {
+      const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url }, 20000);
+      if (br && br.ok && br.dataUrl) return br.dataUrl;
+    }
+    throw err;
+  }
 }
 
 async function reportWaTelemetry(payload) {
@@ -135,8 +147,20 @@ async function reportWaTelemetry(payload) {
   } catch {}
 }
 
+async function shouldUseChromeWaBridge() {
+  if (state.settings.dry_run || !state.bridgeAvailable) return false;
+  if (state.connections.whatsapp?.via === "chrome-bridge-hub") return false;
+  if (state.chromeOnly || state.connections.whatsapp?.via === "chrome-bridge") return true;
+  const waBr = await bridgeCall("CAUTIO_BRIDGE_WA_STATUS", {}, 3500).catch(() => null);
+  if (waBr && waBr.connected) {
+    state.connections.whatsapp = { connected: true, state: "connected", via: "chrome-bridge" };
+    return true;
+  }
+  return false;
+}
+
 async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "" }) {
-  const useChromeWa = !state.settings.dry_run && state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge";
+  const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const groupName = state.overview?.mapping?.whatsapp_group || "";
     const groupLink = state.overview?.mapping?.whatsapp_link || "";
@@ -226,7 +250,7 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
 
 async function flushWhatsAppQueue(items) {
   if (!items.length) return { ok: true, dry_run: state.settings.dry_run, sent: 0 };
-  const useChromeWa = !state.settings.dry_run && state.bridgeAvailable && state.connections.whatsapp?.via === "chrome-bridge";
+  const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     for (const item of items) {
       await dispatchWhatsAppPost(item);
@@ -532,6 +556,9 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.snapshotComposite = null;
     state.snapshotLoading = false;
     state.snapshotError = null;
+    state.offlineSnapshot = null;
+    state.offlineSnapshotLoading = false;
+    state.offlineSnapshotError = null;
     state.filterVehicle = "";
   }
   $("btn-toggle-snapshot-view")?.classList.add("hidden");
@@ -573,13 +600,14 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     populateVehicleFilterDropdown();
     syncAlertFilterControls();
 
+    const isZeroLiveOffline = !!st.all_offline || (st.live === 0 && !data.alerts.length && (st.total || 0) > 0);
     const toggleSnapBtn = $("btn-toggle-snapshot-view");
     if (toggleSnapBtn) {
-      toggleSnapBtn.classList.toggle("hidden", !!st.all_offline);
+      toggleSnapBtn.classList.toggle("hidden", isZeroLiveOffline);
       toggleSnapBtn.textContent = "📸 Snapshot View";
     }
 
-    if (st.all_offline) {
+    if (isZeroLiveOffline) {
       renderOfflinePanel(data);
     } else if (!data.alerts.length && !preserveDeckView) {
       renderSnapshotPanel(data, { autoCapture: true });
@@ -653,6 +681,73 @@ function renderUnmappedPanel(data) {
 function renderOfflinePanel(data) {
   $("panel-offline").classList.remove("hidden");
   $("offline-message-input").value = data.templates_rendered?.all_offline || "";
+  renderOfflineSnapshotBox();
+  if (state.settings.data_source === "live" && !state.offlineSnapshot && !state.offlineSnapshotLoading) {
+    captureOfflineStatusScreenshot();
+  }
+}
+
+function renderOfflineSnapshotBox() {
+  const wrap = $("offline-snap-wrap");
+  const img = $("offline-snap-img");
+  const meta = $("offline-snap-meta");
+  const statusEl = $("offline-snap-status");
+  const btn = $("btn-capture-offline-snap");
+  if (btn) {
+    btn.disabled = state.offlineSnapshotLoading;
+    btn.textContent = state.offlineSnapshotLoading ? "Capturing Status..." : "📸 Capture Vehicle Status";
+  }
+  if (state.offlineSnapshotLoading) {
+    if (statusEl) statusEl.textContent = "⏳ Opening Cautio Vehicle Status panel to capture offline fleet list...";
+    wrap?.classList.add("hidden");
+    return;
+  }
+  if (state.offlineSnapshotError) {
+    if (statusEl) statusEl.innerHTML = `<span style="color:#fca5a5;">⚠ Status screenshot not captured: ${escapeHtml(state.offlineSnapshotError)}</span>`;
+    wrap?.classList.add("hidden");
+    return;
+  }
+  if (state.offlineSnapshot?.image_url) {
+    if (statusEl) statusEl.textContent = "";
+    wrap?.classList.remove("hidden");
+    if (img) img.src = withApiBase(state.offlineSnapshot.image_url);
+    if (meta) meta.textContent = `Vehicle Status · ${state.offlineSnapshot.captured_at || ""}`;
+  } else {
+    if (statusEl) statusEl.textContent = state.settings.data_source === "demo"
+      ? "Demo mode: click Capture Vehicle Status or send text update directly."
+      : "";
+    wrap?.classList.add("hidden");
+    img?.removeAttribute("src");
+  }
+}
+
+async function captureOfflineStatusScreenshot() {
+  if (state.offlineSnapshotLoading || !state.activeClient) return;
+  state.offlineSnapshotLoading = true;
+  state.offlineSnapshotError = null;
+  state.offlineSnapshot = null;
+  renderOfflineSnapshotBox();
+  try {
+    const data = await api("/api/client/snapshots", {
+      method: "POST",
+      body: JSON.stringify({
+        client: state.activeClient,
+        vehicles: [],
+        mode: "offline",
+      }),
+    });
+    state.offlineSnapshot = data.composite || null;
+    state.offlineSnapshotError = null;
+    if (state.offlineSnapshot?.image_url) {
+      toast("Offline Vehicle Status screenshot ready!");
+    }
+  } catch (e) {
+    state.offlineSnapshot = null;
+    state.offlineSnapshotError = e.message;
+  } finally {
+    state.offlineSnapshotLoading = false;
+    renderOfflineSnapshotBox();
+  }
 }
 
 // ---- PANEL C: ZERO ALERTS OR ACTIVE FLEET SNAPSHOT VIEW ----
@@ -683,9 +778,12 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
   }
 }
 
-async function captureLiveSnapshotView() {
+async function captureLiveSnapshotView(mode = "live") {
   if (state.snapshotLoading || !state.activeClient) return;
+  const cleanMode = typeof mode === "string" ? mode : "live";
+  const isOfflineList = cleanMode === "offline_list";
   const btn = $("btn-capture-snapshots");
+  const offBtn = $("btn-capture-offline-list");
   const sendBtn = $("btn-allclear-send");
   state.snapshotLoading = true;
   state.snapshotComposite = null;
@@ -694,7 +792,13 @@ async function captureLiveSnapshotView() {
   if (sendBtn) sendBtn.disabled = true;
   if (btn) {
     btn.disabled = true;
-    btn.textContent = `Loading ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel} View...`;
+    btn.textContent = isOfflineList
+      ? "Capture Live Snapshot View"
+      : `Loading & Stitching ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel}...`;
+  }
+  if (offBtn) {
+    offBtn.disabled = true;
+    if (isOfflineList) offBtn.textContent = "Capturing Offline...";
   }
   renderSnapshotGrid();
   try {
@@ -705,19 +809,30 @@ async function captureLiveSnapshotView() {
         vehicles: state.overview?.live_status?.vehicles || [],
         channel: state.snapshotChannel,
         max_vehicles: state.snapshotMaxVehicles,
+        mode: cleanMode,
       }),
     });
     const comp = data.composite || null;
-    if (comp && (comp.has_connecting || (comp.loaded_count || 0) === 0 || comp.loaded_count < comp.total_opened)) {
+    const isOffResult = comp && (comp.mode === "offline" || comp.mode === "offline_list");
+    if (comp && !isOffResult && (comp.has_connecting || (comp.loaded_count || 0) === 0 || comp.loaded_count < comp.total_opened)) {
       throw new Error("Blocked: snapshot has Connecting cameras — retry until all cameras are live.");
     }
     state.snapshotComposite = comp;
     state.snapshots = data.items || [];
     state.snapshotError = null;
+    if (isOffResult && state.overview?.templates_rendered?.all_offline) {
+      $("allclear-message-input").value = state.overview.templates_rendered.all_offline;
+    }
     renderSnapshotGrid();
-    const msg = comp
-      ? `Snapshot View saved (${comp.loaded_count}/${comp.total_opened} live cameras ready — 0 Connecting)!`
-      : `Captured ${state.snapshots.length} snapshot(s)`;
+    let msg = `Captured ${state.snapshots.length} snapshot(s)`;
+    if (isOffResult) {
+      msg = "Offline Vehicles status screenshot captured!";
+    } else if (comp) {
+      const att = comp.attempted_count || comp.total_opened;
+      msg = att > comp.loaded_count
+        ? `Stitched ${comp.loaded_count}/${att} live cameras (skipped offline/stuck streams — 0 Connecting)!`
+        : `Snapshot View stitched (${comp.loaded_count}/${comp.total_opened} live cameras — 0 Connecting)!`;
+    }
     toast(msg);
   } catch (e) {
     state.snapshotComposite = null;
@@ -729,6 +844,10 @@ async function captureLiveSnapshotView() {
       btn.disabled = false;
       btn.textContent = "📸 Capture Live Snapshot View";
     }
+    if (offBtn) {
+      offBtn.disabled = false;
+      offBtn.textContent = "📋 Offline Vehicles";
+    }
     renderSnapshotGrid();
   }
 }
@@ -737,6 +856,7 @@ function canPostSnapshotView() {
   if (state.snapshotLoading || state.snapshotError) return false;
   const c = state.snapshotComposite;
   if (c) {
+    if (c.mode === "offline" || c.mode === "offline_list") return !!c.image_url;
     return !c.has_connecting && (c.loaded_count || 0) > 0 && (c.loaded_count >= (c.total_opened || 1));
   }
   return state.snapshots.length > 0;
@@ -756,7 +876,13 @@ function renderSnapshotGrid() {
       compWrap.classList.remove("hidden");
       compImg.src = withApiBase(state.snapshotComposite.image_url);
       if (compMeta) {
-        compMeta.textContent = `${state.snapshotComposite.channel || state.snapshotChannel} · ${state.snapshotComposite.loaded_count || "?"}/${state.snapshotComposite.total_opened || "?"} live (0 Connecting) · ${state.snapshotComposite.captured_at || ""}`;
+        const c = state.snapshotComposite;
+        if (c.mode === "offline" || c.mode === "offline_list") {
+          compMeta.textContent = `OFFLINE VEHICLES · Vehicle Status · ${c.captured_at || ""}`;
+        } else {
+          const att = c.attempted_count && c.attempted_count > c.loaded_count ? ` (of ${c.attempted_count})` : "";
+          compMeta.textContent = `${c.channel || state.snapshotChannel} · ${c.loaded_count || "?"}/${c.total_opened || "?"}${att} stitched (0 Connecting) · ${c.captured_at || ""}`;
+        }
       }
     } else {
       compWrap.classList.add("hidden");
@@ -767,7 +893,7 @@ function renderSnapshotGrid() {
   const grid = $("snapshot-grid");
   grid.innerHTML = "";
   if (state.snapshotLoading) {
-    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:22px;border:1px dashed var(--accent);border-radius:10px;text-align:center;">⏳ Opening Cautio Snapshot View and strictly waiting until <strong>all cameras connect (0 Connecting...)</strong> before saving...</div>`;
+    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:22px;border:1px dashed var(--accent);border-radius:10px;text-align:center;">⏳ Progressively capturing each camera as it comes online and stitching everything cleanly (0 Connecting...)...</div>`;
     return;
   }
   if (state.snapshotError) {
@@ -1543,12 +1669,22 @@ function bindUI() {
 
   // Offline panel buttons
   $("btn-offline-copy").onclick = () => copyToClipboard($("offline-message-input").value);
+  if ($("btn-capture-offline-snap")) {
+    $("btn-capture-offline-snap").onclick = captureOfflineStatusScreenshot;
+  }
   $("btn-offline-send").onclick = async () => {
     try {
+      const attachChecked = $("chk-offline-attach-img") ? $("chk-offline-attach-img").checked : false;
+      if (attachChecked && state.offlineSnapshotLoading) {
+        toast("Capturing Vehicle Status screenshot — please wait a second...", "warn");
+        return;
+      }
+      const imgs = attachChecked && state.offlineSnapshot?.image_url ? [state.offlineSnapshot.image_url] : [];
       await executeWithConfirmFlow(
         {
           client: state.activeClient,
           message: $("offline-message-input").value,
+          images: imgs,
           kind: "all_offline",
         },
         async (res) => {
@@ -1605,7 +1741,10 @@ function bindUI() {
       captureLiveSnapshotView();
     };
   }
-  $("btn-capture-snapshots").onclick = captureLiveSnapshotView;
+  $("btn-capture-snapshots").onclick = () => captureLiveSnapshotView("live");
+  if ($("btn-capture-offline-list")) {
+    $("btn-capture-offline-list").onclick = () => captureLiveSnapshotView("offline_list");
+  }
   $("btn-allclear-copy").onclick = () => copyToClipboard($("allclear-message-input").value);
   $("btn-allclear-send").onclick = async () => {
     if (!canPostSnapshotView()) {

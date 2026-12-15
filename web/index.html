@@ -179,7 +179,22 @@
           <div class="offline-hero">
             <div class="offline-badge">ALL VEHICLES OFFLINE</div>
             <h2>0 Live Vehicles — Alerts Skipped</h2>
-            <p class="muted">All vehicles for this client are offline. Decide whether to post an offline update to WhatsApp, then mark Done in CRM.</p>
+            <p class="muted">All vehicles for this client are offline. Capture the Vehicle Status screenshot and post the offline update to WhatsApp, then mark Done in CRM.</p>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+              <input id="chk-offline-attach-img" type="checkbox" checked />
+              <span>Attach Cautio <strong>Vehicle Status</strong> screenshot (recommended)</span>
+            </label>
+            <button id="btn-capture-offline-snap" class="btn btn-ghost btn-sm">📸 Capture Vehicle Status</button>
+          </div>
+          <div id="offline-snap-status" class="muted text-xs" style="margin-bottom:10px;"></div>
+          <div id="offline-snap-wrap" class="card hidden" style="padding:12px;margin-bottom:14px;background:#06080b;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong class="text-sm accent">Captured Vehicle Status Screenshot (Ready for WhatsApp)</strong>
+              <span id="offline-snap-meta" class="muted text-xs">—</span>
+            </div>
+            <img id="offline-snap-img" src="" alt="Offline Vehicle Status" style="max-width:380px;width:100%;max-height:460px;object-fit:contain;border-radius:8px;display:block;margin:0 auto;background:#fff;" />
           </div>
           <div class="field">
             <label>WhatsApp Offline Message</label>
@@ -209,6 +224,7 @@
                 <button class="seg-btn active" data-snapch="ADAS">ADAS</button>
                 <button class="seg-btn" data-snapch="DMS">DMS</button>
                 <button class="seg-btn" data-snapch="PASSENGER">Passenger</button>
+                <button class="seg-btn" data-snapch="REAR">Rear</button>
                 <button class="seg-btn" data-snapch="ALL">All Cameras</button>
               </div>
               <select id="snap-max-vehicles" class="input input-sm" style="width:auto;" title="How many active vehicles to load into Snapshot View">
@@ -219,6 +235,7 @@
                 <option value="8">8 Vehicles</option>
               </select>
               <button id="btn-capture-snapshots" class="btn btn-primary">📸 Capture Live Snapshot View</button>
+              <button id="btn-capture-offline-list" class="btn btn-ghost" title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">📋 Offline Vehicles</button>
             </div>
           </div>
 
@@ -437,7 +454,7 @@
     <div class="subpage-head">
       <div>
         <h2>Universal Message Templates</h2>
-        <p class="muted">Saved to <code>config/messages.json</code>. Variables: <code>{mention}</code>, <code>{vehicle}</code>, <code>{location}</code>, <code>{speed}</code>, <code>{time}</code>, <code>{running}</code>, <code>{idle}</code>, <code>{live}</code>, <code>{total}</code>, <code>{alert_count}</code></p>
+        <p class="muted">Saved to <code>config/messages.json</code>. Variables: <code>{mention}</code>, <code>{vehicle}</code>, <code>{location}</code>, <code>{speed}</code>, <code>{time}</code>, <code>{date}</code>, <code>{running}</code>, <code>{idle}</code>, <code>{live}</code>, <code>{total}</code>, <code>{alert_count}</code></p>
       </div>
       <button id="btn-save-templates" class="btn btn-primary">💾 Save All Templates</button>
     </div>

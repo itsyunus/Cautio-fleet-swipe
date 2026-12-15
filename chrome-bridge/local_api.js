@@ -310,6 +310,52 @@ function tallyMarkers(mRes) {
   return c;
 }
 
+function normalizeClientsPayload(data) {
+  const slot = data?.hour ?? null;
+  const filled = data?.filled || {};
+  const updatedToday = data?.updatedToday || {};
+  const rawClients = Array.isArray(data?.clients) ? data.clients : [];
+  const normalized = [];
+  for (const item of rawClients) {
+    if (!item || item.isCustom) continue;
+    const name = item.client || "";
+    const fData = filled[name] || {};
+    const other = updatedToday[name] || {};
+    normalized.push({
+      client: name,
+      vehicleCount: item.vehicleCount ?? 0,
+      lastSeen: item.lastSeen || "",
+      note: item.note || "",
+      unclaimed: Boolean(item.unclaimed),
+      status: fData.status || item.status || "",
+      liveVehicles: fData.liveVehicles ?? item.liveVehicles ?? "",
+      misalignVehicles: fData.misalignVehicles ?? item.misalignVehicles ?? "",
+      alertCount: fData.alertCount ?? item.alertCount ?? "",
+      fatigue: fData.fatigue || item.fatigue || "No",
+      fatigueCount: fData.fatigueCount ?? item.fatigueCount ?? "",
+      notes: fData.notes ?? item.notes ?? "",
+      updatedAt: fData.updatedAt || other.at || item.updatedAt || "",
+      updatedBy: other.by || item.updatedBy || "",
+      urgency: item.urgency || "",
+      savePermit: item.savePermit || null,
+    });
+  }
+  return { slot, clients: normalized };
+}
+
+async function resolveImageDataUrls(images, helpers) {
+  const out = [];
+  for (const u of images || []) {
+    if (!u) continue;
+    if (String(u).startsWith("data:")) {
+      out.push(u);
+    } else if (helpers.fetchImageDataUrl && (String(u).startsWith("http://") || String(u).startsWith("https://"))) {
+      out.push(await helpers.fetchImageDataUrl(u));
+    }
+  }
+  return out;
+}
+
 async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
   const url = new URL("https://local.cautio" + rawPath);
   const path = url.pathname;
@@ -394,8 +440,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
 
   if (m === "POST" && path === "/api/clients/enrich") {
     const clientsMap = await getClientsMap();
-    const rawClients = Array.isArray(body?.clients) ? body.clients : [];
-    const enriched = rawClients.map((c) => {
+    const norm = normalizeClientsPayload(body || {});
+    const enriched = norm.clients.map((c) => {
       const mapping = findClientMapping(clientsMap, c.client);
       return {
         ...c,
@@ -403,7 +449,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         mapping,
       };
     });
-    return { ok: true, source: "chrome-bridge", slot: body?.hour ?? null, clients: enriched };
+    return { ok: true, source: "chrome-bridge", slot: norm.slot, clients: enriched };
   }
 
   if (m === "GET" && path === "/api/clients") {
@@ -412,12 +458,12 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       return { ok: false, error: br.data?.reason === "expired" ? "CRM session expired — log into CRM tab" : (br.error || `CRM HTTP ${br.status}`) };
     }
     const clientsMap = await getClientsMap();
-    const rawClients = Array.isArray(br.data?.clients) ? br.data.clients : [];
-    const enriched = rawClients.map((c) => {
+    const norm = normalizeClientsPayload(br.data || {});
+    const enriched = norm.clients.map((c) => {
       const mapping = findClientMapping(clientsMap, c.client);
       return { ...c, mapped: !!(mapping && mapping.org_id), mapping };
     });
-    return { ok: true, source: "chrome-bridge", slot: br.data?.hour ?? null, clients: enriched };
+    return { ok: true, source: "chrome-bridge", slot: norm.slot, clients: enriched };
   }
 
   if (m === "POST" && path === "/api/connect/cautio/login") {
@@ -479,20 +525,63 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       organisations: [{ id: cleanId, is_directly_assigned: orgFilter.endsWith(":1") }],
     };
 
-    const [vehRes, mapRes] = await helpers.cautioBatch([
+    let [vehRes, mapRes] = await helpers.cautioBatch([
       { method: "GET", path: `/v2/organisations/${cleanId}/vehicles`, params: { entity_type: 0, limit: 1000, organisations: orgFilter } },
       { method: "POST", path: `/v2/organisations/${cleanId}/vehicles/in-bounds`, params: { entity_type: 0 }, body: indiaBounds },
     ]);
+
+    if (!vehRes?.ok) {
+      const [vehRetry] = await helpers.cautioBatch([
+        { method: "GET", path: `/v2/organisations/${cleanId}/vehicles`, params: { entity_type: 1, limit: 1000, organisations: orgFilter } },
+      ]);
+      if (vehRetry?.ok) vehRes = vehRetry;
+    }
 
     if (!vehRes?.ok && !mapRes?.ok) {
       return { ok: false, error: vehRes?.error || mapRes?.error || "Failed querying Cautio AI tab" };
     }
 
     const vehiclesRaw = vehRes?.ok ? (vehRes.data?.data?.items || []) : [];
-    const counts = tallyMarkers(mapRes);
-    const total = vehiclesRaw.length || Object.values(counts).reduce((a, b) => a + b, 0);
+    let counts = tallyMarkers(mapRes);
+    let summed = Object.values(counts).reduce((a, b) => a + b, 0);
+
+    if (vehiclesRaw.length > 0 && summed === 0) {
+      const globalBounds = {
+        viewport: {
+          vertices: [
+            { latitude: -60.0, longitude: -170.0 },
+            { latitude: 70.0, longitude: -170.0 },
+            { latitude: 70.0, longitude: 170.0 },
+            { latitude: -60.0, longitude: 170.0 },
+            { latitude: -60.0, longitude: -170.0 },
+          ],
+        },
+        zoom: 3,
+        organisations: [{ id: cleanId, is_directly_assigned: orgFilter.endsWith(":1") }],
+      };
+      const [mapRes2] = await helpers.cautioBatch([
+        { method: "POST", path: `/v2/organisations/${cleanId}/vehicles/in-bounds`, params: { entity_type: 0 }, body: globalBounds },
+      ]);
+      counts = tallyMarkers(mapRes2);
+      summed = Object.values(counts).reduce((a, b) => a + b, 0);
+    }
+
+    if (vehiclesRaw.length > 0 && summed === 0 && helpers.readCautioCounts) {
+      const uiCounts = await helpers.readCautioCounts(cleanId).catch(() => null);
+      if (uiCounts && (uiCounts.all || 0) > 0) {
+        counts = {
+          running: uiCounts.running || 0,
+          idle: uiCounts.idle || 0,
+          stopped: uiCounts.stopped || 0,
+          offline: uiCounts.offline || 0,
+          low_network: uiCounts.low_network || 0,
+        };
+        summed = Object.values(counts).reduce((a, b) => a + b, 0);
+      }
+    }
+
+    const total = vehiclesRaw.length || summed;
     const live = counts.running + counts.idle;
-    const summed = Object.values(counts).reduce((a, b) => a + b, 0);
     const allOffline = (summed > 0 && live === 0 && counts.stopped === 0) || (total > 0 && counts.offline === total);
 
     const status = {
@@ -509,6 +598,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           id: d.id,
           device_number: d.device_number,
           state: d.state,
+          channels: ((d.details || {}).dashcam?.channels || [])
+            .filter((c) => c.enabled !== false)
+            .map((c) => ({ index: c.index, name: c.alias_name || `Ch ${c.index}`, enabled: c.enabled !== false })),
         })),
       })),
     };
@@ -569,6 +661,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       });
     }
 
+    const nowDt = new Date();
     const statusVars = {
       mention,
       running: status.running,
@@ -578,6 +671,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       live: status.live,
       total: status.total,
       alert_count: alerts.length,
+      time: nowDt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true }),
+      date: nowDt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }),
     };
 
     return {
@@ -602,30 +697,164 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const clientsMap = await getClientsMap();
     const mapping = findClientMapping(clientsMap, clientName);
     if (!mapping || !mapping.org_id) return { ok: false, error: "Client mapping missing org_id" };
-    return helpers.captureSnapshot(cleanOrgId(mapping.org_id), body?.channel || "ADAS", body?.max_vehicles || 6);
+    return helpers.captureSnapshot(
+      cleanOrgId(mapping.org_id),
+      body?.channel || "ADAS",
+      body?.max_vehicles || 6,
+      body?.mode || "live",
+    );
   }
 
   if (m === "POST" && path === "/api/crm/save") {
+    const settings = await getSettings();
+    const dryRun = Boolean(settings.dry_run);
+    const clientName = String(body?.client || "").trim();
+    if (!clientName) return { ok: false, error: "client is required" };
+    const form = body?.form || {};
+    const crmBody = {
+      client: clientName,
+      slot: body?.slot ?? null,
+      liveVehicles: String(form.liveVehicles ?? "0").trim(),
+      status: String(form.status ?? "").trim(),
+      misalignVehicles: String(form.misalignVehicles ?? "").trim(),
+      alertCount: String(form.alertCount ?? "0").trim(),
+      fatigue: String(form.fatigue ?? "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      fatigueCount: String(form.fatigueCount ?? "").trim(),
+      notes: String(form.notes ?? "").trim(),
+      ...(body?.requestId ? { requestId: body.requestId } : {}),
+      ...(body?.saveToken ? { saveToken: body.saveToken } : {}),
+      ...(body?.recordVersion ? { recordVersion: body.recordVersion } : {}),
+    };
+    if (dryRun) {
+      const rec = await appendOutbox({
+        kind: "crm_update",
+        dry_run: true,
+        target: clientName,
+        payload: crmBody,
+        result: "Dry-Run simulated CRM save (Chrome storage)",
+      });
+      return { ok: true, dry_run: true, outbox: rec };
+    }
+    const br = await helpers.crmFetch("/api/crm/update", "POST", crmBody);
+    if (!br.ok || !br.data?.success) {
+      return { ok: false, error: br.data?.error || br.error || `CRM update failed (${br.status})` };
+    }
     const rec = await appendOutbox({
       kind: "crm_update",
-      dry_run: true,
-      target: body?.client,
-      payload: body,
-      result: "Dry-Run simulated CRM save (Chrome storage)",
+      dry_run: false,
+      target: clientName,
+      payload: crmBody,
+      result: `Saved live via Chrome Bridge (${br.data.updatedAt || "now"})`,
     });
-    return { ok: true, dry_run: true, outbox: rec };
+    return { ok: true, dry_run: false, updatedAt: br.data.updatedAt, savePermit: br.data.savePermit || null, outbox: rec };
   }
 
   if (m === "POST" && path === "/api/whatsapp/send") {
-    const rec = await appendOutbox({
-      kind: body?.kind || "whatsapp_alert",
-      dry_run: true,
-      target: body?.client,
-      message: body?.message,
-      images: body?.images || [],
-      result: "Dry-Run simulated WhatsApp post (Chrome storage)",
+    const settings = await getSettings();
+    const dryRun = Boolean(settings.dry_run);
+    const clientName = String(body?.client || "").trim();
+    const action = String(body?.action || "send").trim();
+    const clientsMap = await getClientsMap();
+    const mapping = findClientMapping(clientsMap, clientName) || {};
+    const groupName = String(body?.whatsapp_group || mapping.whatsapp_group || "").trim();
+    const groupLink = String(body?.whatsapp_link || mapping.whatsapp_link || "").trim();
+    const targetLabel = groupName || groupLink;
+
+    if (dryRun) {
+      if (action === "stage") {
+        return {
+          ok: true,
+          dry_run: true,
+          staged: true,
+          resolved_title: targetLabel || "(Dry-Run Group)",
+          has_media: (body?.images || []).length,
+        };
+      }
+      const rec = await appendOutbox({
+        kind: body?.kind || "whatsapp_alert",
+        dry_run: true,
+        target: targetLabel || clientName,
+        client: clientName,
+        message: body?.message,
+        images: body?.images || [],
+        result: "Dry-Run simulated WhatsApp post (Chrome storage)",
+      });
+      return { ok: true, dry_run: true, outbox: rec };
+    }
+
+    if (action !== "confirm" && !groupName && !groupLink) {
+      return { ok: false, error: `No WhatsApp group name or link configured for '${clientName}'.` };
+    }
+
+    const dataUrls = action !== "confirm" ? await resolveImageDataUrls(body?.images || [], helpers) : [];
+    const res = await helpers.sendWaViaTab({
+      action,
+      group_name: groupName,
+      group_link: groupLink,
+      expected_title: body?.expected_title || "",
+      message: body?.message || "",
+      images: dataUrls,
     });
-    return { ok: true, dry_run: true, outbox: rec };
+    if (!res?.ok) return res || { ok: false, error: "WhatsApp Chrome Bridge send failed" };
+    if (action !== "stage") {
+      await appendOutbox({
+        kind: body?.kind || "whatsapp_alert",
+        dry_run: false,
+        target: res.resolved_title || targetLabel,
+        client: clientName,
+        message: body?.message || "",
+        images: body?.images || [],
+        result: `Sent via Chrome WA tab (${res.sent_with_media ?? (body?.images?.length || 0)} image(s))`,
+      });
+    }
+    return { ...res, dry_run: false };
+  }
+
+  if (m === "POST" && path === "/api/whatsapp/flush-queue") {
+    const settings = await getSettings();
+    const dryRun = Boolean(settings.dry_run);
+    const items = Array.isArray(body?.items) ? body.items : [];
+    const clientsMap = await getClientsMap();
+    const results = [];
+    for (const item of items) {
+      const clientName = String(item?.client || "").trim();
+      const mapping = findClientMapping(clientsMap, clientName) || {};
+      const groupName = String(item?.whatsapp_group || mapping.whatsapp_group || "").trim();
+      const groupLink = String(item?.whatsapp_link || mapping.whatsapp_link || "").trim();
+      if (dryRun) {
+        const rec = await appendOutbox({
+          kind: item?.kind || "whatsapp_alert",
+          dry_run: true,
+          target: groupName || groupLink || clientName,
+          client: clientName,
+          message: item?.message || "",
+          images: item?.images || [],
+          result: "Dry-Run simulated queued WhatsApp post",
+        });
+        results.push({ id: item?.id, ok: true, dry_run: true, outbox: rec });
+      } else {
+        const dataUrls = await resolveImageDataUrls(item?.images || [], helpers);
+        const r = await helpers.sendWaViaTab({
+          action: "send",
+          group_name: groupName,
+          group_link: groupLink,
+          message: item?.message || "",
+          images: dataUrls,
+        });
+        results.push({ id: item?.id, ...r });
+        if (!r?.ok) return { ok: false, error: r?.error || "Queued WA send failed", results };
+        await appendOutbox({
+          kind: item?.kind || "whatsapp_alert",
+          dry_run: false,
+          target: r.resolved_title || groupName || groupLink,
+          client: clientName,
+          message: item?.message || "",
+          images: item?.images || [],
+          result: `Sent via Chrome WA tab (${r.sent_with_media ?? (item?.images?.length || 0)} image(s))`,
+        });
+      }
+    }
+    return { ok: true, dry_run: dryRun, sent: results.length, results };
   }
 
   return { ok: false, error: `Unsupported standalone endpoint: ${m} ${path}` };

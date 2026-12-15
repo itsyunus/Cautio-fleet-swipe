@@ -262,17 +262,48 @@ async function findCautioTab() {
   return tabs && tabs.length ? tabs[0] : null;
 }
 
-async function ensureCautioTab(targetUrl = null) {
+function cautioTabMatchesOrg(tabUrl, orgId) {
+  if (!tabUrl || !orgId) return false;
+  try {
+    const u = new URL(tabUrl);
+    if (!u.pathname.includes("/fleet-live-monitoring/live-tracking")) return false;
+    const rawOrgs = decodeURIComponent(u.searchParams.get("orgs") || "");
+    const cleanOrg = String(orgId).split(":")[0].trim();
+    return rawOrgs === `${cleanOrg}:0` || rawOrgs === cleanOrg;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureCautioContentReady(tabId) {
+  for (let i = 0; i < 12; i++) {
+    const res = await sendTabMessage(tabId, { type: "CAUTIO_CHECK_STATUS" });
+    if (res && !res._commError) return res;
+    if (i === 2 && chrome.scripting?.executeScript) {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["cautio_content.js"] }).catch(() => {});
+    }
+    await sleep(350);
+  }
+  return null;
+}
+
+async function ensureCautioTab(targetUrl = null, orgId = "", activate = false) {
   let tab = await findCautioTab();
   if (!tab) {
-    tab = await chrome.tabs.create({ url: targetUrl || `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking`, active: false });
-    await sleep(2500);
-  } else if (targetUrl && tab.url !== targetUrl) {
-    await chrome.tabs.update(tab.id, { url: targetUrl });
-    await sleep(1800);
+    tab = await chrome.tabs.create({ url: targetUrl || `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking`, active: activate });
+    await sleep(2200);
+  } else if (targetUrl && !(orgId ? cautioTabMatchesOrg(tab.url, orgId) : tab.url === targetUrl)) {
+    await chrome.tabs.update(tab.id, { url: targetUrl, ...(activate ? { active: true } : {}) });
+    await sleep(1600);
+  } else if (activate) {
+    await chrome.tabs.update(tab.id, { active: true });
   }
-  for (let i = 0; i < 20; i++) {
+  if (activate && tab?.windowId !== undefined) {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  for (let i = 0; i < 25; i++) {
     const t = await chrome.tabs.get(tab.id).catch(() => null);
+    if (t) tab = t;
     if (t && t.status === "complete") break;
     await sleep(300);
   }
@@ -282,7 +313,13 @@ async function ensureCautioTab(targetUrl = null) {
 async function getCautioStatus() {
   const tab = await findCautioTab();
   if (!tab) return { connected: false, state: "tab_not_open", error: "Open ind-1.cautio.ai in Chrome" };
-  const res = await sendTabMessage(tab.id, { type: "CAUTIO_CHECK_STATUS" });
+  if ((tab.url || "").includes("/login") || (tab.url || "").includes("auth.cautio.ai")) {
+    return { connected: false, state: "login_needed", error: "Log into ind-1.cautio.ai tab in Chrome" };
+  }
+  let res = await sendTabMessage(tab.id, { type: "CAUTIO_CHECK_STATUS" });
+  if (!res || res._commError) {
+    res = await ensureCautioContentReady(tab.id);
+  }
   if (!res || res._commError) {
     return { connected: false, state: "reload_cautio_tab", error: "Reload ind-1.cautio.ai tab once" };
   }
@@ -293,6 +330,7 @@ async function openCautioTab() {
   const tab = await findCautioTab();
   if (tab) {
     await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     const st = await getCautioStatus();
     return { ok: true, connected: !!st.connected, ...st };
   }
@@ -305,45 +343,156 @@ async function cautioBatch(calls) {
   if (!tab) {
     return calls.map(() => ({ ok: false, status: 401, error: "Open & log into https://ind-1.cautio.ai in Chrome first." }));
   }
-  const res = await sendTabMessage(tab.id, { type: "CAUTIO_API_BATCH", calls });
+  let res = await sendTabMessage(tab.id, { type: "CAUTIO_API_BATCH", calls });
+  if (!res || res._commError) {
+    const ready = await ensureCautioContentReady(tab.id);
+    if (ready) {
+      res = await sendTabMessage(tab.id, { type: "CAUTIO_API_BATCH", calls });
+    }
+  }
   if (!res || res._commError) {
     return calls.map(() => ({ ok: false, status: 500, error: "Reload your ind-1.cautio.ai tab once." }));
   }
   return res.ok ? (res.results || []) : calls.map(() => ({ ok: false, status: 500, error: res.error || "Cautio batch failed" }));
 }
 
-async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = 6, callerTabId = null) {
-  const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(orgId)}:0`;
-  const tab = await ensureCautioTab(targetUrl);
-  const prep = await sendTabMessage(tab.id, {
-    type: "CAUTIO_SNAPSHOT_PREPARE",
-    payload: { channel, maxVehicles },
-  });
-  if (!prep || prep._commError) {
-    return { ok: false, error: "Reload your ind-1.cautio.ai tab once." };
-  }
-  if (!prep.ok) return prep;
+async function readCautioCounts(orgId) {
+  const cleanId = String(orgId || "").split(":")[0].trim();
+  const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(cleanId)}:0`;
+  const tab = await ensureCautioTab(targetUrl, cleanId, false);
+  const ready = await ensureCautioContentReady(tab.id);
+  if (!ready || !ready.connected) return null;
+  const res = await sendTabMessage(tab.id, { type: "CAUTIO_READ_COUNTS" });
+  return res && res.ok ? res.counts : null;
+}
 
-  // Briefly activate the Cautio tab to capture visible PNG, then restore caller tab
-  await chrome.tabs.update(tab.id, { active: true });
-  await sleep(350);
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-  if (callerTabId) {
-    await chrome.tabs.update(callerTabId, { active: true }).catch(() => {});
+function uint8ToBase64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
   }
-  return {
-    ok: true,
-    source: "chrome_capture",
-    composite: {
-      channel: prep.channel || channel,
-      loaded_count: prep.loaded_count,
-      total_opened: prep.total_opened,
-      has_connecting: false,
-      captured_at: new Date().toLocaleTimeString(),
-      image_url: dataUrl,
-    },
-    items: [],
-  };
+  return btoa(bin);
+}
+
+async function cropDataUrlPng(dataUrl, crop) {
+  if (!crop || !crop.width || !crop.height || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
+    return dataUrl;
+  }
+  try {
+    const resp = await fetch(dataUrl);
+    const blob = await resp.blob();
+    const bmp = await createImageBitmap(blob);
+    try {
+      const scaleX = bmp.width / (crop.viewportW || bmp.width);
+      const scaleY = bmp.height / (crop.viewportH || bmp.height);
+      const sx = Math.max(0, Math.round(crop.x * scaleX));
+      const sy = Math.max(0, Math.round(crop.y * scaleY));
+      const sw = Math.min(bmp.width - sx, Math.max(1, Math.round(crop.width * scaleX)));
+      const sh = Math.min(bmp.height - sy, Math.max(1, Math.round(crop.height * scaleY)));
+      if (sw < 100 || sh < 100) return dataUrl;
+      const canvas = new OffscreenCanvas(sw, sh);
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
+      const outBlob = await canvas.convertToBlob({ type: "image/png" });
+      const buf = new Uint8Array(await outBlob.arrayBuffer());
+      return `data:image/png;base64,${uint8ToBase64(buf)}`;
+    } finally {
+      bmp.close();
+    }
+  } catch {
+    return dataUrl;
+  }
+}
+
+async function fetchImageAsDataUrlInBg(url) {
+  if (!url) return "";
+  if (String(url).startsWith("data:")) return url;
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching image`);
+  const ct = resp.headers.get("content-type") || "image/jpeg";
+  const mime = ct.split(";")[0].trim() || "image/jpeg";
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  return `data:${mime};base64,${uint8ToBase64(buf)}`;
+}
+
+async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = 6, callerTabId = null, mode = "live") {
+  const cleanId = String(orgId || "").split(":")[0].trim();
+  const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(cleanId)}:0`;
+  const callerTab = callerTabId ? await chrome.tabs.get(callerTabId).catch(() => null) : null;
+  const swKeepalive = setInterval(() => {
+    try { chrome.runtime.getPlatformInfo(() => {}); } catch {}
+  }, 15000);
+
+  let tab = null;
+  try {
+    // Keep Cautio tab active while streams connect so Chrome does not throttle/pause <video> decoding
+    tab = await ensureCautioTab(targetUrl, cleanId, true);
+    if ((tab.url || "").includes("/login") || (tab.url || "").includes("auth.cautio.ai")) {
+      return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
+    }
+
+    const ready = await ensureCautioContentReady(tab.id);
+    if (!ready) {
+      return { ok: false, error: "Could not connect to ind-1.cautio.ai tab — reload it once and retry." };
+    }
+    if (!ready.connected) {
+      return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
+    }
+
+    const prep = await sendTabMessage(tab.id, {
+      type: "CAUTIO_SNAPSHOT_PREPARE",
+      payload: { channel, maxVehicles, mode },
+    });
+    if (!prep || prep._commError) {
+      return { ok: false, error: "Reload your ind-1.cautio.ai tab once." };
+    }
+    if (!prep.ok) return prep;
+
+    await chrome.tabs.update(tab.id, { active: true });
+    if (tab.windowId !== undefined) {
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    }
+    await sleep(300);
+
+    const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    const croppedDataUrl = await cropDataUrlPng(rawDataUrl, prep.crop);
+    await sendTabMessage(tab.id, { type: "CAUTIO_SNAPSHOT_RESTORE" }).catch(() => {});
+
+    const capturedAt = new Date().toLocaleTimeString();
+    const items = (prep.frames || []).map((fr, idx) => ({
+      vehicle_number: fr.plate || `Vehicle ${idx + 1}`,
+      channel: fr.channel || prep.channel || channel,
+      image_url: fr.dataUrl,
+      captured_at: capturedAt,
+    }));
+
+    return {
+      ok: true,
+      source: mode === "offline" || mode === "offline_list" ? "chrome_offline_status" : "chrome_capture",
+      composite: {
+        mode: prep.mode || mode,
+        channel: prep.channel || channel,
+        loaded_count: prep.loaded_count || 0,
+        total_opened: prep.total_opened || 0,
+        attempted_count: prep.attempted_count || prep.total_opened || 0,
+        has_connecting: false,
+        captured_at: capturedAt,
+        image_url: croppedDataUrl,
+      },
+      items,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  } finally {
+    clearInterval(swKeepalive);
+    if (callerTab) {
+      if (callerTab.windowId !== undefined && tab && callerTab.windowId !== tab.windowId) {
+        await chrome.windows.update(callerTab.windowId, { focused: true }).catch(() => {});
+      }
+      await chrome.tabs.update(callerTab.id, { active: true }).catch(() => {});
+    }
+  }
 }
 
 // Direct same-profile message bridge
@@ -365,12 +514,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       getCautioStatus,
       openCautioTab,
       cautioBatch,
-      captureSnapshot: (orgId, ch, mv) => captureCautioSnapshot(orgId, ch, mv, sender?.tab?.id || null),
+      readCautioCounts,
+      fetchImageDataUrl: fetchImageAsDataUrlInBg,
+      captureSnapshot: (orgId, ch, mv, mode) => captureCautioSnapshot(orgId, ch, mv, sender?.tab?.id || null, mode || "live"),
       checkWaStatus,
       sendWaViaTab,
       analyseWaTab,
     })
       .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg.type === "FETCH_IMAGE_DATA_URL") {
+    fetchImageAsDataUrlInBg(msg.url)
+      .then((dataUrl) => sendResponse({ ok: true, dataUrl }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
