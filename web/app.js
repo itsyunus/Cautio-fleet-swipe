@@ -952,17 +952,17 @@ async function rebuildSnapshotComposite() {
       sideImg = await loadHtmlImage(state.snapshotSidePanelUrl).catch(() => null);
     }
     const n = items.length;
-    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 12 ? 3 : n <= 24 ? 4 : 5;
+    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
     const rows = Math.ceil(n / cols);
-    const pad = 14;
-    const gap = 12;
-    const sideW = sideImg ? Math.min(340, Math.max(260, Math.round((sideImg.width / Math.max(1, sideImg.height)) * 680))) : 0;
+    const pad = 10;
+    const gap = 8;
+    const sideW = sideImg ? 290 : 0;
     const sideH = sideImg ? Math.round((sideImg.height / Math.max(1, sideImg.width)) * sideW) : 0;
-    const rightX = sideW ? sideW + 18 : pad;
-    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : cols === 4 ? 290 : 250;
+    const rightX = sideW ? sideW + 14 : pad;
+    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : 300;
     const tileH = Math.round((tileW * 9) / 16);
     const gridW = cols * tileW + (cols - 1) * gap;
-    const barH = 40;
+    const barH = 38;
     const rightH = pad + barH + gap + rows * tileH + (rows - 1) * gap + pad;
     const totalW = rightX + gridW + pad;
     const totalH = Math.max(rightH, sideH ? sideH + pad * 2 : 0);
@@ -974,7 +974,7 @@ async function rebuildSnapshotComposite() {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, totalW, totalH);
     if (sideImg) {
-      ctx.drawImage(sideImg, pad / 2, pad / 2, sideW, sideH);
+      ctx.drawImage(sideImg, 6, 6, sideW, sideH);
     }
 
     ctx.fillStyle = "#111315";
@@ -998,7 +998,7 @@ async function rebuildSnapshotComposite() {
       const y = pad + barH + gap + row * (tileH + gap);
 
       ctx.save();
-      drawCanvasRoundedRect(ctx, x, y, tileW, tileH, 10);
+      drawCanvasRoundedRect(ctx, x, y, tileW, tileH, 8);
       ctx.clip();
       ctx.fillStyle = "#000000";
       ctx.fillRect(x, y, tileW, tileH);
@@ -1010,16 +1010,17 @@ async function rebuildSnapshotComposite() {
 
       const ch = String(it.channel || "CAM").toUpperCase();
       const plate = String(it.vehicle_number || "Vehicle");
-      const closeW = 24;
-      ctx.font = "600 12px sans-serif";
-      const plateW = Math.round(ctx.measureText(plate).width) + 22;
-      const chW = Math.round(ctx.measureText(ch).width) + 22;
-      let cx = x + tileW - 10 - closeW;
-      drawCanvasPill(ctx, "✕", cx, y + 10, 24, 7);
-      cx -= 6 + plateW;
-      drawCanvasPill(ctx, plate, cx, y + 10, 24, 11);
-      cx -= 6 + chW;
-      drawCanvasPill(ctx, ch, cx, y + 10, 24, 11);
+      const pillH = cols >= 4 ? 22 : 24;
+      const closeW = pillH;
+      ctx.font = cols >= 4 ? "600 11px sans-serif" : "600 12px sans-serif";
+      const plateW = Math.round(ctx.measureText(plate).width) + 18;
+      const chW = Math.round(ctx.measureText(ch).width) + 18;
+      let cx = x + tileW - 8 - closeW;
+      drawCanvasPill(ctx, "✕", cx, y + 8, pillH, 6);
+      cx -= 5 + plateW;
+      drawCanvasPill(ctx, plate, cx, y + 8, pillH, 9);
+      cx -= 5 + chW;
+      drawCanvasPill(ctx, ch, cx, y + 8, pillH, 9);
     }
 
     const outUrl = canvas.toDataURL("image/png");

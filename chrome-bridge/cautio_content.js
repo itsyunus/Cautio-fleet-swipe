@@ -609,6 +609,31 @@ if (!window.__cautioContentInstalled) {
         return true;
       }
     }
+    // Check visible loading/buffering spinner rings overlaid on video (exclude top-right badge close button icons)
+    const tileRect = tile.getBoundingClientRect ? tile.getBoundingClientRect() : null;
+    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"], svg'));
+    for (const sp of spinners) {
+      if (sp.closest("button") || !isElVisible(sp)) continue;
+      const r = sp.getBoundingClientRect ? sp.getBoundingClientRect() : null;
+      if (!r || r.width < 18 || r.height < 18) continue;
+      if (tileRect && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function closeSingleTile(tile) {
+    if (!tile || !tile.isConnected) return false;
+    const btns = Array.from(tile.querySelectorAll('button, [role="button"], span'))
+      .filter((b) => !/Clear/i.test(b.textContent || ""));
+    const xBtn = btns.find((b) => {
+      const txt = (b.textContent || "").trim();
+      const aria = (b.getAttribute?.("aria-label") || b.getAttribute?.("title") || "").trim();
+      return txt === "✕" || txt === "×" || txt === "X" || /close|remove/i.test(aria) || (b.tagName === "BUTTON" && txt === "" && b.querySelector("svg"));
+    });
+    if (xBtn) {
+      try { xBtn.click(); return true; } catch {}
+    }
     return false;
   }
 
@@ -781,6 +806,7 @@ if (!window.__cautioContentInstalled) {
           dataUrl: dataUrl || "",
           needsCrop: !dataUrl && !!tileRect,
           rect: tileRect,
+          tileEl: tile,
           ticksLive: (prev?.ticksLive || 0) + 1,
         });
       }
@@ -1199,7 +1225,7 @@ if (!window.__cautioContentInstalled) {
     return { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
   }
 
-  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 8000, keepOpenOnExit = false) {
+  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 18000, keepOpenOnExit = false) {
     await clearOpenVideosWait();
     restoreSnapshotLayout();
     const sideEl = findVehicleStatusPanel();
@@ -1223,22 +1249,32 @@ if (!window.__cautioContentInstalled) {
           btn.click();
           activeTargets.push(item);
         } catch {}
-        await sleep(65);
+        await sleep(90);
       }
     }
     if (!activeTargets.length) return { opened: [], missing: batchList };
 
     if (scrollEl) scrollEl.scrollTop = 0;
-    await sleep(350);
+    await sleep(500);
     expandRightVideoPane();
 
     const batchCaptured = new Map();
+    const closedTiles = new Set();
     const startMs = Date.now();
     while (Date.now() - startMs < waitMs) {
-      await sleep(380);
+      await sleep(500);
       const { vidPane } = findVideoGridContainer();
-      const allowDark = Date.now() - startMs > 1800;
+      const allowDark = Date.now() - startMs > 2800;
       captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowDark);
+
+      // Snapshot & immediately close any loaded camera (non-CORS) so remaining cameras in batch get full bandwidth
+      for (const [k, entry] of batchCaptured.entries()) {
+        if (entry.ticksLive >= 2 && entry.dataUrl && !entry.needsCrop && !closedTiles.has(k)) {
+          closedTiles.add(k);
+          if (entry.tileEl) closeSingleTile(entry.tileEl);
+        }
+      }
+
       const allReady = activeTargets.every((bt) => {
         const entry = batchCaptured.get(`${bt.plate}__${bt.channel}`);
         return entry && entry.ticksLive >= 2;
@@ -1246,7 +1282,7 @@ if (!window.__cautioContentInstalled) {
       if (allReady) break;
     }
 
-    // One final read with allowDark=true before clearing or cropping
+    // One final read with allowDark=true before returning
     const { vidPane } = findVideoGridContainer();
     captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, true);
 

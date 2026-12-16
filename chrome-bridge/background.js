@@ -654,17 +654,17 @@ async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel)
       sideBmp = await decodeImageBitmap(sidePanelDataUrl).catch(() => null);
     }
     const n = items.length;
-    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 12 ? 3 : n <= 24 ? 4 : 5;
+    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
     const rows = Math.ceil(n / cols);
-    const pad = 14;
-    const gap = 12;
-    const sideW = sideBmp ? Math.min(340, Math.max(260, Math.round((sideBmp.width / Math.max(1, sideBmp.height)) * 680))) : 0;
+    const pad = 10;
+    const gap = 8;
+    const sideW = sideBmp ? 290 : 0;
     const sideH = sideBmp ? Math.round((sideBmp.height / Math.max(1, sideBmp.width)) * sideW) : 0;
-    const rightX = sideW ? sideW + 18 : pad;
-    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : cols === 4 ? 290 : 250;
+    const rightX = sideW ? sideW + 14 : pad;
+    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : 300;
     const tileH = Math.round((tileW * 9) / 16);
     const gridW = cols * tileW + (cols - 1) * gap;
-    const barH = 40;
+    const barH = 38;
     const rightH = pad + barH + gap + rows * tileH + (rows - 1) * gap + pad;
     const totalW = rightX + gridW + pad;
     const totalH = Math.max(rightH, sideH ? sideH + pad * 2 : 0);
@@ -675,7 +675,7 @@ async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel)
     ctx.fillRect(0, 0, totalW, totalH);
 
     if (sideBmp) {
-      ctx.drawImage(sideBmp, pad / 2, pad / 2, sideW, sideH);
+      ctx.drawImage(sideBmp, 6, 6, sideW, sideH);
     }
 
     ctx.fillStyle = "#111315";
@@ -699,7 +699,7 @@ async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel)
       const y = pad + barH + gap + row * (tileH + gap);
 
       ctx.save();
-      drawRoundedRectPath(ctx, x, y, tileW, tileH, 10);
+      drawRoundedRectPath(ctx, x, y, tileW, tileH, 8);
       ctx.clip();
       ctx.fillStyle = "#000000";
       ctx.fillRect(x, y, tileW, tileH);
@@ -716,16 +716,17 @@ async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel)
       // Draw crisp top-right badges (CHANNEL  PLATE  ✕) matching Cautio UI
       const ch = String(it.channel || "CAM").toUpperCase();
       const plate = String(it.vehicle_number || it.plate || "Vehicle");
-      const closeW = 24;
-      ctx.font = "600 12px sans-serif";
-      const plateW = Math.round(ctx.measureText(plate).width) + 22;
-      const chW = Math.round(ctx.measureText(ch).width) + 22;
-      let cursorX = x + tileW - 10 - closeW;
-      drawPill(ctx, "✕", cursorX, y + 10, 24, 7);
-      cursorX -= 6 + plateW;
-      drawPill(ctx, plate, cursorX, y + 10, 24, 11);
-      cursorX -= 6 + chW;
-      drawPill(ctx, ch, cursorX, y + 10, 24, 11);
+      const pillH = cols >= 4 ? 22 : 24;
+      const closeW = pillH;
+      ctx.font = cols >= 4 ? "600 11px sans-serif" : "600 12px sans-serif";
+      const plateW = Math.round(ctx.measureText(plate).width) + 18;
+      const chW = Math.round(ctx.measureText(ch).width) + 18;
+      let cursorX = x + tileW - 8 - closeW;
+      drawPill(ctx, "✕", cursorX, y + 8, pillH, 6);
+      cursorX -= 5 + plateW;
+      drawPill(ctx, plate, cursorX, y + 8, pillH, 9);
+      cursorX -= 5 + chW;
+      drawPill(ctx, ch, cursorX, y + 8, pillH, 9);
     }
 
     const outBlob = await canvas.convertToBlob({ type: "image/png" });
@@ -747,22 +748,31 @@ async function buildCompositeFallbackPng(frames, counts, channel) {
   return buildCautioCompositePng("", items, counts, channel);
 }
 
-async function captureTabPngWithRetry(tabId) {
+async function captureTabPngWithRetry(tabId, callerTab = null) {
   let lastErr = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const t = await focusWindowAndTab(tabId);
-      if (!t || t.windowId === undefined) {
-        throw new Error("Cautio tab window is unavailable.");
-      }
-      await sleep(380 + attempt * 200);
       const latest = await chrome.tabs.get(tabId).catch(() => null);
-      if (!latest) throw new Error("Cautio tab was closed.");
+      if (!latest || latest.windowId === undefined) throw new Error("Cautio tab window is unavailable.");
+      const win = await chrome.windows.get(latest.windowId).catch(() => null);
+      if (win && win.state === "minimized") {
+        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { state: "normal" })).catch(() => {});
+      }
       if (!latest.active) {
         await withTabEditRetry(() => chrome.tabs.update(tabId, { active: true }));
-        await sleep(250);
       }
-      return await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
+      // On retry attempts (if background window capture needed focus), briefly focus then immediately restore caller
+      if (attempt >= 1) {
+        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { focused: true })).catch(() => {});
+        await sleep(350);
+      } else {
+        await sleep(260);
+      }
+      const png = await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
+      if (attempt >= 1 && callerTab) {
+        await restoreCallerTab(callerTab, null).catch(() => {});
+      }
+      return png;
     } catch (err) {
       lastErr = err;
       await sleep(320 * (attempt + 1));
@@ -797,12 +807,12 @@ function pruneOldSnapshotJobs() {
   }
 }
 
-async function resolveBatchFrames(tabId, opened) {
+async function resolveBatchFrames(tabId, opened, callerTab = null) {
   const out = [];
   const needCrop = (opened || []).filter((o) => o.needsCrop && o.rect);
   let tabPng = "";
   if (needCrop.length > 0) {
-    tabPng = await captureTabPngWithRetry(tabId).catch(() => "");
+    tabPng = await captureTabPngWithRetry(tabId, callerTab).catch(() => "");
   }
   for (const o of opened || []) {
     let dataUrl = o.dataUrl || "";
@@ -824,7 +834,7 @@ async function restoreCallerTab(callerTab, cautioTab) {
   if (!callerTab) return;
   const freshCaller = await chrome.tabs.get(callerTab.id).catch(() => null);
   if (!freshCaller) return;
-  if (freshCaller.windowId !== undefined && cautioTab && freshCaller.windowId !== cautioTab.windowId) {
+  if (freshCaller.windowId !== undefined && (!cautioTab || freshCaller.windowId !== cautioTab.windowId)) {
     await withTabEditRetry(() => chrome.windows.update(freshCaller.windowId, { focused: true })).catch(() => {});
   }
   await withTabEditRetry(() => chrome.tabs.update(freshCaller.id, { active: true })).catch(() => {});
@@ -842,14 +852,42 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   };
 
   let tab = null;
+  let movedFromWindowId = null;
+  let movedOrigIndex = -1;
   try {
-    updateJob({ progress: { phase: "opening", message: "Opening Cautio AI Live Tracking tab...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
-    tab = await ensureCautioTab(targetUrl, cleanId, true);
+    updateJob({ progress: { phase: "opening", message: "Preparing Cautio AI Live Tracking tab in un-throttled worker window...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
+    const isLiveMode = !["offline", "offline_list"].includes(String(mode || "live").toLowerCase());
+    tab = await ensureCautioTab(targetUrl, cleanId, !isLiveMode);
     if (!tab || !tab.id) {
       return { ok: false, error: "Could not open ind-1.cautio.ai tab in Chrome." };
     }
     if ((tab.url || "").includes("/login") || (tab.url || "").includes("auth.cautio.ai")) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
+    }
+
+    // Isolate Cautio tab into its own active, non-minimized worker window so Chrome NEVER throttles <video> decoding even while user stays on Fleet Swipe!
+    if (isLiveMode && callerTab && tab.windowId === callerTab.windowId) {
+      movedFromWindowId = tab.windowId;
+      movedOrigIndex = typeof tab.index === "number" ? tab.index : -1;
+      const workerWin = await chrome.windows.create({
+        tabId: tab.id,
+        type: "normal",
+        focused: false,
+        width: 1440,
+        height: 920,
+      }).catch(() => null);
+      if (workerWin) {
+        tab = (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
+        await restoreCallerTab(callerTab, null);
+      }
+    } else if (isLiveMode && tab.windowId !== undefined) {
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      if (win && win.state === "minimized") {
+        await withTabEditRetry(() => chrome.windows.update(tab.windowId, { state: "normal" })).catch(() => {});
+      }
+      if (!tab.active) {
+        await withTabEditRetry(() => chrome.tabs.update(tab.id, { active: true })).catch(() => {});
+      }
     }
 
     const ready = await ensureCautioContentReady(tab.id);
@@ -871,7 +909,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (!setup.ok) return setup;
 
     if (setup.mode === "offline" || setup.mode === "offline_list") {
-      const raw = await captureTabPngWithRetry(tab.id);
+      const raw = await captureTabPngWithRetry(tab.id, callerTab);
       const imgUrl = await cropDataUrlPng(raw, setup.sideCrop, "image/png", 0.95);
       await sendTabMessage(tab.id, { type: "CAUTIO_SNAPSHOT_RESTORE" }).catch(() => {});
       const capturedAt = new Date().toLocaleTimeString();
@@ -898,7 +936,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
 
     let sidePanelDataUrl = "";
     if (setup.sideCrop) {
-      const rawSide = await captureTabPngWithRetry(tab.id).catch(() => "");
+      const rawSide = await captureTabPngWithRetry(tab.id, callerTab).catch(() => "");
       if (rawSide) {
         sidePanelDataUrl = await cropDataUrlPng(rawSide, setup.sideCrop, "image/png", 0.94);
       }
@@ -907,64 +945,50 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     const targets = setup.targets || [];
     const totalTargets = targets.length;
     const preferred = String(channel || "ADAS").trim().toUpperCase();
-    const batchSize = preferred === "ALL" ? 4 : 5;
-    const pendingFresh = targets.map((t) => ({ ...t, attempts: 0 }));
-    const retryQueue = [];
+    const batchSize = 4;
+    const pendingFresh = [...targets];
+    const retryLastQueue = [];
     const capturedMap = new Map();
     let batchNum = 0;
 
-    while ((pendingFresh.length > 0 || retryQueue.length > 0) && !job?.cancelled && !job?.stopEarly) {
+    // Phase 1: Open all fresh active vehicles in batches of 4, waiting patiently (18s) for streams to load, snapshot & close loaded, defer failed to LAST
+    while (pendingFresh.length > 0 && !job?.cancelled && !job?.stopEarly) {
       batchNum++;
-      const batch = [];
-      const retryTake = pendingFresh.length > 0 ? Math.min(1, retryQueue.length) : Math.min(2, retryQueue.length);
-      for (let i = 0; i < retryTake; i++) {
-        batch.push(retryQueue.shift());
-      }
-      while (batch.length < batchSize && pendingFresh.length > 0) {
-        batch.push(pendingFresh.shift());
-      }
-      while (batch.length < 2 && retryQueue.length > 0) {
-        batch.push(retryQueue.shift());
-      }
-      if (!batch.length) break;
-
-      const scannedCount = totalTargets - pendingFresh.length;
+      const batch = pendingFresh.splice(0, batchSize);
+      const checkedCount = totalTargets - pendingFresh.length;
       updateJob({
         progress: {
           phase: "capturing",
           batch_num: batchNum,
           captured_count: capturedMap.size,
-          scanned_count: scannedCount,
+          scanned_count: checkedCount,
           total_targets: totalTargets,
-          message: `Batch ${batchNum}: Opening ${batch.length} camera(s) (${capturedMap.size} live captured across ${scannedCount}/${totalTargets} targets)...`,
+          message: `Batch ${batchNum}: Waiting up to 18s for ${batch.length} camera(s) to load (${capturedMap.size} captured, ${checkedCount}/${totalTargets} vehicles/cams)...`,
         },
       });
 
       const batchRes = await sendTabMessage(tab.id, {
         type: "CAUTIO_OPEN_BATCH",
-        payload: { targets: batch, waitMs: 8000 },
+        payload: { targets: batch, waitMs: 18000 },
       });
 
       if (batchRes && !batchRes._commError && batchRes.ok) {
-        const resolved = await resolveBatchFrames(tab.id, batchRes.opened || []);
+        const resolved = await resolveBatchFrames(tab.id, batchRes.opened || [], callerTab);
         for (const fr of resolved) {
           const k = `${fr.plate}__${fr.channel}`;
           if (!capturedMap.has(k)) capturedMap.set(k, fr);
         }
-        // Close all opened cameras before starting next batch / retry
         await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
 
         for (const orig of batch) {
           const k = `${orig.plate}__${orig.channel}`;
           if (!capturedMap.has(k)) {
-            const nextAttempts = (orig.attempts || 0) + 1;
-            if (nextAttempts < 2) {
-              retryQueue.push({ ...orig, attempts: nextAttempts });
-            }
+            retryLastQueue.push(orig);
           }
         }
       } else {
         await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
+        retryLastQueue.push(...batch);
       }
 
       updateJob({
@@ -974,9 +998,39 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
           captured_count: capturedMap.size,
           scanned_count: totalTargets - pendingFresh.length,
           total_targets: totalTargets,
-          message: `Captured ${capturedMap.size} live camera(s) (${totalTargets - pendingFresh.length}/${totalTargets} checked)...`,
+          message: `Captured ${capturedMap.size} live camera(s) (${totalTargets - pendingFresh.length}/${totalTargets} checked, ${retryLastQueue.length} queued for last retry)...`,
         },
       });
+    }
+
+    // Phase 2: Reopen any cameras that failed to load LAST (in pairs of 2, 16s patient wait each)
+    while (retryLastQueue.length > 0 && !job?.cancelled && !job?.stopEarly) {
+      batchNum++;
+      const batch = retryLastQueue.splice(0, 2);
+      updateJob({
+        progress: {
+          phase: "retrying_last",
+          batch_num: batchNum,
+          captured_count: capturedMap.size,
+          scanned_count: totalTargets,
+          total_targets: totalTargets,
+          message: `Final Retry (${retryLastQueue.length + batch.length} remaining): Reopening ${batch.map((b) => `${b.plate} ${b.channel}`).join(", ")}...`,
+        },
+      });
+
+      const batchRes = await sendTabMessage(tab.id, {
+        type: "CAUTIO_OPEN_BATCH",
+        payload: { targets: batch, waitMs: 16000 },
+      });
+
+      if (batchRes && !batchRes._commError && batchRes.ok) {
+        const resolved = await resolveBatchFrames(tab.id, batchRes.opened || [], callerTab);
+        for (const fr of resolved) {
+          const k = `${fr.plate}__${fr.channel}`;
+          if (!capturedMap.has(k)) capturedMap.set(k, fr);
+        }
+      }
+      await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
     }
 
     if (job?.cancelled) {
@@ -1009,13 +1063,12 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       };
     }
 
-    // Highlight active captured pills in sidebar and grab clean final Vehicle Status sidebar image
     const hiRes = await sendTabMessage(tab.id, {
       type: "CAUTIO_HIGHLIGHT_PILLS",
       payload: { frames: orderedFrames },
     }).catch(() => null);
     if (hiRes?.sideCrop) {
-      const rawHi = await captureTabPngWithRetry(tab.id).catch(() => "");
+      const rawHi = await captureTabPngWithRetry(tab.id, callerTab).catch(() => "");
       if (rawHi) {
         sidePanelDataUrl = await cropDataUrlPng(rawHi, hiRes.sideCrop, "image/png", 0.94);
       }
@@ -1057,6 +1110,10 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   } finally {
     if (tab?.id) {
       await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
+      if (movedFromWindowId !== null) {
+        await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId: movedFromWindowId, index: movedOrigIndex })).catch(() => {});
+        tab = (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
+      }
     }
     doneKeepalive();
     await restoreCallerTab(callerTab, tab);

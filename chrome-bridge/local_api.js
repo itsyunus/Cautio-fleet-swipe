@@ -189,6 +189,32 @@ function findClientMapping(clients, crmName) {
   return null;
 }
 
+const LEGACY_STATUS_RE = /Vehicles are active \(\{running\} running/i;
+
+function mergeTemplatesClean(localObj, remoteObj) {
+  const loc = localObj && typeof localObj === "object" ? localObj : {};
+  const rem = remoteObj && typeof remoteObj === "object" ? remoteObj : {};
+  const mergedStatus = {
+    ...DEFAULT_MESSAGES.status_messages,
+    ...(loc.status_messages || {}),
+    ...(rem.status_messages || {}),
+  };
+  for (const key of ["all_clear", "alerts_summary"]) {
+    if (LEGACY_STATUS_RE.test(String(mergedStatus[key] || ""))) {
+      mergedStatus[key] = DEFAULT_MESSAGES.status_messages[key];
+    }
+  }
+  return {
+    default_mention: rem.default_mention || loc.default_mention || DEFAULT_MESSAGES.default_mention,
+    alert_messages: {
+      ...DEFAULT_MESSAGES.alert_messages,
+      ...(loc.alert_messages || {}),
+      ...(rem.alert_messages || {}),
+    },
+    status_messages: mergedStatus,
+  };
+}
+
 async function getMessages() {
   const { cautio_messages } = await storageGet(["cautio_messages"]);
   let m = cautio_messages || null;
@@ -196,16 +222,16 @@ async function getMessages() {
     const remote = await cloudGet("templates");
     if (remote && typeof remote === "object") {
       _cloudTemplatesHydrated = true;
-      m = { ...remote, ...(m || {}) };
+      m = mergeTemplatesClean(m, remote);
       await storageSet({ cautio_messages: m });
+      return m;
     }
   }
-  m = m || {};
-  return {
-    default_mention: m.default_mention || DEFAULT_MESSAGES.default_mention,
-    alert_messages: { ...DEFAULT_MESSAGES.alert_messages, ...(m.alert_messages || {}) },
-    status_messages: { ...DEFAULT_MESSAGES.status_messages, ...(m.status_messages || {}) },
-  };
+  const merged = mergeTemplatesClean(m, null);
+  if (m && JSON.stringify(m) !== JSON.stringify(merged)) {
+    await storageSet({ cautio_messages: merged }).catch(() => {});
+  }
+  return merged;
 }
 
 async function saveMessages(payload) {
