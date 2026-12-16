@@ -49,6 +49,7 @@ const state = {
   pendingWaConfirm: null,
   bridgeAvailable: false,
   chromeOnly: false,
+  preferBridgeProxy: false,
   crmSavePermits: {},
   overviewSeq: 0,
   overviewAbort: null,
@@ -83,9 +84,6 @@ window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
   if (event.data.type === "CAUTIO_BRIDGE_READY") {
     state.bridgeAvailable = true;
-    if (!["127.0.0.1", "localhost"].includes(window.location.hostname) && !localStorage.getItem("cautio_api_base")) {
-      state.chromeOnly = true;
-    }
     return;
   }
   if (event.data.type === "CAUTIO_BRIDGE_RES" && _bridgePending.has(event.data.id)) {
@@ -156,9 +154,10 @@ function bridgeFetch(path, method = "GET", body = null, timeoutMs = 30000) {
 async function fetchImageAsDataUrl(url) {
   if (!url) return "";
   if (url.startsWith("data:")) return url;
+  const resolved = withApiBase(url);
   try {
-    const resp = await fetch(withApiBase(url));
-    if (!resp.ok) throw new Error(`Failed loading image ${url}`);
+    const resp = await fetch(resolved);
+    if (!resp.ok) throw new Error(`Failed loading image ${resolved}`);
     const blob = await resp.blob();
     return await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -167,8 +166,8 @@ async function fetchImageAsDataUrl(url) {
       reader.readAsDataURL(blob);
     });
   } catch (err) {
-    if (state.bridgeAvailable && (url.startsWith("http://") || url.startsWith("https://"))) {
-      const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url }, 20000);
+    if (state.bridgeAvailable && (resolved.startsWith("http://") || resolved.startsWith("https://"))) {
+      const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url: resolved }, 20000);
       if (br && br.ok && br.dataUrl) return br.dataUrl;
     }
     throw err;
@@ -310,7 +309,9 @@ function toast(msg, type = "ok") {
 }
 
 function getBridgeTimeoutMs(url) {
-  if (url.startsWith("/api/client/snapshots") || url.startsWith("/api/whatsapp/flush-queue")) return 180000;
+  if (url === "/api/health") return 3500;
+  if (url.startsWith("/api/client/snapshots") && !url.includes("/status")) return 180000;
+  if (url.startsWith("/api/whatsapp/flush-queue")) return 180000;
   if (url.startsWith("/api/client/overview") || url.startsWith("/api/whatsapp/send")) return 90000;
   return 45000;
 }
@@ -330,33 +331,44 @@ async function api(url, opts = {}) {
     return data;
   };
 
-  if (state.chromeOnly && state.bridgeAvailable) {
+  if ((state.chromeOnly || state.preferBridgeProxy) && state.bridgeAvailable) {
     return callViaBridge();
   }
 
   let res;
+  let localTimer = null;
+  let fetchSignal = opts.signal || null;
+  if (!fetchSignal && url === "/api/health" && typeof AbortController !== "undefined") {
+    const ac = new AbortController();
+    fetchSignal = ac.signal;
+    localTimer = setTimeout(() => ac.abort(), 2200);
+  }
   try {
     res = await fetch(withApiBase(url), {
       cache: "no-store",
       headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
       ...opts,
+      ...(fetchSignal ? { signal: fetchSignal } : {}),
     });
   } catch (err) {
-    if (err && err.name === "AbortError") throw err;
+    if (localTimer) clearTimeout(localTimer);
+    if (err && err.name === "AbortError" && opts.signal?.aborted) throw err;
     if (!state.bridgeAvailable) {
       await detectBridge();
     }
     if (state.bridgeAvailable) {
-      if (!["127.0.0.1", "localhost"].includes(window.location.hostname)) {
-        state.chromeOnly = true;
-      }
-      return callViaBridge();
+      const brData = await callViaBridge();
+      state.chromeOnly = Boolean(brData && brData.chrome_only);
+      state.preferBridgeProxy = true;
+      return brData;
     }
     const base = getApiBase();
     if (base) {
-      throw new Error(`Cannot reach backend at ${base} — install/reload Chrome Bridge extension (v1.6.2) or run python3 run.py.`);
+      throw new Error(`Cannot reach backend at ${base} — start cautio-fleet-backend or reload Chrome Bridge extension.`);
     }
     throw err;
+  } finally {
+    if (localTimer) clearTimeout(localTimer);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
@@ -370,9 +382,6 @@ async function api(url, opts = {}) {
 async function boot() {
   bindUI();
   await detectBridge();
-  if (state.bridgeAvailable && !["127.0.0.1", "localhost"].includes(window.location.hostname) && !localStorage.getItem("cautio_api_base")) {
-    state.chromeOnly = true;
-  }
   await refreshHealth();
   await refreshClients();
   await refreshOutboxCount();
@@ -381,6 +390,7 @@ async function boot() {
 async function refreshHealth() {
   try {
     const data = await api("/api/health");
+    state.chromeOnly = Boolean(data.chrome_only);
     state.settings = data.settings;
     state.connections = data.connections;
     if (state.bridgeAvailable && !data.chrome_only) {
@@ -616,7 +626,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.fatiguePostedCount = 0;
     state.misalignedVehicles = new Set();
     state.queue = [];
-    if (state.snapshotJobId && state.chromeOnly && state.bridgeAvailable) {
+    if (state.snapshotJobId) {
       api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: state.snapshotJobId, cancel: true }) }).catch(() => {});
     }
     state.snapshots = [];
@@ -902,14 +912,20 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
   }
 }
 
-function loadHtmlImage(src) {
-  return new Promise((resolve, reject) => {
+async function loadHtmlImage(src) {
+  const tryLoad = (urlStr) => new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error("Image load failed"));
-    img.src = withApiBase(src);
+    img.src = urlStr;
   });
+  try {
+    return await tryLoad(withApiBase(src));
+  } catch {
+    const dataUrl = await fetchImageAsDataUrl(src);
+    return tryLoad(dataUrl);
+  }
 }
 
 function drawCanvasRoundedRect(ctx, x, y, w, h, r) {
@@ -1109,8 +1125,9 @@ async function captureLiveSnapshotView(mode = "live") {
   renderSnapshotGrid();
   try {
     let data = null;
-    if (state.chromeOnly && state.bridgeAvailable) {
-      const startRes = await api("/api/client/snapshots/start", {
+    let startRes = null;
+    try {
+      startRes = await api("/api/client/snapshots/start", {
         method: "POST",
         body: JSON.stringify({
           client: reqClient,
@@ -1120,10 +1137,15 @@ async function captureLiveSnapshotView(mode = "live") {
           mode: cleanMode,
         }),
       });
+    } catch (startErr) {
+      if (!/404|Endpoint not found/i.test(startErr?.message || "")) {
+        throw startErr;
+      }
+    }
+
+    if (startRes?.job_id) {
       if (seq !== state.snapshotSeq || state.activeClient !== reqClient) {
-        if (startRes?.job_id) {
-          api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
-        }
+        api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
         return;
       }
       state.snapshotJobId = startRes.job_id;
@@ -1134,11 +1156,7 @@ async function captureLiveSnapshotView(mode = "live") {
           api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
           return;
         }
-        const st = await bridgeCall(
-          "CAUTIO_BRIDGE_LOCAL_API",
-          { path: `/api/client/snapshots/status?job_id=${encodeURIComponent(startRes.job_id)}`, method: "GET", body: null },
-          20000,
-        );
+        const st = await api(`/api/client/snapshots/status?job_id=${encodeURIComponent(startRes.job_id)}`);
         if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
         if (st.progress) {
           state.snapshotProgress = st.progress;

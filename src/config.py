@@ -6,6 +6,7 @@ app settings, and dry-run outbox history.
 
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -70,6 +71,12 @@ class ConfigStore:
     _messages_path = os.path.join(CONFIG_DIR, "messages.json")
     _settings_path = os.path.join(CONFIG_DIR, "settings.json")
     _outbox_path = os.path.join(DATA_DIR, "outbox_log.json")
+    _LEGACY_STATUS_RE = re.compile(r"Vehicles are active \(\{running\} running", re.IGNORECASE)
+    _DEFAULT_STATUS_MESSAGES = {
+        "all_offline": "{mention} Fleet update: All {total} vehicles are currently offline.",
+        "all_clear": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+        "alerts_summary": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+    }
 
     @classmethod
     def _cloud_get(cls, key: str):
@@ -207,7 +214,7 @@ class ConfigStore:
             local = _load_json(cls._messages_path, {
                 "default_mention": "@Team",
                 "alert_messages": {},
-                "status_messages": {},
+                "status_messages": dict(cls._DEFAULT_STATUS_MESSAGES),
             })
             if not cls._cloud_templates_synced:
                 cls._cloud_templates_synced = True
@@ -216,11 +223,18 @@ class ConfigStore:
                     merged = {
                         "default_mention": remote.get("default_mention") or local.get("default_mention", "@Team"),
                         "alert_messages": {**local.get("alert_messages", {}), **remote.get("alert_messages", {})},
-                        "status_messages": {**local.get("status_messages", {}), **remote.get("status_messages", {})},
+                        "status_messages": {**cls._DEFAULT_STATUS_MESSAGES, **local.get("status_messages", {}), **remote.get("status_messages", {})},
                     }
-                    if merged != local:
-                        _save_json(cls._messages_path, merged)
-                        return merged
+                    local = merged
+            status_msgs = {**cls._DEFAULT_STATUS_MESSAGES, **(local.get("status_messages") or {})}
+            cleaned = False
+            for k in ("all_clear", "alerts_summary"):
+                if cls._LEGACY_STATUS_RE.search(str(status_msgs.get(k) or "")):
+                    status_msgs[k] = cls._DEFAULT_STATUS_MESSAGES[k]
+                    cleaned = True
+            local["status_messages"] = status_msgs
+            if cleaned or not os.path.exists(cls._messages_path):
+                _save_json(cls._messages_path, local)
             return local
 
     @classmethod

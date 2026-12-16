@@ -748,37 +748,48 @@ async function buildCompositeFallbackPng(frames, counts, channel) {
   return buildCautioCompositePng("", items, counts, channel);
 }
 
-async function captureTabPngWithRetry(tabId, callerTab = null) {
+async function proxyToLocalBackend(path, method = "GET", body = null) {
+  const ctrl = new AbortController();
+  const cleanPath = String(path || "");
+  const timeoutMs = cleanPath === "/api/health"
+    ? 2000
+    : (cleanPath.startsWith("/api/client/snapshots") && !cleanPath.includes("/status"))
+      ? 180000
+      : 60000;
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const m = String(method || "GET").toUpperCase();
+    const opts = { method: m, cache: "no-store", headers: {}, signal: ctrl.signal };
+    if (m !== "GET" && m !== "HEAD" && body !== null && body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = typeof body === "string" ? body : JSON.stringify(body);
+    }
+    const resp = await fetch(`${LOCAL_BASE}${cleanPath}`, opts);
+    const data = await resp.json().catch(() => ({ ok: false, error: `Backend HTTP ${resp.status}` }));
+    if (!resp.ok && data && data.ok === undefined) {
+      return { ok: false, error: data.error || `Backend HTTP ${resp.status}`, ...data };
+    }
+    return data;
+  } catch (err) {
+    return { _proxyUnreachable: true, error: err?.message || String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function captureTabPngWithRetry(tabId) {
   let lastErr = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const latest = await chrome.tabs.get(tabId).catch(() => null);
       if (!latest || latest.windowId === undefined) throw new Error("Cautio tab window is unavailable.");
-      const win = await chrome.windows.get(latest.windowId).catch(() => null);
-      if (win && win.state === "minimized") {
-        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { state: "normal" })).catch(() => {});
-      }
-      if (!latest.active) {
-        await withTabEditRetry(() => chrome.tabs.update(tabId, { active: true }));
-      }
-      // On retry attempts (if background window capture needed focus), briefly focus then immediately restore caller
-      if (attempt >= 1) {
-        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { focused: true })).catch(() => {});
-        await sleep(350);
-      } else {
-        await sleep(260);
-      }
-      const png = await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
-      if (attempt >= 1 && callerTab) {
-        await restoreCallerTab(callerTab, null).catch(() => {});
-      }
-      return png;
+      await sleep(220 * (attempt + 1));
+      return await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
     } catch (err) {
       lastErr = err;
-      await sleep(320 * (attempt + 1));
     }
   }
-  throw lastErr || new Error("Failed to capture active tab screenshot.");
+  throw lastErr || new Error("Failed to capture active tab screenshot without changing windows.");
 }
 
 async function fetchImageAsDataUrlInBg(url) {
@@ -852,42 +863,15 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   };
 
   let tab = null;
-  let movedFromWindowId = null;
-  let movedOrigIndex = -1;
   try {
-    updateJob({ progress: { phase: "opening", message: "Preparing Cautio AI Live Tracking tab in un-throttled worker window...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
+    updateJob({ progress: { phase: "opening", message: "Scanning Cautio AI quietly in background tab (no new window)...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
     const isLiveMode = !["offline", "offline_list"].includes(String(mode || "live").toLowerCase());
-    tab = await ensureCautioTab(targetUrl, cleanId, !isLiveMode);
+    tab = await ensureCautioTab(targetUrl, cleanId, false);
     if (!tab || !tab.id) {
       return { ok: false, error: "Could not open ind-1.cautio.ai tab in Chrome." };
     }
     if ((tab.url || "").includes("/login") || (tab.url || "").includes("auth.cautio.ai")) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
-    }
-
-    // Isolate Cautio tab into its own active, non-minimized worker window so Chrome NEVER throttles <video> decoding even while user stays on Fleet Swipe!
-    if (isLiveMode && callerTab && tab.windowId === callerTab.windowId) {
-      movedFromWindowId = tab.windowId;
-      movedOrigIndex = typeof tab.index === "number" ? tab.index : -1;
-      const workerWin = await chrome.windows.create({
-        tabId: tab.id,
-        type: "normal",
-        focused: false,
-        width: 1440,
-        height: 920,
-      }).catch(() => null);
-      if (workerWin) {
-        tab = (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
-        await restoreCallerTab(callerTab, null);
-      }
-    } else if (isLiveMode && tab.windowId !== undefined) {
-      const win = await chrome.windows.get(tab.windowId).catch(() => null);
-      if (win && win.state === "minimized") {
-        await withTabEditRetry(() => chrome.windows.update(tab.windowId, { state: "normal" })).catch(() => {});
-      }
-      if (!tab.active) {
-        await withTabEditRetry(() => chrome.tabs.update(tab.id, { active: true })).catch(() => {});
-      }
     }
 
     const ready = await ensureCautioContentReady(tab.id);
@@ -1110,13 +1094,8 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   } finally {
     if (tab?.id) {
       await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
-      if (movedFromWindowId !== null) {
-        await withTabEditRetry(() => chrome.tabs.move(tab.id, { windowId: movedFromWindowId, index: movedOrigIndex })).catch(() => {});
-        tab = (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
-      }
     }
     doneKeepalive();
-    await restoreCallerTab(callerTab, tab);
   }
 }
 
@@ -1197,29 +1176,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "LOCAL_API") {
     const doneKeepalive = beginSwKeepalive();
     const senderTabId = sender?.tab?.id || null;
-    handleLocalApi(msg.path, msg.method, msg.body, {
-      probeCrm: async () => {
-        try {
-          const me = await crmFetch("/api/auth/me", "GET");
-          return me.ok && me.data?.user ? { has_crm: true, crm_user: me.data.user } : { has_crm: false, crm_user: null };
-        } catch {
-          return { has_crm: false, crm_user: null };
-        }
-      },
-      crmFetch,
-      getCautioStatus,
-      openCautioTab,
-      cautioBatch,
-      readCautioCounts,
-      fetchImageDataUrl: fetchImageAsDataUrlInBg,
-      captureSnapshot: (orgId, ch, mv, mode) => captureCautioSnapshot(orgId, ch, mv, senderTabId, mode || "live"),
-      startSnapshotJob: (orgId, ch, mv, mode) => startSnapshotJob(orgId, ch, mv, senderTabId, mode || "live"),
-      getSnapshotJobStatus,
-      stopSnapshotJob,
-      checkWaStatus,
-      sendWaViaTab,
-      analyseWaTab,
-    })
+    (async () => {
+      // Always prefer local headless Python backend when running so zero Chrome windows ever open
+      const backendRes = await proxyToLocalBackend(msg.path, msg.method, msg.body);
+      if (backendRes && !backendRes._proxyUnreachable) {
+        return backendRes;
+      }
+      return handleLocalApi(msg.path, msg.method, msg.body, {
+        probeCrm: async () => {
+          try {
+            const me = await crmFetch("/api/auth/me", "GET");
+            return me.ok && me.data?.user ? { has_crm: true, crm_user: me.data.user } : { has_crm: false, crm_user: null };
+          } catch {
+            return { has_crm: false, crm_user: null };
+          }
+        },
+        crmFetch,
+        getCautioStatus,
+        openCautioTab,
+        cautioBatch,
+        readCautioCounts,
+        fetchImageDataUrl: fetchImageAsDataUrlInBg,
+        captureSnapshot: (orgId, ch, mv, mode) => captureCautioSnapshot(orgId, ch, mv, senderTabId, mode || "live"),
+        startSnapshotJob: (orgId, ch, mv, mode) => startSnapshotJob(orgId, ch, mv, senderTabId, mode || "live"),
+        getSnapshotJobStatus,
+        stopSnapshotJob,
+        checkWaStatus,
+        sendWaViaTab,
+        analyseWaTab,
+      });
+    })()
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }))
       .finally(doneKeepalive);

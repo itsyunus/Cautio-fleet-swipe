@@ -303,26 +303,29 @@ class CautioClient:
 
         return {"ok": True, "items": hydrated}
 
-    def capture_vehicle_snapshots(self, org_id: str, vehicles: list[dict], channel: str = "ADAS", max_vehicles: int = 6, mode: str = "live") -> dict:
-        """Captures one composite Snapshot View (or offline Vehicle Status) screenshot, falling back to device snapshot API."""
+    def capture_vehicle_snapshots(self, org_id: str, vehicles: list[dict], channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
+        """Captures one composite Snapshot View (or offline Vehicle Status) screenshot cleanly in headless backend."""
         clean_id = _clean_org_id(org_id)
         snap_dir = os.path.join(CACHE_DIR, "snapshots", clean_id)
         os.makedirs(snap_dir, exist_ok=True)
         clean_mode = (mode or "live").strip().lower()
 
-        # Primary: capture live Cautio Snapshot View / Offline Status screenshot
+        # Scanning all active online vehicles + patient waits can run >150s for large fleets
         live_res = worker.submit(
-            lambda w: w.cautio_snapshot_view_capture(clean_id, channel=channel, max_vehicles=max_vehicles, mode=clean_mode),
-            timeout=150.0,
+            lambda w: w.cautio_snapshot_view_capture(clean_id, channel=channel, max_vehicles=max_vehicles, mode=clean_mode, job=job),
+            timeout=600.0,
         )
         if live_res and live_res.get("ok") and live_res.get("composite"):
+            return live_res
+        if live_res and live_res.get("cancelled"):
             return live_res
         if clean_mode in ("offline", "offline_list") or (live_res and live_res.get("reason") == "cameras_still_connecting"):
             return live_res if isinstance(live_res, dict) else {"ok": False, "error": "Status capture failed."}
 
         captured = []
 
-        for veh in vehicles[:max_vehicles]:
+        cap_limit = 9999 if (max_vehicles is None or int(max_vehicles) <= 0) else int(max_vehicles)
+        for veh in vehicles[:cap_limit]:
             plate = veh.get("plate_number", "Vehicle")
             for dev in veh.get("devices") or []:
                 dev_id = dev.get("id")

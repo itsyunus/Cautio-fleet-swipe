@@ -5,14 +5,163 @@ Runs Chromium on one dedicated thread with a persistent profile so:
   2. WhatsApp Web tab maintains QR login & sends messages/images when dry_run=False.
 """
 
+import base64
 import concurrent.futures
+import glob
+import io
 import os
 import queue
 import threading
 import time
+from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright, BrowserContext, Page
 from src.config import ConfigStore, USER_DATA_DIR, CACHE_DIR
 from src.logger import log
+
+
+def _load_ui_font(size: int):
+    for candidate in (
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if os.path.exists(candidate):
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
+    for fallback in glob.glob("/usr/share/fonts/**/*.ttf", recursive=True):
+        if "bold" in os.path.basename(fallback).lower():
+            try:
+                return ImageFont.truetype(fallback, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _rounded_crop_mask(w: int, h: int, r: int) -> Image.Image:
+    mask = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle([(0, 0), (w - 1, h - 1)], radius=r, fill=255)
+    return mask
+
+
+def _draw_pill_badge(draw: ImageDraw.ImageDraw, overlay_draw: ImageDraw.ImageDraw, text: str, x: int, y: int, h: int, pad_x: int, font) -> int:
+    if text == "✕":
+        w = h
+        overlay_draw.rounded_rectangle([(x, y), (x + w, y + h)], radius=h // 2, fill=(17, 24, 39, 200))
+        d = max(3, h // 4)
+        cx = x + w // 2
+        cy = y + h // 2
+        overlay_draw.line([(cx - d, cy - d), (cx + d, cy + d)], fill=(255, 255, 255, 255), width=2)
+        overlay_draw.line([(cx - d, cy + d), (cx + d, cy - d)], fill=(255, 255, 255, 255), width=2)
+        return w
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = max(1, bbox[2] - bbox[0])
+    th = max(1, bbox[3] - bbox[1])
+    w = max(h, tw + pad_x * 2)
+    overlay_draw.rounded_rectangle([(x, y), (x + w, y + h)], radius=h // 2, fill=(17, 24, 39, 200))
+    tx = x + (w - tw) // 2 - bbox[0]
+    ty = y + (h - th) // 2 - bbox[1]
+    overlay_draw.text((tx, ty), text, font=font, fill=(255, 255, 255, 255))
+    return w
+
+
+def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[dict], counts: dict | None, channel: str, out_path: str) -> str:
+    """Renders 1-4 column Cautio-format grid composite matching Vehicle Status + Clear All Videos layout."""
+    if not frame_items:
+        return ""
+    n = len(frame_items)
+    cols = 1 if n == 1 else 2 if n <= 4 else 3 if n <= 9 else 4
+    rows = (n + cols - 1) // cols
+    pad = 10
+    gap = 8
+    bar_h = 38
+    tile_w = 740 if cols == 1 else 480 if cols == 2 else 360 if cols == 3 else 300
+    tile_h = round((tile_w * 9) / 16)
+
+    side_img = None
+    side_w = 0
+    side_h = 0
+    if side_panel_path and os.path.exists(side_panel_path):
+        try:
+            with Image.open(side_panel_path) as s_raw:
+                s_conv = s_raw.convert("RGBA")
+                side_w = 290
+                side_h = max(1, round((s_conv.height / max(1, s_conv.width)) * side_w))
+                side_img = s_conv.resize((side_w, side_h), Image.Resampling.LANCZOS)
+        except Exception:
+            side_img = None
+            side_w = 0
+            side_h = 0
+
+    right_x = (side_w + 14) if side_w else pad
+    grid_w = cols * tile_w + (cols - 1) * gap
+    right_h = pad + bar_h + gap + rows * tile_h + (rows - 1) * gap + pad
+    total_w = right_x + grid_w + pad
+    total_h = max(right_h, (side_h + pad * 2) if side_h else 0)
+
+    canvas = Image.new("RGBA", (total_w, total_h), (255, 255, 255, 255))
+    if side_img is not None:
+        canvas.paste(side_img, (6, 6), side_img)
+
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle([(right_x, pad), (right_x + grid_w, pad + bar_h)], radius=8, fill=(17, 19, 21, 255))
+    c = counts or {}
+    bar_text = (
+        "Clear All Videos"
+        if side_img is not None
+        else f"Clear All Videos   ·   All: {c.get('all', n)}  Running: {c.get('running', '?')}  Idle: {c.get('idle', '?')}  Offline: {c.get('offline', '?')}  ({channel or 'LIVE'})"
+    )
+    bar_font = _load_ui_font(13)
+    bb = draw.textbbox((0, 0), bar_text, font=bar_font)
+    bw = bb[2] - bb[0]
+    bh = bb[3] - bb[1]
+    bx = right_x + max(12, (grid_w - bw) // 2) - bb[0]
+    by = pad + (bar_h - bh) // 2 - bb[1]
+    draw.text((bx, by), bar_text, font=bar_font, fill=(255, 255, 255, 255))
+
+    pill_h = 22 if cols >= 4 else 24
+    pill_font = _load_ui_font(11 if cols >= 4 else 12)
+    mask = _rounded_crop_mask(tile_w, tile_h, 8)
+    badge_overlay = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    badge_draw = ImageDraw.Draw(badge_overlay)
+
+    for idx, it in enumerate(frame_items):
+        col = idx % cols
+        row = idx // cols
+        x = right_x + col * (tile_w + gap)
+        y = pad + bar_h + gap + row * (tile_h + gap)
+        tile_img = Image.new("RGBA", (tile_w, tile_h), (0, 0, 0, 255))
+        raw_bytes = it.get("raw_bytes")
+        fpath = it.get("local_path")
+        try:
+            src_im = None
+            if raw_bytes:
+                src_im = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+            elif fpath and os.path.exists(fpath):
+                src_im = Image.open(fpath).convert("RGBA")
+            if src_im is not None:
+                tile_img = src_im.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+                src_im.close()
+        except Exception:
+            pass
+        canvas.paste(tile_img, (x, y), mask)
+
+        ch = str(it.get("channel") or "CAM").upper()
+        plate = str(it.get("vehicle_number") or it.get("plate") or "Vehicle")
+        close_w = pill_h
+        plate_w = max(pill_h, (draw.textbbox((0, 0), plate, font=pill_font)[2] - draw.textbbox((0, 0), plate, font=pill_font)[0]) + 18)
+        ch_w = max(pill_h, (draw.textbbox((0, 0), ch, font=pill_font)[2] - draw.textbbox((0, 0), ch, font=pill_font)[0]) + 18)
+        cx = x + tile_w - 8 - close_w
+        _draw_pill_badge(draw, badge_draw, "✕", cx, y + 8, pill_h, 6, pill_font)
+        cx -= 5 + plate_w
+        _draw_pill_badge(draw, badge_draw, plate, cx, y + 8, pill_h, 9, pill_font)
+        cx -= 5 + ch_w
+        _draw_pill_badge(draw, badge_draw, ch, cx, y + 8, pill_h, 9, pill_font)
+
+    canvas = Image.alpha_composite(canvas, badge_overlay).convert("RGB")
+    canvas.save(out_path, format="PNG")
+    return out_path
 
 
 class PlaywrightWorker:
@@ -58,6 +207,11 @@ class PlaywrightWorker:
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--window-size=1680,1400",
             ],
             ignore_default_args=["--enable-automation"],
         )
@@ -381,10 +535,225 @@ class PlaywrightWorker:
         info = self._wait_and_read_panel(page, timeout_ticks=25)
         return info.get("counts") or {}
 
-    def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 6, mode: str = "live") -> dict:
-        """Opens Cautio Live Tracking for the org, progressively captures each camera as it becomes live, stitches them into one grid matching Cautio UI, or captures offline Vehicle Status."""
+    @staticmethod
+    def _update_job(job: dict | None, **patch):
+        if job is None:
+            return
+        job.update(patch)
+        job["updated_at"] = time.time()
+
+    def _capture_offline_side_panel(self, page: Page, clean_id: str, clean_mode: str, pill_counts: dict, snap_dir: str, ts: int) -> dict:
+        meta = page.evaluate("""async ({ cleanMode }) => {
+            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+            const clr = Array.from(document.querySelectorAll('button')).find(b => /Clear(?:\\s+All)?\\s+Videos?/i.test((b.textContent || '').trim()));
+            if (clr) { clr.click(); await sleep(350); }
+            const findSideEl = () => {
+                const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+                if (searchInp) {
+                    let el = searchInp.parentElement, best = null;
+                    while (el && el !== document.body) {
+                        const r = el.getBoundingClientRect();
+                        const txt = el.innerText || '';
+                        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
+                        else if (r.width > 580) break;
+                        el = el.parentElement;
+                    }
+                    if (best) return best;
+                }
+                const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                let el = hdr ? hdr.parentElement : null, best = null;
+                while (el && el !== document.body) {
+                    const r = el.getBoundingClientRect();
+                    const txt = el.innerText || '';
+                    if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
+                    else if (r.width > 580) break;
+                    el = el.parentElement;
+                }
+                return best || (hdr ? hdr.closest('div[class]')?.parentElement : null);
+            };
+            const sideEl = findSideEl();
+            if (cleanMode === 'offline_list' && sideEl) {
+                const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
+                    .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
+                if (offPill) {
+                    offPill.click();
+                    await sleep(450);
+                    for (let w = 0; w < 10; w++) {
+                        const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
+                        if (!sk) break;
+                        await sleep(250);
+                    }
+                }
+            }
+            if (sideEl) {
+                const sc = Array.from(sideEl.querySelectorAll('div')).find(d => d.scrollHeight > d.clientHeight + 24 && d.clientHeight >= 150);
+                if (sc) sc.scrollTop = 0;
+            }
+            window.scrollTo(0, 0);
+            await sleep(220);
+            const b = sideEl ? sideEl.getBoundingClientRect() : null;
+            if (!b || b.width < 100) return { crop: null };
+            const cards = sideEl ? Array.from(sideEl.querySelectorAll('div')).filter(d => {
+                const r = d.getBoundingClientRect();
+                const t = d.innerText || '';
+                return r.width >= 160 && r.height >= 55 && r.height <= 260 &&
+                    /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t) &&
+                    (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
+            }) : [];
+            let maxBottom = 0;
+            for (const c of cards) {
+                const cr = c.getBoundingClientRect();
+                if (cr.top < 1400 && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, b.bottom);
+            }
+            const x = Math.max(0, Math.round(b.left - 4));
+            const y = Math.max(0, Math.round(b.top - 4));
+            const right = Math.min(1676, Math.round(b.right + 4));
+            const tightBottom = maxBottom ? Math.min(b.bottom + 4, maxBottom + 14) : b.bottom + 4;
+            const bottom = Math.min(1396, Math.max(y + 180, Math.round(tightBottom)));
+            return { crop: { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y) } };
+        }""", {"cleanMode": clean_mode})
+        time.sleep(0.2)
+        off_file = f"offline_status_{ts}.png"
+        off_path = os.path.join(snap_dir, off_file)
+        crop = meta.get("crop")
+        if crop:
+            page.screenshot(path=off_path, clip=crop)
+        else:
+            page.screenshot(path=off_path, full_page=False)
+        return {
+            "ok": True,
+            "source": "live_offline_status",
+            "counts": pill_counts,
+            "composite": {
+                "mode": clean_mode,
+                "image_url": f"/cache/snapshots/{clean_id}/{off_file}",
+                "local_path": off_path,
+                "captured_at": time.strftime("%H:%M:%S"),
+                "loaded_count": 0,
+                "total_opened": 0,
+                "has_connecting": False,
+                "channel": "OFFLINE",
+                "counts": pill_counts,
+            },
+            "items": [],
+        }
+
+    def _run_headless_snapshot_batch(self, page: Page, batch: list[dict], captured_map: dict, wait_ms: int = 18000, job: dict | None = None) -> list[dict]:
+        """Opens one batch of cameras in headless Chromium, waits out spinners/Connecting, closes each loaded tile early, and returns failed items."""
+        opened_targets = page.evaluate("""async ({ batch }) => {
+            if (!window.__pwSnap) return [];
+            return await window.__pwSnap.openBatch(batch);
+        }""", {"batch": batch}) or []
+
+        if not opened_targets:
+            return list(batch)
+
+        batch_done: dict[str, dict] = {}
+        closed_cors_keys: set[str] = set()
+        start_t = time.time()
+        deadline_t = start_t + (wait_ms / 1000.0)
+
+        while time.time() < deadline_t:
+            if job and (job.get("cancelled") or job.get("stop_early")):
+                break
+            time.sleep(0.5)
+            allow_dark = (time.time() - start_t) > 2.8
+            step_items = page.evaluate("""({ targets, allowDark }) => {
+                if (!window.__pwSnap) return [];
+                return window.__pwSnap.pollStep(targets, allowDark);
+            }""", {"targets": opened_targets, "allowDark": allow_dark}) or []
+
+            for item in step_items:
+                key = item.get("key")
+                if not key:
+                    continue
+                ticks = int(item.get("ticksLive") or 0)
+                if item.get("dataUrl") and len(item["dataUrl"]) > 300:
+                    raw_b64 = item["dataUrl"].split(",", 1)[-1]
+                    try:
+                        raw_bytes = base64.b64decode(raw_b64)
+                    except Exception:
+                        raw_bytes = b""
+                    if raw_bytes:
+                        batch_done[key] = {
+                            "plate": item.get("plate") or "Vehicle",
+                            "channel": item.get("channel") or "CAM",
+                            "raw_bytes": raw_bytes,
+                            "ticksLive": ticks,
+                        }
+                elif item.get("needsCrop") and item.get("rect") and ticks >= 2 and key not in closed_cors_keys:
+                    try:
+                        shot_bytes = page.screenshot(clip=item["rect"], type="jpeg", quality=90)
+                        if shot_bytes and len(shot_bytes) > 500:
+                            batch_done[key] = {
+                                "plate": item.get("plate") or "Vehicle",
+                                "channel": item.get("channel") or "CAM",
+                                "raw_bytes": shot_bytes,
+                                "ticksLive": ticks,
+                            }
+                            closed_cors_keys.add(key)
+                            page.evaluate("""({ k }) => window.__pwSnap && window.__pwSnap.closeTileByKey(k)""", {"k": key})
+                    except Exception:
+                        pass
+
+            if all(
+                f"{t['plate']}__{t['channel']}" in batch_done
+                and batch_done[f"{t['plate']}__{t['channel']}"]["ticksLive"] >= 2
+                for t in opened_targets
+            ):
+                break
+
+        # Final dark-frame-allowed pass if anything finished right at the deadline
+        if not (job and (job.get("cancelled") or job.get("stop_early"))):
+            final_items = page.evaluate("""({ targets }) => {
+                if (!window.__pwSnap) return [];
+                return window.__pwSnap.pollStep(targets, true);
+            }""", {"targets": opened_targets}) or []
+            for item in final_items:
+                key = item.get("key")
+                if not key or key in batch_done:
+                    continue
+                if item.get("dataUrl") and len(item["dataUrl"]) > 300:
+                    try:
+                        raw_bytes = base64.b64decode(item["dataUrl"].split(",", 1)[-1])
+                        if raw_bytes:
+                            batch_done[key] = {
+                                "plate": item.get("plate") or "Vehicle",
+                                "channel": item.get("channel") or "CAM",
+                                "raw_bytes": raw_bytes,
+                                "ticksLive": int(item.get("ticksLive") or 1),
+                            }
+                    except Exception:
+                        pass
+                elif item.get("needsCrop") and item.get("rect"):
+                    try:
+                        shot_bytes = page.screenshot(clip=item["rect"], type="jpeg", quality=90)
+                        if shot_bytes and len(shot_bytes) > 500:
+                            batch_done[key] = {
+                                "plate": item.get("plate") or "Vehicle",
+                                "channel": item.get("channel") or "CAM",
+                                "raw_bytes": shot_bytes,
+                                "ticksLive": int(item.get("ticksLive") or 1),
+                            }
+                    except Exception:
+                        pass
+
+        page.evaluate("""async () => { if (window.__pwSnap) await window.__pwSnap.clearAndRestore(); }""")
+
+        missing = []
+        for k, val in batch_done.items():
+            if k not in captured_map:
+                captured_map[k] = val
+        for t in batch:
+            k = f"{t['plate']}__{t['channel']}"
+            if k not in captured_map:
+                missing.append(t)
+        return missing
+
+    def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
+        """Runs full Snapshot View workflow invisibly in headless Chromium: scans all active vehicles, waits for spinners/streams, closes loaded tiles early, retries failed cams LAST, and stitches 4-col grid."""
         page = self.get_cautio_page()
-        clean_id = org_id.split(":")[0]
+        clean_id = str(org_id or "").split(":")[0].strip()
         target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
         snap_dir = os.path.join(CACHE_DIR, "snapshots", clean_id)
         os.makedirs(snap_dir, exist_ok=True)
@@ -394,16 +763,26 @@ class PlaywrightWorker:
         preferred = (channel or "ADAS").strip().upper()
         if preferred in ("ALL", "ALL_CAMERAS", "ALL CAMERAS"):
             preferred = "ALL"
+        raw_mv = str(max_vehicles if max_vehicles is not None else "all").strip().lower()
+        limit_num = 9999 if raw_mv in ("all", "0", "") else max(1, int(raw_mv))
 
         try:
+            self._update_job(job, progress={
+                "phase": "opening",
+                "captured_count": 0,
+                "scanned_count": 0,
+                "total_targets": 0,
+                "message": "Loading Cautio Live Tracking in headless backend...",
+            })
             page.set_viewport_size({"width": 1680, "height": 1400})
             page.goto(target, wait_until="domcontentloaded")
+            if "/login" in page.url or "auth.cautio.ai" in page.url:
+                return {"ok": False, "error": "Headless backend Cautio session expired — sign into Cautio in Connections."}
             try:
                 page.wait_for_selector("text=Vehicle Status", timeout=20000)
             except Exception:
                 return {"ok": False, "error": "Cautio Live Tracking did not load Vehicle Status panel."}
 
-            # Wait strictly until skeletons disappear and real counts + vehicle cards hydrate
             ready_st = self._wait_and_read_panel(page, timeout_ticks=30)
             if not ready_st.get("ready"):
                 return {
@@ -414,153 +793,133 @@ class PlaywrightWorker:
             pill_counts = ready_st.get("counts") or {}
             all_num = pill_counts.get("all") or 0
             if all_num == 0:
-                return {
-                    "ok": False,
-                    "reason": "no_vehicles",
-                    "counts": pill_counts,
-                    "error": "No vehicles linked in Cautio for this organisation.",
-                }
+                return {"ok": False, "reason": "no_vehicles", "counts": pill_counts, "error": "No vehicles linked in Cautio for this organisation."}
 
             if not is_offline_mode and not ready_st.get("hasActive"):
                 run_n = pill_counts.get("running") or 0
                 idle_n = pill_counts.get("idle") or 0
                 stop_n = pill_counts.get("stopped") or 0
                 if run_n == 0 and idle_n == 0 and stop_n == 0:
-                    # Fleet transitioned offline — capture offline status screenshot automatically instead of failing 400
                     is_offline_mode = True
                     clean_mode = "offline"
                 else:
-                    return {
-                        "ok": False,
-                        "counts": pill_counts,
-                        "error": "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream.",
-                    }
+                    return {"ok": False, "counts": pill_counts, "error": "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream."}
 
             time.sleep(0.35)
-
             if is_offline_mode:
-                meta = page.evaluate("""async ({ cleanMode }) => {
-                    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-                    const clr = Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test((b.textContent || '').trim()));
-                    if (clr) { clr.click(); await sleep(350); }
-                    const findSideEl = () => {
-                        const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
-                        if (searchInp) {
-                            let el = searchInp.parentElement;
-                            let best = null;
-                            while (el && el !== document.body) {
-                                const r = el.getBoundingClientRect();
-                                const txt = el.innerText || '';
-                                if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
-                                else if (r.width > 580) break;
-                                el = el.parentElement;
-                            }
-                            if (best) return best;
+                return self._capture_offline_side_panel(page, clean_id, clean_mode, pill_counts, snap_dir, ts)
+
+            if job and job.get("cancelled"):
+                return {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}
+
+            self._update_job(job, progress={
+                "phase": "scanning",
+                "captured_count": 0,
+                "scanned_count": 0,
+                "total_targets": 0,
+                "message": "Scanning all active vehicles in headless Cautio backend...",
+            })
+
+            setup = page.evaluate("""async ({ preferred, limitNum }) => {
+                const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+                const CAM_RE = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\\s*\\d+|Cam\\s*\\d+)$/i;
+                const NON_PLATE_RE = /^(ADAS|DMS|PASSENGER|REAR|CABIN|FRONT|BACK|SIDE|LEFT|RIGHT|CARGO|INTERNAL|EXTERNAL|INTERIOR|EXTERIOR|DASHCAM|ONLINE|OFFLINE|CONNECTING|LOADING|VEHICLE|VEHICLES|CAMERA|CAMERAS|VIDEO|VIDEOS|STATUS|RETRY|LIVE|CLEAR|FAILED|UNABLE)$/i;
+                const normPlate = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+                const isElVisible = (el) => {
+                    if (!el || !el.isConnected) return false;
+                    const st = getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 1 && r.height > 1;
+                };
+
+                const querySelectorAllDeep = (root, selector) => {
+                    const out = [];
+                    const seen = new Set();
+                    const visit = (node) => {
+                        if (!node || typeof node.querySelectorAll !== 'function') return;
+                        for (const el of node.querySelectorAll(selector)) {
+                            if (!seen.has(el)) { seen.add(el); out.push(el); }
                         }
-                        const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                        let el = hdr ? hdr.parentElement : null;
-                        let best = null;
+                        for (const el of node.querySelectorAll('*')) {
+                            if (el.shadowRoot) visit(el.shadowRoot);
+                        }
+                    };
+                    visit(root || document);
+                    return out;
+                };
+
+                const findSideEl = () => {
+                    const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
+                    if (searchInp) {
+                        let el = searchInp.parentElement, best = null;
                         while (el && el !== document.body) {
                             const r = el.getBoundingClientRect();
                             const txt = el.innerText || '';
-                            if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
+                            if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
                             else if (r.width > 580) break;
                             el = el.parentElement;
                         }
-                        return best || (hdr ? hdr.closest('div[class]')?.parentElement : null);
-                    };
-                    const sideEl = findSideEl();
-                    if (cleanMode === 'offline_list' && sideEl) {
-                        const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
-                            .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
-                        if (offPill) {
-                            offPill.click();
-                            await sleep(450);
-                            for (let w = 0; w < 10; w++) {
-                                const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
-                                if (!sk) break;
-                                await sleep(250);
-                            }
+                        if (best) return best;
+                    }
+                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
+                    let el = hdr ? hdr.parentElement : null, best = null;
+                    while (el && el !== document.body) {
+                        const r = el.getBoundingClientRect();
+                        const txt = el.innerText || '';
+                        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
+                        else if (r.width > 580) break;
+                        el = el.parentElement;
+                    }
+                    return best || (hdr ? hdr.closest('div[class]')?.parentElement : document.body);
+                };
+
+                const findScrollEl = (sideEl) => {
+                    if (!sideEl) return null;
+                    const cands = Array.from(sideEl.querySelectorAll('div')).filter(d => {
+                        const st = getComputedStyle(d);
+                        return (st.overflowY === 'auto' || st.overflowY === 'scroll' || d.scrollHeight > d.clientHeight + 24)
+                            && d.clientHeight >= 150
+                            && /In-trip|Idle since|Idling|Offline since|Stopped since|Network Unavailable/i.test(d.innerText || '');
+                    });
+                    cands.sort((a, b) => a.scrollHeight - b.scrollHeight);
+                    return cands.length ? cands[cands.length - 1] : null;
+                };
+
+                const findClearBtn = () => Array.from(document.querySelectorAll('button, [role="button"]')).find(b => /Clear(?:\\s+All)?\\s+Videos?/i.test((b.textContent || '').trim())) || null;
+
+                const findRightWorkspace = (sideEl) => {
+                    const mapNode = document.querySelector('.gm-style, canvas[aria-label*="Map" i]');
+                    let rightHost = null;
+                    if (mapNode) {
+                        let el = mapNode;
+                        while (el && el !== document.body) {
+                            if (sideEl && (el === sideEl || el.contains(sideEl))) break;
+                            const r = el.getBoundingClientRect();
+                            if (r.width >= 250 && r.height >= 200) rightHost = el;
+                            el = el.parentElement;
                         }
                     }
-                    if (sideEl) {
-                        const sc = Array.from(sideEl.querySelectorAll('div')).find(d => d.scrollHeight > d.clientHeight + 24 && d.clientHeight >= 150);
-                        if (sc) sc.scrollTop = 0;
-                    }
-                    window.scrollTo(0, 0);
-                    await sleep(220);
-                    const b = sideEl ? sideEl.getBoundingClientRect() : null;
-                    if (!b || b.width < 100) return { crop: null };
-                    const cards = sideEl ? Array.from(sideEl.querySelectorAll('div')).filter(d => {
-                        const r = d.getBoundingClientRect();
-                        const t = d.innerText || '';
-                        return r.width >= 160 && r.height >= 55 && r.height <= 260 &&
-                            /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t) &&
-                            (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
-                    }) : [];
-                    let maxBottom = 0;
-                    for (const c of cards) {
-                        const cr = c.getBoundingClientRect();
-                        if (cr.top < 1400 && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, b.bottom);
-                    }
-                    const x = Math.max(0, Math.round(b.left - 4));
-                    const y = Math.max(0, Math.round(b.top - 4));
-                    const right = Math.min(1676, Math.round(b.right + 4));
-                    const tightBottom = maxBottom ? Math.min(b.bottom + 4, maxBottom + 14) : b.bottom + 4;
-                    const bottom = Math.min(1396, Math.max(y + 180, Math.round(tightBottom)));
-                    return { crop: { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y) } };
-                }""", {"cleanMode": clean_mode})
-                time.sleep(0.2)
-                off_file = f"offline_status_{ts}.png"
-                off_path = os.path.join(snap_dir, off_file)
-                crop = meta.get("crop")
-                if crop:
-                    page.screenshot(path=off_path, clip=crop)
-                else:
-                    page.screenshot(path=off_path, full_page=False)
-                return {
-                    "ok": True,
-                    "source": "live_offline_status",
-                    "counts": pill_counts,
-                    "composite": {
-                        "mode": clean_mode,
-                        "image_url": f"/cache/snapshots/{clean_id}/{off_file}",
-                        "local_path": off_path,
-                        "captured_at": time.strftime("%H:%M:%S"),
-                        "loaded_count": 0,
-                        "total_opened": 0,
-                        "has_connecting": False,
-                        "channel": "OFFLINE",
-                        "counts": pill_counts,
-                    },
-                    "items": [],
-                }
-
-            # Progressive per-camera capture (Pass 1 parallel + Pass 2 rescue in batches of 2) + stitched grid
-            meta = page.evaluate("""async ({ preferred, maxVehicles }) => {
-                const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-                const CAM_RE = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\\s*\\d+|Cam\\s*\\d+)$/i;
-
-                const findClearBtn = () => Array.from(document.querySelectorAll('button')).find(b => /Clear All Videos/i.test((b.textContent || '').trim())) || null;
-                const clearVideos = async () => {
-                    const clr = findClearBtn();
-                    if (!clr) return;
-                    clr.click();
-                    for (let w = 0; w < 12; w++) {
-                        await sleep(220);
-                        if (!findClearBtn() && document.querySelectorAll('video').length === 0) break;
-                    }
-                    await sleep(220);
+                    return rightHost;
                 };
 
                 const findVidPane = () => {
                     const cb = findClearBtn();
-                    if (!cb) return null;
+                    if (!cb) {
+                        const s = findSideEl();
+                        const r = findRightWorkspace(s);
+                        return (r && querySelectorAllDeep(r, 'video').length > 0) ? r : null;
+                    }
                     let el = cb.parentElement;
-                    for (let d = 0; d < 5 && el && el !== document.body; d++) {
-                        if (el.querySelector('video') || el.querySelector("[class*='grid']")) return el;
+                    for (let d = 0; d < 6 && el && el !== document.body; d++) {
+                        if (querySelectorAllDeep(el, 'video').length > 0) return el;
                         const p = el.parentElement;
-                        if (!p || /Vehicle Status/i.test(p.innerText || '') || p.querySelector('.gm-style, canvas[aria-label*="Map" i]')) return el;
+                        if (!p || p === document.body) break;
+                        if (/Vehicle Status/i.test(p.innerText || '') || p.querySelector('.gm-style, canvas[aria-label*="Map" i]')) {
+                            if (querySelectorAllDeep(el, 'video').length === 0 && querySelectorAllDeep(p, 'video').length > 0) return p;
+                            return el;
+                        }
                         el = p;
                     }
                     return cb.parentElement;
@@ -580,7 +939,6 @@ class PlaywrightWorker:
                     savedStyles.length = 0;
                     window.dispatchEvent(new Event('resize'));
                 };
-
                 const expandPane = () => {
                     const vp = findVidPane();
                     if (!vp) return;
@@ -600,48 +958,90 @@ class PlaywrightWorker:
                         window.dispatchEvent(new Event('resize'));
                     }
                 };
-
-                const findSideEl = () => {
-                    const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
-                    if (searchInp) {
-                        let el = searchInp.parentElement;
-                        let best = null;
-                        while (el && el !== document.body) {
-                            const r = el.getBoundingClientRect();
-                            const txt = el.innerText || '';
-                            if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
-                            else if (r.width > 580) break;
-                            el = el.parentElement;
-                        }
-                        if (best) return best;
+                const clearVideos = async () => {
+                    const clr = findClearBtn();
+                    if (!clr) return;
+                    clr.click();
+                    for (let w = 0; w < 12; w++) {
+                        await sleep(220);
+                        if (!findClearBtn() && document.querySelectorAll('video').length === 0) break;
                     }
-                    const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                    let el = hdr ? hdr.parentElement : null;
-                    let best = null;
-                    while (el && el !== document.body) {
-                        const r = el.getBoundingClientRect();
-                        const txt = el.innerText || '';
-                        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
-                        else if (r.width > 580) break;
-                        el = el.parentElement;
-                    }
-                    return best || (hdr ? hdr.closest('div[class]')?.parentElement : document.body);
+                    await sleep(220);
                 };
-                const sideEl = findSideEl();
 
-                const scrollEl = Array.from(sideEl.querySelectorAll('div')).find(d => {
-                    const st = getComputedStyle(d);
-                    return (st.overflowY === 'auto' || st.overflowY === 'scroll' || d.scrollHeight > d.clientHeight + 24)
-                        && d.clientHeight >= 150
-                        && /In-trip|Idle since|Idling|Offline since|Stopped since|Network Unavailable/i.test(d.innerText || '');
-                });
+                const findSingleTileRoot = (mediaEl, scope) => {
+                    let cur = mediaEl.parentElement, chosen = null;
+                    const mRect = mediaEl.getBoundingClientRect();
+                    while (cur && cur !== scope && cur !== document.body) {
+                        const mc = cur.querySelectorAll('video, canvas').length;
+                        if (mc === 1) {
+                            const r = cur.getBoundingClientRect();
+                            if (r.width >= Math.max(80, mRect.width - 10) && r.height >= Math.max(50, mRect.height - 10) && r.width < window.innerWidth * 0.96) {
+                                chosen = cur;
+                            }
+                        } else if (mc > 1) break;
+                        cur = cur.parentElement;
+                    }
+                    return chosen || mediaEl.parentElement;
+                };
 
-                const collectVisible = () => {
+                const hasVisibleStatusBlock = (tile) => {
+                    if (!tile) return false;
+                    const leaves = Array.from(tile.querySelectorAll('*')).filter(el => el.children.length === 0 && !el.closest('button'));
+                    for (const el of leaves) {
+                        if (!isElVisible(el)) continue;
+                        const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (/^(Connecting|Reconnecting|Buffering|Loading\\s*(?:stream|video)?|Stream\\s*(?:unavailable|offline|failed)|Failed\\s*to\\s*load|Unable\\s*to\\s*(?:load|connect)|Camera\\s*offline|Device\\s*offline)\\b/i.test(txt)) {
+                            return true;
+                        }
+                    }
+                    const tileRect = tile.getBoundingClientRect ? tile.getBoundingClientRect() : null;
+                    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"], svg'));
+                    for (const sp of spinners) {
+                        if (sp.closest('button') || !isElVisible(sp)) continue;
+                        const r = sp.getBoundingClientRect ? sp.getBoundingClientRect() : null;
+                        if (!r || r.width < 18 || r.height < 18) continue;
+                        if (tileRect && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
+                        return true;
+                    }
+                    return false;
+                };
+
+                const closeSingleTile = (tile) => {
+                    if (!tile || !tile.isConnected) return false;
+                    const btns = Array.from(tile.querySelectorAll('button, [role="button"], span')).filter(b => !/Clear/i.test(b.textContent || ''));
+                    const xBtn = btns.find(b => {
+                        const txt = (b.textContent || '').trim();
+                        const aria = (b.getAttribute?.('aria-label') || b.getAttribute?.('title') || '').trim();
+                        return txt === '✕' || txt === '×' || txt === 'X' || /close|remove/i.test(aria) || (b.tagName === 'BUTTON' && txt === '' && b.querySelector('svg'));
+                    });
+                    if (xBtn) { try { xBtn.click(); return true; } catch {} }
+                    return false;
+                };
+
+                const isCanvasNonBlank = (canvas) => {
+                    try {
+                        const ctx = canvas.getContext('2d');
+                        if (!ctx) return true;
+                        const w = canvas.width, h = canvas.height;
+                        const xs = [0.2, 0.5, 0.8].map(f => Math.max(0, Math.min(w - 1, Math.floor(w * f))));
+                        const ys = [0.2, 0.5, 0.8].map(f => Math.max(0, Math.min(h - 1, Math.floor(h * f))));
+                        for (const x of xs) {
+                            for (const y of ys) {
+                                const d = ctx.getImageData(x, y, 1, 1).data;
+                                if (Math.max(d[0], d[1], d[2]) > 6) return true;
+                            }
+                        }
+                        return false;
+                    } catch { return true; }
+                };
+
+                const collectVisibleActive = (sideEl) => {
+                    if (!sideEl) return [];
                     const pills = Array.from(sideEl.querySelectorAll('button, span')).filter(b => CAM_RE.test((b.textContent || '').trim()));
                     const cardSet = new Set();
                     for (const pill of pills) {
-                        let cur = pill.parentElement;
-                        let best = null;
+                        let cur = pill.parentElement, best = null;
                         while (cur && cur !== sideEl && cur !== document.body) {
                             const r = cur.getBoundingClientRect();
                             const t = cur.innerText || '';
@@ -667,33 +1067,47 @@ class PlaywrightWorker:
                     return out;
                 };
 
-                const scanCards = async () => {
+                const scanAllActiveCards = async () => {
+                    const sideEl = findSideEl();
+                    const scrollEl = findScrollEl(sideEl);
                     const map = new Map();
-                    const grab = () => { for (const c of collectVisible()) if (!map.has(c.plate)) map.set(c.plate, c); };
+                    const grab = () => {
+                        for (const c of collectVisibleActive(sideEl)) {
+                            const key = normPlate(c.plate) || c.plate;
+                            if (!map.has(key)) map.set(key, c);
+                        }
+                    };
                     if (scrollEl) scrollEl.scrollTop = 0;
-                    await sleep(140);
+                    await sleep(160);
                     grab();
-                    if (scrollEl && map.size < maxVehicles) {
+                    if (scrollEl) {
                         const maxSc = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-                        const step = Math.max(180, Math.round(scrollEl.clientHeight * 0.75));
-                        for (let pos = step; pos <= maxSc + step && map.size < maxVehicles * 2; pos += step) {
+                        const step = Math.max(160, Math.round(scrollEl.clientHeight * 0.72));
+                        for (let pos = step; pos <= maxSc + step; pos += step) {
                             scrollEl.scrollTop = Math.min(pos, maxSc);
-                            await sleep(160);
+                            await sleep(170);
                             grab();
                             if (pos >= maxSc) break;
                         }
+                        scrollEl.scrollTop = 0;
+                        await sleep(100);
                     }
                     return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
                 };
 
                 await clearVideos();
-                const candidates = await scanCards();
-                const buildTargets = (allowFallback, limitVeh = maxVehicles, skipPlates = new Set()) => {
+                const allCandidates = await scanAllActiveCards();
+                const knownPlates = new Map();
+                for (const c of allCandidates) {
+                    const nk = normPlate(c.plate);
+                    if (nk) knownPlates.set(nk, c.plate);
+                }
+
+                const buildTargets = (allowFallback) => {
                     const list = [];
                     let vc = 0;
-                    for (const item of candidates) {
-                        if (skipPlates.has(item.plate)) continue;
-                        if (vc >= limitVeh) break;
+                    for (const item of allCandidates) {
+                        if (vc >= limitNum) break;
                         const u = new Map();
                         for (const p of item.pills) {
                             const ch = (p.textContent || '').trim().toUpperCase();
@@ -702,320 +1116,313 @@ class PlaywrightWorker:
                         if (!u.size) continue;
                         if (preferred === 'ALL') {
                             vc++;
-                            for (const [chName, btn] of u.entries()) list.push({ plate: item.plate, channel: chName, card: item.card, btn });
+                            for (const [chName] of u.entries()) list.push({ plate: item.plate, channel: chName, isRunning: item.isRunning });
                         } else {
                             let tb = u.get(preferred) || (u.size === 1 ? Array.from(u.values())[0] : null);
                             if (!tb && allowFallback) tb = Array.from(u.values())[0];
                             if (tb) {
                                 vc++;
-                                list.push({ plate: item.plate, channel: (tb.textContent || '').trim().toUpperCase(), card: item.card, btn: tb });
+                                list.push({ plate: item.plate, channel: (tb.textContent || '').trim().toUpperCase(), isRunning: item.isRunning });
                             }
                         }
                     }
                     return list;
                 };
 
-                let usedFallback = false;
-                let targets = buildTargets(false, maxVehicles);
-                if (!targets.length && candidates.length) {
-                    usedFallback = true;
-                    targets = buildTargets(true, maxVehicles);
-                }
-                if (!targets.length) return { ok: false, error: `No active Running/Idle vehicles have '${preferred}' cameras available.` };
-                const initialPlates = new Set(targets.map(t => t.plate));
-                const backupTargets = buildTargets(usedFallback, 4, initialPlates);
+                let targets = buildTargets(false);
+                if (!targets.length && allCandidates.length) targets = buildTargets(true);
 
-                const captureLive = (capturedMap, fallbackTargets) => {
-                    const scope = findVidPane() || document.body;
-                    const vids = Array.from(scope.querySelectorAll('video'));
-                    vids.forEach((v, idx) => {
-                        if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return;
-                        const tile = v.closest('div[class]')?.parentElement || v.parentElement;
-                        const tTxt = tile ? (tile.innerText || '') : '';
-                        if (/Connecting|Loading|Failed|Unable to|Offline|Retry/i.test(tTxt)) return;
-                        const raw = tTxt.replace(/\\s+/g, ' ').trim();
-                        const chM = raw.match(/\\b(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Ch\\s*\\d+)\\b/i);
-                        const toks = raw.split(/\\s+/).filter(tok => /^[A-Z0-9]{5,14}$/.test(tok) && !/^(ADAS|PASSENGER|CABIN|FRONT|CARGO)$/i.test(tok));
-                        const fb = fallbackTargets[idx] || { plate: `Vehicle ${idx + 1}`, channel: preferred };
-                        const plate = toks[0] || fb.plate;
-                        const ch = chM ? chM[1].toUpperCase() : fb.channel;
-                        const key = `${plate}__${ch}`;
-                        try {
-                            const c = document.createElement('canvas');
-                            c.width = v.videoWidth;
-                            c.height = v.videoHeight;
-                            c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-                            const dataUrl = c.toDataURL('image/jpeg', 0.92);
-                            if (dataUrl && dataUrl.length > 500) {
-                                const prev = capturedMap.get(key);
-                                capturedMap.set(key, { key, plate, channel: ch, dataUrl, ticksLive: (prev?.ticksLive || 0) + 1 });
-                            }
-                        } catch {}
+                const computeSideCrop = (sEl) => {
+                    const rb = sEl ? sEl.getBoundingClientRect() : null;
+                    if (!rb || rb.width <= 120 || rb.width > 620) return null;
+                    const cards = Array.from(sEl.querySelectorAll('div')).filter(d => {
+                        const r = d.getBoundingClientRect();
+                        const t = d.innerText || '';
+                        return r.width >= 160 && r.height >= 55 && r.height <= 260
+                            && /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t)
+                            && (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
                     });
+                    let maxBottom = 0;
+                    for (const c of cards) {
+                        const cr = c.getBoundingClientRect();
+                        if (cr.top < window.innerHeight && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, rb.bottom);
+                    }
+                    const x = Math.max(0, Math.round(rb.left - 4));
+                    const y = Math.max(0, Math.round(rb.top - 4));
+                    const width = Math.min(window.innerWidth - x, Math.round(rb.width + 12));
+                    const tightBottom = maxBottom ? Math.min(rb.bottom + 4, maxBottom + 16) : rb.bottom + 4;
+                    const bottom = Math.min(window.innerHeight, Math.max(y + 180, Math.round(tightBottom)));
+                    return { x, y, width, height: bottom - y };
                 };
 
-                const capturedMap = new Map();
+                const sideEl = findSideEl();
+                const sideCrop = computeSideCrop(sideEl);
 
-                // Pass 1: Parallel open + capture each camera as it becomes active
-                for (const t of targets) {
-                    try { t.card.scrollIntoView({ block: 'nearest' }); t.btn.click(); } catch {}
-                    await sleep(70);
-                }
-                if (scrollEl) scrollEl.scrollTop = 0;
-                await sleep(450);
-                expandPane();
-
-                for (let i = 0; i < 34; i++) {
-                    await sleep(450);
-                    captureLive(capturedMap, targets);
-                    if (targets.every(t => (capturedMap.get(`${t.plate}__${t.channel}`)?.ticksLive || 0) >= 2)) break;
-                }
-
-                // Pass 2: Progressive rescue in pairs of 2 for any camera that stayed Connecting/failed
-                const missing = targets.filter(t => !capturedMap.has(`${t.plate}__${t.channel}`));
-                if (missing.length > 0) {
-                    await clearVideos();
-                    restoreSt();
-                    await sleep(250);
-                    for (let off = 0; off < missing.length; off += 2) {
-                        const batch = missing.slice(off, off + 2);
-                        const fresh = await scanCards();
-                        const bTargets = [];
-                        for (const mItem of batch) {
-                            const cardObj = fresh.find(c => c.plate === mItem.plate);
-                            if (!cardObj) continue;
-                            const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === mItem.channel);
-                            if (btn) {
-                                cardObj.card.scrollIntoView({ block: 'nearest' });
-                                btn.click();
-                                bTargets.push(mItem);
-                                await sleep(80);
-                            }
-                        }
-                        if (!bTargets.length) continue;
-                        if (scrollEl) scrollEl.scrollTop = 0;
-                        await sleep(400);
-                        expandPane();
-                        for (let tick = 0; tick < 22; tick++) {
-                            await sleep(450);
-                            captureLive(capturedMap, bTargets);
-                            if (bTargets.every(bt => (capturedMap.get(`${bt.plate}__${bt.channel}`)?.ticksLive || 0) >= 2)) break;
-                        }
+                window.__pwSnap = {
+                    _ticks: new Map(),
+                    _tilesByKey: new Map(),
+                    _closedKeys: new Set(),
+                    openBatch: async (batchList) => {
                         await clearVideos();
                         restoreSt();
-                    }
-
-                    // Pass 2b: Pull backup active vehicles if any target streams stayed dead
-                    if (capturedMap.size < targets.length && backupTargets.length > 0) {
-                        for (let off = 0; off < backupTargets.length && capturedMap.size < targets.length; off += 2) {
-                            const batch = backupTargets.slice(off, off + 2);
-                            const fresh = await scanCards();
-                            const bTargets = [];
-                            for (const bItem of batch) {
-                                const cardObj = fresh.find(c => c.plate === bItem.plate);
-                                if (!cardObj) continue;
-                                const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === bItem.channel);
-                                if (btn) {
+                        window.__pwSnap._ticks.clear();
+                        window.__pwSnap._tilesByKey.clear();
+                        window.__pwSnap._closedKeys.clear();
+                        const sEl = findSideEl();
+                        const scEl = findScrollEl(sEl);
+                        const fresh = await scanAllActiveCards();
+                        const opened = [];
+                        for (const item of batchList) {
+                            const cardObj = fresh.find(c => normPlate(c.plate) === normPlate(item.plate));
+                            if (!cardObj) continue;
+                            const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === item.channel);
+                            if (btn && cardObj.card) {
+                                try {
                                     cardObj.card.scrollIntoView({ block: 'nearest' });
                                     btn.click();
-                                    bTargets.push(bItem);
-                                    await sleep(80);
+                                    opened.push({ plate: cardObj.plate, channel: item.channel, isRunning: cardObj.isRunning });
+                                } catch {}
+                                await sleep(90);
+                            }
+                        }
+                        if (scEl) scEl.scrollTop = 0;
+                        await sleep(450);
+                        expandPane();
+                        return opened;
+                    },
+                    pollStep: (activeTargets, allowDark) => {
+                        const scope = findVidPane() || document.body;
+                        const sEl = findSideEl();
+                        const vids = querySelectorAllDeep(scope, 'video').filter(v => !sEl || !sEl.contains(v));
+                        const cans = Array.from(scope.querySelectorAll('canvas')).filter(c => (!sEl || !sEl.contains(c)) && !c.closest('.gm-style') && c.width >= 120 && c.height >= 75);
+                        const mediaEls = [...vids, ...cans];
+                        const out = [];
+                        for (let idx = 0; idx < mediaEls.length; idx++) {
+                            const media = mediaEls[idx];
+                            if (!media || !isElVisible(media)) continue;
+                            if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth <= 0 || media.videoHeight <= 0)) continue;
+                            const tile = findSingleTileRoot(media, scope);
+                            if (hasVisibleStatusBlock(tile)) continue;
+
+                            const rawTxt = (tile?.innerText || '').replace(/\\s+/g, ' ').trim();
+                            const fb = activeTargets[idx] || activeTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: preferred };
+                            const chM = rawTxt.match(/\\b(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Ch\\s*\\d+)\\b/i);
+                            const ch = chM ? chM[1].toUpperCase() : fb.channel;
+                            const toks = rawTxt.split(/\\s+/);
+                            let plate = '';
+                            for (const tok of toks) {
+                                const nk = normPlate(tok);
+                                if (nk && knownPlates.has(nk)) { plate = knownPlates.get(nk); break; }
+                            }
+                            if (!plate) {
+                                const cands = toks.map(x => x.replace(/[^A-Za-z0-9-]/g, '')).filter(x => {
+                                    const nk = normPlate(x);
+                                    return nk.length >= 5 && nk.length <= 14 && !NON_PLATE_RE.test(nk);
+                                });
+                                plate = cands[0] || fb.plate;
+                            }
+                            const key = `${plate}__${ch}`;
+                            window.__pwSnap._tilesByKey.set(key, tile);
+
+                            const rBox = media.getBoundingClientRect();
+                            const rect = (rBox.width >= 80 && rBox.height >= 50)
+                                ? { x: Math.max(0, Math.round(rBox.left)), y: Math.max(0, Math.round(rBox.top)), width: Math.round(rBox.width), height: Math.round(rBox.height) }
+                                : null;
+
+                            let dataUrl = '';
+                            let tainted = false;
+                            try {
+                                const c = document.createElement('canvas');
+                                c.width = media.tagName === 'VIDEO' ? media.videoWidth : media.width;
+                                c.height = media.tagName === 'VIDEO' ? media.videoHeight : media.height;
+                                c.getContext('2d').drawImage(media, 0, 0, c.width, c.height);
+                                if (!allowDark && !isCanvasNonBlank(c)) continue;
+                                dataUrl = c.toDataURL('image/jpeg', 0.90);
+                            } catch { tainted = true; }
+
+                            if ((dataUrl && dataUrl.length > 500) || (tainted && rect)) {
+                                const ticks = (window.__pwSnap._ticks.get(key) || 0) + 1;
+                                window.__pwSnap._ticks.set(key, ticks);
+                                out.push({ key, plate, channel: ch, dataUrl: dataUrl || '', needsCrop: !dataUrl && !!rect, rect, ticksLive: ticks });
+                                if (ticks >= 2 && dataUrl && !window.__pwSnap._closedKeys.has(key)) {
+                                    window.__pwSnap._closedKeys.add(key);
+                                    closeSingleTile(tile);
                                 }
                             }
-                            if (!bTargets.length) continue;
-                            if (scrollEl) scrollEl.scrollTop = 0;
-                            await sleep(400);
-                            expandPane();
-                            for (let tick = 0; tick < 20; tick++) {
-                                await sleep(450);
-                                captureLive(capturedMap, bTargets);
-                                if (bTargets.every(bt => (capturedMap.get(`${bt.plate}__${bt.channel}`)?.ticksLive || 0) >= 2) || capturedMap.size >= targets.length) break;
+                        }
+                        return out;
+                    },
+                    closeTileByKey: (key) => {
+                        const tile = window.__pwSnap._tilesByKey.get(key);
+                        if (tile && !window.__pwSnap._closedKeys.has(key)) {
+                            window.__pwSnap._closedKeys.add(key);
+                            return closeSingleTile(tile);
+                        }
+                        return false;
+                    },
+                    clearAndRestore: async () => {
+                        await clearVideos();
+                        restoreSt();
+                    },
+                    highlightCaptured: (capturedList) => {
+                        const sEl = findSideEl();
+                        const scEl = findScrollEl(sEl);
+                        if (!sEl) return null;
+                        const activeSet = new Set((capturedList || []).map(x => `${normPlate(x.plate)}__${String(x.channel || '').toUpperCase()}`));
+                        for (const c of collectVisibleActive(sEl)) {
+                            for (const p of c.pills) {
+                                const ch = (p.textContent || '').trim().toUpperCase();
+                                if (activeSet.has(`${normPlate(c.plate)}__${ch}`)) {
+                                    p.style.backgroundColor = '#111315';
+                                    p.style.color = '#ffffff';
+                                    p.style.borderColor = '#111315';
+                                }
                             }
-                            await clearVideos();
-                            restoreSt();
                         }
-                    }
-                } else {
-                    await clearVideos();
-                    restoreSt();
-                }
-
-                const capturedList = [];
-                const used = new Set();
-                for (const t of targets) {
-                    const k = `${t.plate}__${t.channel}`;
-                    if (capturedMap.has(k) && !used.has(k)) { used.add(k); capturedList.push(capturedMap.get(k)); }
-                }
-                for (const [k, v] of capturedMap.entries()) {
-                    if (!used.has(k)) { used.add(k); capturedList.push(v); }
-                }
-
-                if (!capturedList.length) {
-                    return { ok: false, reason: 'cameras_still_connecting', error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting.` };
-                }
-
-                // Highlight captured pills on Vehicle Status
-                const activeSet = new Set(capturedList.map(x => `${x.plate}__${x.channel}`));
-                for (const c of collectVisible()) {
-                    for (const p of c.pills) {
-                        if (activeSet.has(`${c.plate}__${(p.textContent || '').trim().toUpperCase()}`)) {
-                            p.style.backgroundColor = '#111315';
-                            p.style.color = '#ffffff';
-                            p.style.borderColor = '#111315';
-                        }
-                    }
-                }
-                if (scrollEl) scrollEl.scrollTop = 0;
-                window.scrollTo(0, 0);
-                await sleep(150);
-
-                // Find right workspace pane (containing Google Map, NOT sideEl) and render stitched Cautio grid
-                let rightHost = null;
-                const mapNode = document.querySelector('.gm-style, canvas[aria-label*="Map" i]');
-                if (mapNode) {
-                    let el = mapNode;
-                    while (el && el !== document.body) {
-                        if (sideEl && (el === sideEl || el.contains(sideEl))) break;
-                        const r = el.getBoundingClientRect();
-                        if (r.width >= 250 && r.height >= 200) rightHost = el;
-                        el = el.parentElement;
-                    }
-                }
-                if (!rightHost) {
-                    let cur = sideEl;
-                    for (let d = 0; d < 5 && cur && cur.parentElement && cur.parentElement !== document.body; d++) {
-                        for (const sib of Array.from(cur.parentElement.children)) {
-                            if (sib !== cur && sib.getBoundingClientRect().width > 200 && (!sideEl || !sib.contains(sideEl))) { rightHost = sib; break; }
-                        }
-                        if (rightHost) break;
-                        cur = cur.parentElement;
-                    }
-                }
-                if (rightHost) {
-                    for (const ch of Array.from(rightHost.children)) ch.style.display = 'none';
-                    rightHost.style.display = 'flex';
-                    rightHost.style.flexDirection = 'column';
-                    rightHost.style.overflow = 'visible';
-                    rightHost.style.background = '#ffffff';
-                }
-
-                const rawSideRect = sideEl ? sideEl.getBoundingClientRect() : null;
-                const sideRect = rawSideRect && rawSideRect.width > 120 && rawSideRect.width <= 600
-                    ? rawSideRect
-                    : { top: 64, left: 60, right: 380, bottom: 1380 };
-                const hostRect = rightHost ? rightHost.getBoundingClientRect() : null;
-                const availW = Math.max(540, hostRect && hostRect.width > 300 ? hostRect.width : (window.innerWidth - sideRect.right - 20));
-                const availH = Math.max(360, window.innerHeight - Math.max(8, Math.round(sideRect.top)) - 18);
-
-                const panel = document.createElement('div');
-                panel.style.cssText = [
-                    'box-sizing:border-box',
-                    rightHost ? 'width:100%' : `position:fixed;left:${Math.round(sideRect.right + 6)}px;top:${Math.round(sideRect.top)}px;width:${availW}px;z-index:9999`,
-                    'padding:10px 14px',
-                    'background:#ffffff',
-                    'display:flex',
-                    'flex-direction:column',
-                    'gap:12px'
-                ].join(';');
-                const clearBar = document.createElement('button');
-                clearBar.type = 'button';
-                clearBar.textContent = 'Clear All Videos';
-                clearBar.style.cssText = 'width:100%;height:40px;border:none;border-radius:8px;background:#111315;color:#fff;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;';
-                panel.appendChild(clearBar);
-
-                const n = capturedList.length;
-                let cols = n === 1 ? 1 : n >= 7 ? 3 : 2;
-                let rows = Math.ceil(n / cols);
-                const gap = 12;
-                const gridMaxH = Math.max(260, availH - 64);
-                let tileW = cols === 1 ? Math.min(720, Math.floor(availW - 28)) : Math.floor((availW - 28 - gap * (cols - 1)) / cols);
-                let tileH = Math.round((tileW * 9) / 16);
-                if (n >= 5 && cols === 2 && rows * tileH + (rows - 1) * gap > gridMaxH) {
-                    cols = 3; rows = Math.ceil(n / cols);
-                    tileW = Math.floor((availW - 28 - gap * (cols - 1)) / cols);
-                    tileH = Math.round((tileW * 9) / 16);
-                }
-                if (rows * tileH + (rows - 1) * gap > gridMaxH) {
-                    tileH = Math.max(140, Math.floor((gridMaxH - (rows - 1) * gap) / rows));
-                    tileW = Math.min(tileW, Math.round((tileH * 16) / 9));
-                }
-
-                const grid = document.createElement('div');
-                grid.style.cssText = `display:flex;flex-wrap:wrap;justify-content:center;gap:${gap}px;width:100%;`;
-                for (const item of capturedList) {
-                    const tile = document.createElement('div');
-                    tile.style.cssText = `position:relative;width:${tileW}px;height:${tileH}px;border-radius:10px;overflow:hidden;background:#000;flex:0 0 auto;`;
-                    const img = document.createElement('img');
-                    img.src = item.dataUrl;
-                    img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
-                    tile.appendChild(img);
-                    const ov = document.createElement('div');
-                    ov.style.cssText = 'position:absolute;top:10px;right:10px;display:flex;align-items:center;gap:6px;z-index:5;';
-                    const bs = 'background:rgba(17,24,39,0.72);backdrop-filter:blur(4px);color:#fff;font-size:12px;font-weight:500;line-height:1;padding:6px 11px;border-radius:9999px;white-space:nowrap;';
-                    ov.innerHTML = `<span style="${bs}">${item.channel}</span><span style="${bs}">${item.plate}</span><span style="background:rgba(17,24,39,0.72);color:#fff;width:24px;height:24px;border-radius:9999px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;">✕</span>`;
-                    tile.appendChild(ov);
-                    grid.appendChild(tile);
-                }
-                panel.appendChild(grid);
-                (rightHost || document.body).appendChild(panel);
-                await sleep(220);
-
-                const rawSb = sideEl ? sideEl.getBoundingClientRect() : null;
-                const sb = rawSb && rawSb.width > 120 && rawSb.width <= 600 ? rawSb : sideRect;
-                const pb = panel.getBoundingClientRect();
-                const cb = clearBar.getBoundingClientRect();
-                const gb = grid.getBoundingClientRect();
-                const x = Math.max(0, Math.round(sb.left - 4));
-                const y = Math.max(0, Math.round(Math.min(sb.top, cb.top) - 6));
-                const right = Math.min(1676, Math.round(Math.max(cb.right, pb.right) + 4));
-                const tilesBottom = Math.max(cb.bottom, gb.bottom) + 12;
-                const bottom = Math.min(1396, Math.round(Math.max(tilesBottom, Math.min(sb.bottom, tilesBottom + 80))));
-
-                return {
-                    ok: true,
-                    crop: { x, y, width: Math.max(280, right - x), height: Math.max(180, bottom - y) },
-                    loaded_count: capturedList.length,
-                    attempted_count: targets.length,
-                    frames: capturedList.map(it => ({ plate: it.plate, channel: it.channel, dataUrl: it.dataUrl })),
+                        if (scEl) scEl.scrollTop = 0;
+                        window.scrollTo(0, 0);
+                        return computeSideCrop(sEl);
+                    },
                 };
-            }""", {"preferred": preferred, "maxVehicles": max_vehicles})
+                return { ok: true, targets, sideCrop };
+            }""", {"preferred": preferred, "limitNum": limit_num})
 
-            if not meta or not meta.get("ok"):
-                return meta if isinstance(meta, dict) else {"ok": False, "error": "Snapshot stitch failed."}
+            targets = setup.get("targets") or []
+            if not targets:
+                return {"ok": False, "error": f"No active Running/Idle vehicles have '{preferred}' cameras available."}
 
+            side_crop = setup.get("sideCrop")
+            side_file = f"side_panel_{ts}.png"
+            side_path = os.path.join(snap_dir, side_file)
+            if side_crop:
+                try:
+                    page.screenshot(path=side_path, clip=side_crop)
+                except Exception:
+                    side_path = ""
+            else:
+                side_path = ""
+
+            total_targets = len(targets)
+            pending_fresh = list(targets)
+            retry_last_queue: list[dict] = []
+            captured_map: dict[str, dict] = {}
+            batch_num = 0
+
+            # Phase 1: Progressive batches of 4 with 18s patient wait, close loaded early, defer failed to LAST
+            while pending_fresh and not (job and (job.get("cancelled") or job.get("stop_early"))):
+                batch_num += 1
+                batch = pending_fresh[:4]
+                del pending_fresh[:4]
+                checked_count = total_targets - len(pending_fresh)
+                self._update_job(job, progress={
+                    "phase": "capturing",
+                    "batch_num": batch_num,
+                    "captured_count": len(captured_map),
+                    "scanned_count": checked_count,
+                    "total_targets": total_targets,
+                    "message": f"Batch {batch_num}: Waiting up to 18s for {len(batch)} camera(s) ({len(captured_map)} captured, {checked_count}/{total_targets})...",
+                })
+                failed = self._run_headless_snapshot_batch(page, batch, captured_map, wait_ms=18000, job=job)
+                retry_last_queue.extend(failed)
+                self._update_job(job, progress={
+                    "phase": "capturing",
+                    "batch_num": batch_num,
+                    "captured_count": len(captured_map),
+                    "scanned_count": total_targets - len(pending_fresh),
+                    "total_targets": total_targets,
+                    "message": f"Captured {len(captured_map)} camera(s) ({total_targets - len(pending_fresh)}/{total_targets} checked, {len(retry_last_queue)} queued for last retry)...",
+                })
+
+            # Phase 2: Reopen failed cameras LAST in pairs of 2 with 16s wait each
+            while retry_last_queue and not (job and (job.get("cancelled") or job.get("stop_early"))):
+                batch_num += 1
+                batch = retry_last_queue[:2]
+                del retry_last_queue[:2]
+                self._update_job(job, progress={
+                    "phase": "retrying_last",
+                    "batch_num": batch_num,
+                    "captured_count": len(captured_map),
+                    "scanned_count": total_targets,
+                    "total_targets": total_targets,
+                    "message": f"Final Retry ({len(retry_last_queue) + len(batch)} left): Reopening {', '.join(f'{b['plate']} {b['channel']}' for b in batch)}...",
+                })
+                self._run_headless_snapshot_batch(page, batch, captured_map, wait_ms=16000, job=job)
+
+            if job and job.get("cancelled"):
+                page.evaluate("""async () => { if (window.__pwSnap) await window.__pwSnap.clearAndRestore(); }""")
+                return {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}
+
+            ordered_frames = []
+            seen_keys = set()
+            for t in targets:
+                k = f"{t['plate']}__{t['channel']}"
+                if k in captured_map and k not in seen_keys:
+                    seen_keys.add(k)
+                    ordered_frames.append(captured_map[k])
+            for k, fr in captured_map.items():
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    ordered_frames.append(fr)
+
+            if not ordered_frames:
+                return {
+                    "ok": False,
+                    "reason": "cameras_still_connecting",
+                    "error": f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting.",
+                }
+
+            hi_crop = page.evaluate("""({ frames }) => {
+                return window.__pwSnap ? window.__pwSnap.highlightCaptured(frames) : null;
+            }""", {"frames": [{"plate": f["plate"], "channel": f["channel"]} for f in ordered_frames]})
+            time.sleep(0.15)
+            if hi_crop or side_crop:
+                try:
+                    side_path = os.path.join(snap_dir, side_file)
+                    page.screenshot(path=side_path, clip=hi_crop or side_crop)
+                except Exception:
+                    pass
+            page.evaluate("""async () => { if (window.__pwSnap) await window.__pwSnap.clearAndRestore(); }""")
+
+            items = []
+            for idx, fr in enumerate(ordered_frames):
+                plate = fr.get("plate") or f"Vehicle {idx + 1}"
+                ch_name = fr.get("channel") or preferred
+                raw_bytes = fr.get("raw_bytes") or b""
+                if not raw_bytes:
+                    continue
+                fname = f"{plate}_{ch_name}_{ts}_{idx + 1}.jpg"
+                fpath = os.path.join(snap_dir, fname)
+                with open(fpath, "wb") as f:
+                    f.write(raw_bytes)
+                items.append({
+                    "id": f"feed_{idx + 1}_{plate}_{ch_name}",
+                    "vehicle_number": plate,
+                    "channel": ch_name,
+                    "image_url": f"/cache/snapshots/{clean_id}/{fname}",
+                    "local_path": fpath,
+                    "raw_bytes": raw_bytes,
+                    "captured_at": time.strftime("%H:%M:%S"),
+                })
+
+            self._update_job(job, progress={
+                "phase": "stitching",
+                "captured_count": len(items),
+                "scanned_count": total_targets,
+                "total_targets": total_targets,
+                "message": f"Stitching {len(items)} live camera(s) into 4-column Snapshot View...",
+            })
             full_file = f"snapshot_view_{ts}.png"
             full_path = os.path.join(snap_dir, full_file)
-            crop = meta.get("crop")
-            if crop:
-                page.screenshot(path=full_path, clip=crop)
-            else:
-                page.screenshot(path=full_path, full_page=False)
+            build_cautio_composite_png(side_path or None, items, pill_counts, preferred, full_path)
 
-            import base64
-            items = []
-            for idx, fr in enumerate(meta.get("frames") or []):
-                plate = fr.get("plate") or f"Vehicle {idx+1}"
-                ch_name = fr.get("channel") or preferred
-                durl = fr.get("dataUrl") or ""
-                if durl and "," in durl:
-                    fname = f"{plate}_{ch_name}_{ts}.jpg"
-                    fpath = os.path.join(snap_dir, fname)
-                    with open(fpath, "wb") as f:
-                        f.write(base64.b64decode(durl.split(",", 1)[1]))
-                    items.append({
-                        "vehicle_number": plate,
-                        "channel": ch_name,
-                        "image_url": f"/cache/snapshots/{clean_id}/{fname}",
-                        "local_path": fpath,
-                        "captured_at": time.strftime("%H:%M:%S"),
-                    })
-
-            loaded_count = meta.get("loaded_count", len(items))
-            log.info(f"Snapshot View stitched for {clean_id} (ch={preferred}): {loaded_count}/{meta.get('attempted_count', loaded_count)} live ({full_file})")
+            clean_items = [{k: v for k, v in it.items() if k != "raw_bytes"} for it in items]
+            loaded_count = len(clean_items)
+            log.info(f"Headless Snapshot View stitched for {clean_id} (ch={preferred}): {loaded_count}/{total_targets} live ({full_file})")
             return {
                 "ok": True,
                 "source": "live_snapshot_view",
                 "counts": pill_counts,
+                "side_panel_image": f"/cache/snapshots/{clean_id}/{side_file}" if side_path and os.path.exists(side_path) else "",
                 "composite": {
                     "mode": "live",
                     "image_url": f"/cache/snapshots/{clean_id}/{full_file}",
@@ -1023,18 +1430,12 @@ class PlaywrightWorker:
                     "captured_at": time.strftime("%H:%M:%S"),
                     "loaded_count": loaded_count,
                     "total_opened": loaded_count,
-                    "attempted_count": meta.get("attempted_count", loaded_count),
+                    "attempted_count": total_targets,
                     "has_connecting": False,
                     "channel": preferred,
                     "counts": pill_counts,
                 },
-                "items": items or [{
-                    "vehicle_number": "Snapshot View Grid",
-                    "channel": preferred,
-                    "image_url": f"/cache/snapshots/{clean_id}/{full_file}",
-                    "local_path": full_path,
-                    "captured_at": time.strftime("%H:%M:%S"),
-                }],
+                "items": clean_items,
             }
         finally:
             try:

@@ -7,7 +7,10 @@ import json
 import mimetypes
 import os
 import posixpath
+import threading
+import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 from src.config import ConfigStore, BASE_DIR, CACHE_DIR
@@ -27,6 +30,36 @@ whatsapp = WhatsAppClient()
 
 # Keep in-memory demo edits during a session so demo CRM saves update the sidebar list immediately
 _demo_cache = None
+_snapshot_jobs: dict[str, dict] = {}
+_snapshot_jobs_lock = threading.Lock()
+
+
+def _prune_snapshot_jobs():
+    cutoff = time.time() - 900.0
+    with _snapshot_jobs_lock:
+        stale = [jid for jid, j in _snapshot_jobs.items() if j.get("status") != "running" and j.get("updated_at", 0) < cutoff]
+        for jid in stale:
+            _snapshot_jobs.pop(jid, None)
+
+
+def _format_snapshot_response(res: dict, mention: str) -> dict:
+    enriched = []
+    for s in res.get("items", []):
+        enriched.append({
+            **s,
+            "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
+                "mention": mention,
+                "vehicle": s.get("vehicle_number", ""),
+            }),
+        })
+    return {
+        "ok": True,
+        "source": res.get("source", "live"),
+        "side_panel_image": res.get("side_panel_image", ""),
+        "composite": res.get("composite"),
+        "counts": (res.get("composite") or {}).get("counts") or res.get("counts"),
+        "items": enriched,
+    }
 _DEMO_ORG_MAP = {
     "BABA travels": "019d6d54-3752-76cd-9671-5fdd23584e1d",
     "EZY FLEET": "demo-org-ezy",
@@ -68,6 +101,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self):
         origin = self.headers.get("Origin") or "*"
         self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -235,6 +269,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             unack = (unack_raw == "true") if unack_raw in ("true", "false") else None
             return self._handle_client_overview(client_name, alert_types, past_hours=past_hours, has_media=has_media, unacknowledged=unack)
 
+        if path == "/api/client/snapshots/status":
+            job_id = (qs.get("job_id") or [""])[0]
+            return self._handle_snapshot_status(job_id)
+
         self._send_json({"error": "Endpoint not found"}, 404)
 
     def _do_POST(self):
@@ -314,6 +352,12 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/client/snapshots":
             return self._handle_capture_snapshots(body)
+
+        if path == "/api/client/snapshots/start":
+            return self._handle_snapshot_start(body)
+
+        if path == "/api/client/snapshots/stop":
+            return self._handle_snapshot_stop(body)
 
         if path == "/api/whatsapp/send":
             return self._handle_wa_send(body)
@@ -561,22 +605,112 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         res = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles, mode=mode)
         if not res.get("ok"):
             return self._send_json(res, 400)
-        enriched = []
-        for s in res.get("items", []):
-            enriched.append({
-                **s,
-                "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
-                    "mention": mention,
-                    "vehicle": s.get("vehicle_number", ""),
-                }),
-            })
-        return self._send_json({
-            "ok": True,
-            "source": res.get("source", "live"),
-            "composite": res.get("composite"),
-            "counts": (res.get("composite") or {}).get("counts") or res.get("counts"),
-            "items": enriched,
-        })
+        return self._send_json(_format_snapshot_response(res, mention))
+
+    def _handle_snapshot_start(self, body: dict):
+        _prune_snapshot_jobs()
+        client_name = body.get("client", "")
+        settings = ConfigStore.get_settings()
+        is_demo = settings.get("data_source") == "demo"
+        mapping = _resolve_mapping(client_name, is_demo)
+        if not mapping or not mapping.get("org_id"):
+            return self._send_json({"ok": False, "error": "Client org_id not mapped"}, 400)
+
+        org_id = mapping["org_id"]
+        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+        mode = (body.get("mode") or "live").strip().lower()
+        vehicles = body.get("vehicles") or []
+        channel = (body.get("channel") or "ADAS").strip().upper()
+        raw_mv = str(body.get("max_vehicles") or "all").strip().lower()
+        max_vehicles = 9999 if raw_mv in ("all", "0", "") else int(raw_mv)
+
+        job_id = f"snap_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        job = {
+            "id": job_id,
+            "status": "running",
+            "cancelled": False,
+            "stop_early": False,
+            "updated_at": time.time(),
+            "progress": {
+                "phase": "queued",
+                "captured_count": 0,
+                "scanned_count": 0,
+                "total_targets": 0,
+                "message": "Starting headless Cautio backend scan...",
+            },
+            "result": None,
+        }
+        with _snapshot_jobs_lock:
+            _snapshot_jobs[job_id] = job
+
+        def _worker():
+            try:
+                if is_demo:
+                    if mode in ("offline", "offline_list"):
+                        res = {"ok": True, "source": "demo", "composite": None, "items": []}
+                    else:
+                        demo = _get_demo()
+                        snaps = demo["snapshots_by_org"].get(org_id) or demo["snapshots_by_org"]["demo-org-vaishali"]
+                        res = _format_snapshot_response({"ok": True, "source": "demo", "items": snaps}, mention)
+                else:
+                    raw = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles, mode=mode, job=job)
+                    if raw.get("ok"):
+                        res = _format_snapshot_response(raw, mention)
+                    else:
+                        res = raw
+                with _snapshot_jobs_lock:
+                    if job.get("cancelled") or res.get("cancelled"):
+                        job["status"] = "cancelled"
+                        job["result"] = {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}
+                    elif res.get("ok"):
+                        job["status"] = "done"
+                        job["result"] = res
+                    else:
+                        job["status"] = "error"
+                        job["result"] = res
+                    job["updated_at"] = time.time()
+            except Exception as exc:
+                log.exception(f"Async snapshot job {job_id} crashed: {exc}")
+                with _snapshot_jobs_lock:
+                    job["status"] = "error"
+                    job["result"] = {"ok": False, "error": str(exc)}
+                    job["updated_at"] = time.time()
+
+        threading.Thread(target=_worker, name=f"SnapJob-{job_id}", daemon=True).start()
+        return self._send_json({"ok": True, "job_id": job_id, "status": "running"})
+
+    def _handle_snapshot_status(self, job_id: str):
+        with _snapshot_jobs_lock:
+            job = _snapshot_jobs.get(job_id)
+            if not job:
+                return self._send_json({"ok": False, "status": "error", "error": "Snapshot job expired or missing."}, 404)
+            snap = {
+                "status": job.get("status", "running"),
+                "progress": dict(job.get("progress") or {}),
+                "result": job.get("result"),
+            }
+        if snap["status"] == "running":
+            return self._send_json({"ok": True, "job_id": job_id, "status": "running", "progress": snap["progress"]})
+        if snap["status"] == "cancelled":
+            return self._send_json({"ok": False, "job_id": job_id, "status": "cancelled", "cancelled": True, "error": "Snapshot scan cancelled."})
+        if snap["status"] == "done" and snap["result"]:
+            return self._send_json({**snap["result"], "job_id": job_id, "status": "done", "progress": snap["progress"]})
+        err_res = snap["result"] or {"ok": False, "error": "Snapshot scan failed"}
+        return self._send_json({**err_res, "job_id": job_id, "status": "error", "progress": snap["progress"]})
+
+    def _handle_snapshot_stop(self, body: dict):
+        job_id = (body.get("job_id") or "").strip()
+        cancel = bool(body.get("cancel"))
+        with _snapshot_jobs_lock:
+            job = _snapshot_jobs.get(job_id)
+            if not job:
+                return self._send_json({"ok": False, "error": "Snapshot job not found"})
+            if cancel:
+                job["cancelled"] = True
+            else:
+                job["stop_early"] = True
+            job["updated_at"] = time.time()
+        return self._send_json({"ok": True, "job_id": job_id, "cancelled": cancel, "stop_early": not cancel})
 
     def _handle_wa_send(self, body: dict):
         settings = ConfigStore.get_settings()
