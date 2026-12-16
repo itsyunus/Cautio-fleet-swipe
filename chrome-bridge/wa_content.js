@@ -1,5 +1,8 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+if (!window.__waContentInstalled) {
+  window.__waContentInstalled = true;
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const INVITE_MAP_KEY = "cautio_wa_invite_map_v2";
 
 function isVisible(el) {
@@ -470,7 +473,7 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
 
     const composer = document.querySelector('#main footer div[contenteditable="true"], #main footer [role="textbox"]');
     const elapsed = Date.now() - start;
-    if (!modal && composer && isVisible(composer) && (sawModal || elapsed > 3800 || (groupName && titleMatches(getActiveChatTitle(), groupName)))) {
+    if (!modal && composer && isVisible(composer) && (sawModal || elapsed > 8500 || (groupName && titleMatches(getActiveChatTitle(), groupName)))) {
       await sleep(350);
       const title = getActiveChatTitle();
       if (!title) {
@@ -1022,3 +1025,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   return false;
 });
+}

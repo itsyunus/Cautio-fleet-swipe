@@ -6,6 +6,22 @@ if (!window.__cautioContentInstalled) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const CAUTIO_API_BASE = "https://ind-1.api.cautio.ai";
   const CAM_PILL_RE = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\s*\d+|Cam\s*\d+)$/i;
+  const NON_PLATE_WORDS_RE = /^(ADAS|DMS|PASSENGER|REAR|CABIN|FRONT|BACK|SIDE|LEFT|RIGHT|CARGO|INTERNAL|EXTERNAL|INTERIOR|EXTERIOR|DASHCAM|ONLINE|OFFLINE|CONNECTING|LOADING|VEHICLE|VEHICLES|CAMERA|CAMERAS|VIDEO|VIDEOS|STATUS|RETRY|LIVE|CLEAR|FAILED|UNABLE)$/i;
+  let _authSessionCache = { checkedAt: 0, connected: true, state: "connected" };
+
+  function normalizePlate(val) {
+    return String(val || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  }
+
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 25000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...opts, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function isCautioLoggedIn() {
     const host = window.location.hostname || "";
@@ -13,6 +29,33 @@ if (!window.__cautioContentInstalled) {
     if (!host.includes("ind-1.cautio.ai")) return false;
     if (path.includes("/login") || path.includes("/auth")) return false;
     return true;
+  }
+
+  async function checkCautioAuthSession(force = false) {
+    if (!isCautioLoggedIn()) {
+      _authSessionCache = { checkedAt: Date.now(), connected: false, state: "login_needed" };
+      return { connected: false, state: "login_needed", url: window.location.href };
+    }
+    const now = Date.now();
+    if (!force && now - _authSessionCache.checkedAt < 10000) {
+      return { connected: _authSessionCache.connected, state: _authSessionCache.state, url: window.location.href };
+    }
+    try {
+      const r = await fetchWithTimeout("/api/auth/session", { cache: "no-store" }, 6000);
+      if (r.status === 401 || r.status === 403) {
+        _authSessionCache = { checkedAt: now, connected: false, state: "login_needed" };
+        return { connected: false, state: "login_needed", url: window.location.href, error: "Cautio AI session expired — log into ind-1.cautio.ai tab." };
+      }
+      if (r.ok) {
+        const data = await r.json().catch(() => null);
+        if (data && !data.user && !data.accessToken) {
+          _authSessionCache = { checkedAt: now, connected: false, state: "login_needed" };
+          return { connected: false, state: "login_needed", url: window.location.href, error: "Cautio AI session expired — log into ind-1.cautio.ai tab." };
+        }
+      }
+    } catch {}
+    _authSessionCache = { checkedAt: now, connected: true, state: "connected" };
+    return { connected: true, state: "connected", url: window.location.href };
   }
 
   async function execCautioBatch(calls) {
@@ -43,64 +86,97 @@ if (!window.__cautioContentInstalled) {
     const results = [];
     for (let offset = 0; offset < prepared.length; offset += 40) {
       const chunk = prepared.slice(offset, offset + 40);
-      const pr = await fetch("/api/auth/dpop-proof", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requests: chunk.map((x) => ({ method: x.method, url: x.htuUrl })) }),
-      });
-      if (!pr.ok) {
-        chunk.forEach(() => results.push({ ok: false, status: pr.status, error: `DPoP proof failed: HTTP ${pr.status}` }));
+      let pr;
+      try {
+        pr = await fetchWithTimeout("/api/auth/dpop-proof", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ requests: chunk.map((x) => ({ method: x.method, url: x.htuUrl })) }),
+        }, 15000);
+      } catch (err) {
+        const errText = err?.name === "AbortError" ? "DPoP auth signing timed out" : (err?.message || String(err));
+        chunk.forEach(() => results.push({ ok: false, status: 0, error: errText }));
         continue;
       }
-      const pj = await pr.json();
-      const accessToken = pj.accessToken;
-      const proofs = pj.proofs || [];
+      if (!pr.ok) {
+        if (pr.status === 401 || pr.status === 403) _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
+        chunk.forEach(() => results.push({
+          ok: false,
+          status: pr.status,
+          error: (pr.status === 401 || pr.status === 403)
+            ? "Cautio AI session expired — reload & sign into ind-1.cautio.ai tab."
+            : `DPoP proof failed: HTTP ${pr.status}`,
+        }));
+        continue;
+      }
+      const pj = await pr.json().catch(() => null);
+      const accessToken = pj?.accessToken;
+      const proofs = pj?.proofs || [];
+      if (!accessToken || !proofs.length) {
+        _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
+        chunk.forEach(() => results.push({ ok: false, status: 401, error: "Cautio AI session expired — reload & sign into ind-1.cautio.ai tab." }));
+        continue;
+      }
 
       const chunkRes = await Promise.all(
         chunk.map(async (item, idx) => {
-          const headers = {
-            Authorization: "DPoP " + accessToken,
-            DPoP: proofs[idx],
-          };
-          if (item.body !== null && item.body !== undefined) {
-            headers["Content-Type"] = "application/json";
-          }
-          let resp = await fetch(item.fullUrl, {
-            method: item.method,
-            cache: "no-store",
-            headers,
-            body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
-          });
-          if (resp.status === 401) {
-            const dpopNonce = resp.headers.get("dpop-nonce");
-            if (dpopNonce) {
-              const r2 = await fetch("/api/auth/dpop-proof", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] }),
-              });
-              if (r2.ok) {
-                const j2 = await r2.json();
-                headers.Authorization = "DPoP " + j2.accessToken;
-                headers.DPoP = j2.proofs[0];
-                resp = await fetch(item.fullUrl, {
-                  method: item.method,
-                  cache: "no-store",
-                  headers,
-                  body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
-                });
+          try {
+            const headers = {
+              Authorization: "DPoP " + accessToken,
+              DPoP: proofs[idx],
+            };
+            if (item.body !== null && item.body !== undefined) {
+              headers["Content-Type"] = "application/json";
+            }
+            let resp = await fetchWithTimeout(item.fullUrl, {
+              method: item.method,
+              cache: "no-store",
+              headers,
+              body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
+            }, 25000);
+            if (resp.status === 401) {
+              const dpopNonce = resp.headers.get("dpop-nonce");
+              if (dpopNonce) {
+                const r2 = await fetchWithTimeout("/api/auth/dpop-proof", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] }),
+                }, 15000);
+                if (r2.ok) {
+                  const j2 = await r2.json().catch(() => null);
+                  if (j2?.accessToken && j2?.proofs?.[0]) {
+                    headers.Authorization = "DPoP " + j2.accessToken;
+                    headers.DPoP = j2.proofs[0];
+                    resp = await fetchWithTimeout(item.fullUrl, {
+                      method: item.method,
+                      cache: "no-store",
+                      headers,
+                      body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
+                    }, 25000);
+                  }
+                }
               }
             }
+            if (resp.status === 401) {
+              _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
+            }
+            const text = await resp.text();
+            let parsed = null;
+            try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
+            return {
+              ok: resp.ok,
+              status: resp.status,
+              data: parsed,
+              error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              status: 0,
+              data: null,
+              error: err?.name === "AbortError" ? "Cautio API request timed out" : (err?.message || String(err)),
+            };
           }
-          const text = await resp.text();
-          let parsed = null;
-          try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
-          return {
-            ok: resp.ok,
-            status: resp.status,
-            data: parsed,
-            error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
-          };
         }),
       );
       results.push(...chunkRes);
@@ -397,6 +473,15 @@ if (!window.__cautioContentInstalled) {
       } catch {}
     }
     window.__cautioSnapSavedStyles = [];
+    if (window.__cautioSnapLeftOfflineTab) {
+      window.__cautioSnapLeftOfflineTab = false;
+      try {
+        const sideEl = findVehicleStatusPanel();
+        const allPill = sideEl && Array.from(sideEl.querySelectorAll("button, span, div"))
+          .find((el) => el.children.length <= 2 && /^All\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+        if (allPill) allPill.click();
+      } catch {}
+    }
     window.dispatchEvent(new Event("resize"));
   }
 
@@ -474,21 +559,35 @@ if (!window.__cautioContentInstalled) {
     return { tiles: Array.from(tileSet), vids, connEls };
   }
 
-  function readTileLabel(tile, fallbackInfo) {
+  function readTileLabel(tile, fallbackInfo, knownPlates = null) {
     if (!tile) return fallbackInfo;
     const raw = (tile.innerText || "").replace(/\s+/g, " ").trim();
     const chMatch = raw.match(/\b(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Ch\s*\d+)\b/i);
-    const tokens = raw.split(/\s+/).filter((tok) => /^[A-Z0-9]{5,14}$/.test(tok) && !/^(ADAS|PASSENGER|CABIN|FRONT|CARGO)$/i.test(tok));
+    const channel = chMatch ? chMatch[1].toUpperCase() : fallbackInfo.channel;
+    const rawTokens = raw.split(/\s+/);
+    if (knownPlates && knownPlates.size) {
+      for (const tok of rawTokens) {
+        const norm = normalizePlate(tok);
+        if (norm && knownPlates.has(norm)) {
+          return { plate: knownPlates.get(norm), channel };
+        }
+      }
+    }
+    const tokens = rawTokens
+      .map((tok) => tok.replace(/[^A-Za-z0-9-]/g, ""))
+      .filter((tok) => {
+        const norm = normalizePlate(tok);
+        return norm.length >= 5 && norm.length <= 14 && !NON_PLATE_WORDS_RE.test(norm);
+      });
     return {
       plate: tokens[0] || fallbackInfo.plate,
-      channel: chMatch ? chMatch[1].toUpperCase() : fallbackInfo.channel,
+      channel,
     };
   }
 
   function inspectVehiclePanelState(tick = 0) {
     const sideEl = findVehicleStatusPanel();
     const stxt = sideEl ? (sideEl.innerText || "") : "";
-    const hasSkeleton = !!(sideEl && (sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]') || /animate-pulse/i.test(sideEl.innerHTML)));
     const grab = (label) => {
       const m = stxt.match(new RegExp(`\\b${label}\\s*(\\d+)`, "i"));
       return m ? parseInt(m[1], 10) : null;
@@ -504,6 +603,12 @@ if (!window.__cautioContentInstalled) {
     const stripped = stxt.replace(/Low network\s*\d+/gi, "");
     const hasCards = /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(stripped);
     const hasActive = /In-trip|Idle since|Idling/i.test(stripped);
+    const skelEls = sideEl ? Array.from(sideEl.querySelectorAll('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]')) : [];
+    const hasSkeleton = skelEls.some((el) => {
+      if (!hasCards) return true;
+      const r = el.getBoundingClientRect();
+      return r.width >= 36 || r.height >= 14;
+    });
     const isZeroConfirmed = (counts.all === 0 && /No vehicles found/i.test(stxt) && tick >= 8);
     const ready = Boolean(sideEl && !hasSkeleton && counts.all !== null && ((counts.all > 0 && hasCards) || isZeroConfirmed));
     return { sideEl, ready, counts, hasActive, hasSkeleton };
@@ -520,7 +625,7 @@ if (!window.__cautioContentInstalled) {
     return { ok: false, counts: null };
   }
 
-  function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = []) {
+  function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null) {
     const scope = vidContainer || document.body;
     const { tiles, vids } = getTileContainerAndElements(scope);
     let activeNow = 0;
@@ -532,8 +637,8 @@ if (!window.__cautioContentInstalled) {
       const tileTxt = tile ? (tile.innerText || "") : "";
       if (/Connecting|Loading|Failed|Unable to|Offline|Retry/i.test(tileTxt)) continue;
 
-      const fallback = fallbackTargets[idx] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
-      const info = readTileLabel(tile, fallback);
+      const fallback = fallbackTargets[idx] || fallbackTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
+      const info = readTileLabel(tile, fallback, knownPlates);
       const key = `${info.plate}__${info.channel}`;
 
       try {
@@ -588,6 +693,21 @@ if (!window.__cautioContentInstalled) {
     return maxBottom || null;
   }
 
+  async function ensureAllFilterPillSelected(sideEl) {
+    if (!sideEl) return false;
+    const allPill = Array.from(sideEl.querySelectorAll("button, span, div"))
+      .find((el) => el.children.length <= 2 && /^All\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+    if (!allPill) return false;
+    allPill.click();
+    await sleep(450);
+    for (let w = 0; w < 10; w++) {
+      const st = inspectVehiclePanelState(w);
+      if (st.ready) break;
+      await sleep(250);
+    }
+    return true;
+  }
+
   async function prepareSnapshotView({ channel = "ADAS", maxVehicles = 6, mode = "live" }) {
     if (!isCautioLoggedIn()) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab." };
@@ -596,411 +716,395 @@ if (!window.__cautioContentInstalled) {
     restoreSnapshotLayout();
     let cleanMode = String(mode || "live").toLowerCase();
     let isOfflineMode = cleanMode === "offline" || cleanMode === "offline_list";
+    const deadlineMs = Date.now() + 125000;
 
-    // Wait strictly until skeletons/spinners disappear and real counts + vehicle cards hydrate
-    let panelState = null;
-    for (let i = 0; i < 32; i++) {
-      const st = inspectVehiclePanelState(i);
-      if (st.ready) {
-        panelState = st;
-        break;
+    try {
+      // Wait strictly until skeletons/spinners disappear and real counts + vehicle cards hydrate
+      let panelState = null;
+      for (let i = 0; i < 32; i++) {
+        const st = inspectVehiclePanelState(i);
+        if (st.ready) {
+          panelState = st;
+          break;
+        }
+        await sleep(450);
       }
-      await sleep(450);
-    }
 
-    if (!panelState || !panelState.ready) {
-      return {
-        ok: false,
-        error: isOfflineMode
-          ? "Cautio Vehicle Status panel did not finish loading."
-          : "Cautio Live Tracking did not finish loading vehicles.",
-      };
-    }
-
-    const pillCounts = panelState.counts || {};
-    if ((pillCounts.all || 0) === 0) {
-      return {
-        ok: false,
-        reason: "no_vehicles",
-        counts: pillCounts,
-        error: "No vehicles linked in Cautio for this organisation.",
-      };
-    }
-
-    if (!isOfflineMode && !panelState.hasActive) {
-      if ((pillCounts.running || 0) === 0 && (pillCounts.idle || 0) === 0 && (pillCounts.stopped || 0) === 0) {
-        isOfflineMode = true;
-        cleanMode = "offline";
-      } else {
+      if (!panelState || !panelState.ready) {
         return {
           ok: false,
-          counts: pillCounts,
-          error: "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream.",
+          error: isOfflineMode
+            ? "Cautio Vehicle Status panel did not finish loading."
+            : "Cautio Live Tracking did not finish loading vehicles.",
         };
       }
-    }
-    await sleep(350);
 
-    const sideEl = findVehicleStatusPanel();
-    const scrollEl = findVehicleScrollContainer(sideEl);
-
-    if (isOfflineMode) {
-      await clearOpenVideosWait();
-      if (cleanMode === "offline_list" && sideEl) {
-        const offPill = Array.from(sideEl.querySelectorAll("button, span, div"))
-          .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
-        if (offPill) {
-          offPill.click();
-          await sleep(450);
-          for (let w = 0; w < 10; w++) {
-            const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
-            if (!sk) break;
-            await sleep(250);
-          }
+      if (!isOfflineMode && !panelState.hasActive && ((panelState.counts?.running || 0) > 0 || (panelState.counts?.idle || 0) > 0)) {
+        // Recover if an earlier Offline filter pill was left active in this tab
+        if (await ensureAllFilterPillSelected(panelState.sideEl)) {
+          panelState = inspectVehiclePanelState(10);
         }
       }
-      if (scrollEl) scrollEl.scrollTop = 0;
-      window.scrollTo(0, 0);
-      await sleep(220);
 
-      const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      let crop = null;
-      if (sideBox && sideBox.width > 100 && sideBox.height > 100) {
-        const contentBottom = findOfflineBottomAnchor(sideEl);
-        const x = Math.max(0, Math.round(sideBox.left - 4));
-        const y = Math.max(0, Math.round(sideBox.top - 4));
-        const right = Math.min(vw, Math.round(sideBox.right + 4));
-        const tightBottom = contentBottom ? Math.min(sideBox.bottom + 4, contentBottom + 14) : sideBox.bottom + 4;
-        const bottom = Math.min(vh, Math.max(y + 180, Math.round(tightBottom)));
-        crop = { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
+      const pillCounts = panelState.counts || {};
+      if ((pillCounts.all || 0) === 0) {
+        return {
+          ok: false,
+          reason: "no_vehicles",
+          counts: pillCounts,
+          error: "No vehicles linked in Cautio for this organisation.",
+        };
       }
-      return {
-        ok: true,
-        mode: cleanMode,
-        counts: pillCounts,
-        loaded_count: 0,
-        total_opened: 0,
-        channel: "OFFLINE",
-        crop,
-        frames: [],
-      };
-    }
 
-    await clearOpenVideosWait();
-
-    const preferred = String(channel || "ADAS").trim().toUpperCase();
-    const scanCardsList = async () => {
-      const map = new Map();
-      const grab = () => {
-        for (const c of collectActiveCards(sideEl)) {
-          if (!map.has(c.plate)) map.set(c.plate, c);
-        }
-      };
-      if (scrollEl) scrollEl.scrollTop = 0;
-      await sleep(140);
-      grab();
-      if (scrollEl && map.size < maxVehicles) {
-        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-        const step = Math.max(180, Math.round(scrollEl.clientHeight * 0.75));
-        for (let pos = step; pos <= maxScroll + step && map.size < maxVehicles * 2; pos += step) {
-          scrollEl.scrollTop = Math.min(pos, maxScroll);
-          await sleep(160);
-          grab();
-          if (pos >= maxScroll) break;
-        }
-      }
-      return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
-    };
-
-    const candidates = await scanCardsList();
-
-    const buildTargets = (allowFallbackCh, limitVehicles = maxVehicles, skipPlates = new Set()) => {
-      const list = [];
-      let vehCount = 0;
-      for (const item of candidates) {
-        if (skipPlates.has(item.plate)) continue;
-        if (vehCount >= limitVehicles) break;
-        const uniqueByCh = new Map();
-        for (const p of item.pills) {
-          const ch = (p.textContent || "").trim().toUpperCase();
-          if (!uniqueByCh.has(ch)) uniqueByCh.set(ch, p);
-        }
-        if (!uniqueByCh.size) continue;
-
-        if (preferred === "ALL") {
-          vehCount++;
-          for (const [chName, btn] of uniqueByCh.entries()) {
-            list.push({ plate: item.plate, channel: chName, card: item.card, btn });
-          }
+      if (!isOfflineMode && !panelState.hasActive) {
+        if ((pillCounts.running || 0) === 0 && (pillCounts.idle || 0) === 0 && (pillCounts.stopped || 0) === 0) {
+          isOfflineMode = true;
+          cleanMode = "offline";
         } else {
-          let targetBtn = uniqueByCh.get(preferred) || (uniqueByCh.size === 1 ? Array.from(uniqueByCh.values())[0] : null);
-          if (!targetBtn && allowFallbackCh) targetBtn = Array.from(uniqueByCh.values())[0];
-          if (targetBtn) {
-            vehCount++;
-            list.push({ plate: item.plate, channel: (targetBtn.textContent || "").trim().toUpperCase(), card: item.card, btn: targetBtn });
-          }
+          return {
+            ok: false,
+            counts: pillCounts,
+            error: "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream.",
+          };
         }
       }
-      return list;
-    };
+      await sleep(350);
 
-    let usedFallback = false;
-    let targets = buildTargets(false, maxVehicles);
-    if (!targets.length && candidates.length) {
-      usedFallback = true;
-      targets = buildTargets(true, maxVehicles);
-    }
+      const sideEl = findVehicleStatusPanel();
+      const scrollEl = findVehicleScrollContainer(sideEl);
 
-    if (!targets.length) {
-      return { ok: false, error: `No active Running/Idle vehicles have '${channel}' cameras available.` };
-    }
-
-    const initialPlates = new Set(targets.map((t) => t.plate));
-    const backupTargets = buildTargets(usedFallback, 4, initialPlates);
-
-    const expandRealVidPane = () => {
-      const { vidPane } = findVideoGridContainer();
-      if (!vidPane) return;
-      const panelWrapper = vidPane.closest("[data-panel]") || vidPane.parentElement;
-      if (panelWrapper && panelWrapper.parentElement) {
-        for (const sib of Array.from(panelWrapper.parentElement.children)) {
-          if (
-            sib !== panelWrapper &&
-            (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') ||
-              sib.getAttribute("role") === "separator" ||
-              sib.hasAttribute("data-panel-resize-handle-id"))
-          ) {
-            setSavedStyle(sib, "display", "none");
+      if (isOfflineMode) {
+        await clearOpenVideosWait();
+        if (cleanMode === "offline_list" && sideEl) {
+          const offPill = Array.from(sideEl.querySelectorAll("button, span, div"))
+            .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+          if (offPill) {
+            offPill.click();
+            window.__cautioSnapLeftOfflineTab = true;
+            await sleep(450);
+            for (let w = 0; w < 10; w++) {
+              const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
+              if (!sk || (sk.getBoundingClientRect().width < 36 && sk.getBoundingClientRect().height < 14)) break;
+              await sleep(250);
+            }
           }
         }
-        setSavedStyle(panelWrapper, "flex", "1 1 0%");
-        setSavedStyle(panelWrapper, "maxWidth", "none");
-        setSavedStyle(panelWrapper, "width", "100%");
-        setSavedStyle(vidPane, "width", "100%");
-        setSavedStyle(vidPane, "maxHeight", "none");
-        setSavedStyle(vidPane, "overflow", "visible");
-        window.dispatchEvent(new Event("resize"));
+        if (scrollEl) scrollEl.scrollTop = 0;
+        window.scrollTo(0, 0);
+        await sleep(220);
+
+        const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let crop = null;
+        if (sideBox && sideBox.width > 100 && sideBox.height > 100) {
+          const contentBottom = findOfflineBottomAnchor(sideEl);
+          const x = Math.max(0, Math.round(sideBox.left - 4));
+          const y = Math.max(0, Math.round(sideBox.top - 4));
+          const right = Math.min(vw, Math.round(sideBox.right + 4));
+          const tightBottom = contentBottom ? Math.min(sideBox.bottom + 4, contentBottom + 14) : sideBox.bottom + 4;
+          const bottom = Math.min(vh, Math.max(y + 180, Math.round(tightBottom)));
+          crop = { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
+        }
+        return {
+          ok: true,
+          mode: cleanMode,
+          counts: pillCounts,
+          loaded_count: 0,
+          total_opened: 0,
+          channel: "OFFLINE",
+          crop,
+          frames: [],
+        };
       }
-    };
 
-    // Progressive Capture Map: captures each camera the moment it produces live frames
-    const capturedMap = new Map();
-
-    // Pass 1: Open target cameras together and progressively snapshot every camera as it becomes active
-    for (const t of targets) {
-      try {
-        t.card.scrollIntoView({ block: "nearest" });
-        t.btn.click();
-      } catch {}
-      await sleep(70);
-    }
-    if (scrollEl) scrollEl.scrollTop = 0;
-    await sleep(450);
-    expandRealVidPane();
-
-    for (let i = 0; i < 34; i++) {
-      await sleep(450);
-      const { vidPane } = findVideoGridContainer();
-      captureLiveTilesIntoMap(vidPane || document.body, capturedMap, targets);
-      const allReadyWithSettle = targets.every((t) => {
-        const entry = capturedMap.get(`${t.plate}__${t.channel}`);
-        return entry && entry.ticksLive >= 2;
-      });
-      if (allReadyWithSettle) {
-        break;
-      }
-    }
-
-    // Pass 2: If some cameras came active while others timed out / took too long, close open streams and retry missing cameras in batches of 2
-    let missing = targets.filter((t) => !capturedMap.has(`${t.plate}__${t.channel}`));
-    if (missing.length > 0 && missing.length <= targets.length) {
       await clearOpenVideosWait();
-      restoreSnapshotLayout();
-      await sleep(250);
 
-      for (let off = 0; off < missing.length; off += 2) {
-        const batch = missing.slice(off, off + 2);
-        const freshCandidates = await scanCardsList();
-        const batchTargets = [];
-
-        for (const mItem of batch) {
-          const cardObj = freshCandidates.find((c) => c.plate === mItem.plate);
-          if (!cardObj) continue;
-          const btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === mItem.channel);
-          if (btn) {
-            cardObj.card.scrollIntoView({ block: "nearest" });
-            btn.click();
-            batchTargets.push(mItem);
-            await sleep(80);
+      const preferred = String(channel || "ADAS").trim().toUpperCase();
+      const scanCardsList = async () => {
+        const curSide = findVehicleStatusPanel() || sideEl;
+        const curScroll = findVehicleScrollContainer(curSide) || scrollEl;
+        const map = new Map();
+        const grab = () => {
+          for (const c of collectActiveCards(curSide)) {
+            if (!map.has(c.plate)) map.set(c.plate, c);
+          }
+        };
+        if (curScroll) curScroll.scrollTop = 0;
+        await sleep(140);
+        grab();
+        if (curScroll && map.size < maxVehicles) {
+          const maxScroll = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
+          const step = Math.max(180, Math.round(curScroll.clientHeight * 0.75));
+          for (let pos = step; pos <= maxScroll + step && map.size < maxVehicles * 2; pos += step) {
+            curScroll.scrollTop = Math.min(pos, maxScroll);
+            await sleep(160);
+            grab();
+            if (pos >= maxScroll) break;
           }
         }
-        if (!batchTargets.length) continue;
+        return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
+      };
+
+      const candidates = await scanCardsList();
+
+      const buildTargets = (allowFallbackCh, limitVehicles = maxVehicles, skipPlates = new Set()) => {
+        const list = [];
+        let vehCount = 0;
+        for (const item of candidates) {
+          if (skipPlates.has(item.plate)) continue;
+          if (vehCount >= limitVehicles) break;
+          const uniqueByCh = new Map();
+          for (const p of item.pills) {
+            const ch = (p.textContent || "").trim().toUpperCase();
+            if (!uniqueByCh.has(ch)) uniqueByCh.set(ch, p);
+          }
+          if (!uniqueByCh.size) continue;
+
+          if (preferred === "ALL") {
+            vehCount++;
+            for (const [chName, btn] of uniqueByCh.entries()) {
+              list.push({ plate: item.plate, channel: chName, card: item.card, btn });
+            }
+          } else {
+            let targetBtn = uniqueByCh.get(preferred) || (uniqueByCh.size === 1 ? Array.from(uniqueByCh.values())[0] : null);
+            if (!targetBtn && allowFallbackCh) targetBtn = Array.from(uniqueByCh.values())[0];
+            if (targetBtn) {
+              vehCount++;
+              list.push({ plate: item.plate, channel: (targetBtn.textContent || "").trim().toUpperCase(), card: item.card, btn: targetBtn });
+            }
+          }
+        }
+        return list;
+      };
+
+      let usedFallback = false;
+      let targets = buildTargets(false, maxVehicles);
+      if (!targets.length && candidates.length) {
+        usedFallback = true;
+        targets = buildTargets(true, maxVehicles);
+      }
+
+      if (!targets.length) {
+        return { ok: false, error: `No active Running/Idle vehicles have '${channel}' cameras available.` };
+      }
+
+      const initialPlates = new Set(targets.map((t) => t.plate));
+      const backupTargets = buildTargets(usedFallback, 4, initialPlates);
+      const knownPlates = new Map();
+      for (const t of [...targets, ...backupTargets]) {
+        const np = normalizePlate(t.plate);
+        if (np) knownPlates.set(np, t.plate);
+      }
+
+      const expandRealVidPane = () => {
+        const { vidPane } = findVideoGridContainer();
+        if (!vidPane) return;
+        const panelWrapper = vidPane.closest("[data-panel]") || vidPane.parentElement;
+        if (panelWrapper && panelWrapper.parentElement) {
+          for (const sib of Array.from(panelWrapper.parentElement.children)) {
+            if (
+              sib !== panelWrapper &&
+              (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') ||
+                sib.getAttribute("role") === "separator" ||
+                sib.hasAttribute("data-panel-resize-handle-id"))
+            ) {
+              setSavedStyle(sib, "display", "none");
+            }
+          }
+          setSavedStyle(panelWrapper, "flex", "1 1 0%");
+          setSavedStyle(panelWrapper, "maxWidth", "none");
+          setSavedStyle(panelWrapper, "width", "100%");
+          setSavedStyle(vidPane, "width", "100%");
+          setSavedStyle(vidPane, "maxHeight", "none");
+          setSavedStyle(vidPane, "overflow", "visible");
+          window.dispatchEvent(new Event("resize"));
+        }
+      };
+
+      const openAndCaptureBatch = async (batchList, maxTicks, stopWhenTotalTargetReached = false) => {
+        const freshCandidates = await scanCardsList();
+        const activeTargets = [];
+        for (const item of batchList) {
+          let btn = item.btn && item.btn.isConnected ? item.btn : null;
+          let card = item.card && item.card.isConnected ? item.card : null;
+          if (!btn || !card) {
+            const cardObj = freshCandidates.find((c) => c.plate === item.plate);
+            if (cardObj) {
+              card = cardObj.card;
+              btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === item.channel) || null;
+            }
+          }
+          if (btn && card) {
+            try {
+              card.scrollIntoView({ block: "nearest" });
+              btn.click();
+              activeTargets.push(item);
+            } catch {}
+            await sleep(75);
+          }
+        }
+        if (!activeTargets.length) return;
 
         if (scrollEl) scrollEl.scrollTop = 0;
         await sleep(400);
         expandRealVidPane();
 
-        for (let tick = 0; tick < 22; tick++) {
+        for (let tick = 0; tick < maxTicks; tick++) {
+          if (Date.now() > deadlineMs && capturedMap.size > 0) break;
           await sleep(450);
           const { vidPane } = findVideoGridContainer();
-          captureLiveTilesIntoMap(vidPane || document.body, capturedMap, batchTargets);
-          const batchDone = batchTargets.every((bt) => {
+          captureLiveTilesIntoMap(vidPane || document.body, capturedMap, activeTargets, knownPlates);
+          const batchDone = activeTargets.every((bt) => {
             const entry = capturedMap.get(`${bt.plate}__${bt.channel}`);
             return entry && entry.ticksLive >= 2;
           });
-          if (batchDone) break;
+          if (batchDone || (stopWhenTotalTargetReached && capturedMap.size >= targets.length)) break;
         }
         await clearOpenVideosWait();
         restoreSnapshotLayout();
-      }
-
-      // Pass 2b: If any target cameras stayed dead, pull backup active vehicles (when org has more live vehicles) until target count is reached
-      if (capturedMap.size < targets.length && backupTargets.length > 0) {
-        for (let off = 0; off < backupTargets.length && capturedMap.size < targets.length; off += 2) {
-          const batch = backupTargets.slice(off, off + 2);
-          const freshCandidates = await scanCardsList();
-          const batchTargets = [];
-          for (const bItem of batch) {
-            const cardObj = freshCandidates.find((c) => c.plate === bItem.plate);
-            if (!cardObj) continue;
-            const btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === bItem.channel);
-            if (btn) {
-              cardObj.card.scrollIntoView({ block: "nearest" });
-              btn.click();
-              batchTargets.push(bItem);
-              await sleep(80);
-            }
-          }
-          if (!batchTargets.length) continue;
-          if (scrollEl) scrollEl.scrollTop = 0;
-          await sleep(400);
-          expandRealVidPane();
-          for (let tick = 0; tick < 20; tick++) {
-            await sleep(450);
-            const { vidPane } = findVideoGridContainer();
-            captureLiveTilesIntoMap(vidPane || document.body, capturedMap, batchTargets);
-            const batchDone = batchTargets.every((bt) => {
-              const entry = capturedMap.get(`${bt.plate}__${bt.channel}`);
-              return entry && entry.ticksLive >= 2;
-            });
-            if (batchDone || capturedMap.size >= targets.length) break;
-          }
-          await clearOpenVideosWait();
-          restoreSnapshotLayout();
-        }
-      }
-    } else {
-      await clearOpenVideosWait();
-      restoreSnapshotLayout();
-    }
-
-    // Order captured frames cleanly matching original target order
-    const capturedList = [];
-    const usedKeys = new Set();
-    for (const t of targets) {
-      const k = `${t.plate}__${t.channel}`;
-      if (capturedMap.has(k) && !usedKeys.has(k)) {
-        usedKeys.add(k);
-        capturedList.push(capturedMap.get(k));
-      }
-    }
-    for (const [k, val] of capturedMap.entries()) {
-      if (!usedKeys.has(k)) {
-        usedKeys.add(k);
-        capturedList.push(val);
-      }
-    }
-
-    if (!capturedList.length) {
-      return {
-        ok: false,
-        reason: "cameras_still_connecting",
-        error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting. Retry or lower Vehicle count.`,
       };
-    }
 
-    // Highlight captured vehicle camera pills in Vehicle Status to match Screenshot 2 cleanly
-    const activeSet = new Set(capturedList.map((x) => `${x.plate}__${x.channel}`));
-    for (const c of collectActiveCards(sideEl)) {
-      for (const p of c.pills) {
-        const ch = (p.textContent || "").trim().toUpperCase();
-        if (activeSet.has(`${c.plate}__${ch}`)) {
-          setSavedStyle(p, "backgroundColor", "#111315");
-          setSavedStyle(p, "color", "#ffffff");
-          setSavedStyle(p, "borderColor", "#111315");
+      // Progressive Capture Map: captures each camera the moment it produces live frames
+      const capturedMap = new Map();
+
+      // Pass 1: Open targets together (or in batches of 6 when All Cameras + high vehicle count > 8)
+      const chunkSize = targets.length > 8 ? 6 : targets.length;
+      const pass1Ticks = targets.length > 8 ? 26 : 32;
+      for (let off = 0; off < targets.length; off += chunkSize) {
+        if (Date.now() > deadlineMs && capturedMap.size > 0) break;
+        const batch = targets.slice(off, off + chunkSize);
+        await openAndCaptureBatch(batch, pass1Ticks, false);
+        if (off + chunkSize < targets.length) await sleep(200);
+      }
+
+      // Pass 2: Retry missing cameras in pairs of 2 while budget remains
+      const missing = targets.filter((t) => !capturedMap.has(`${t.plate}__${t.channel}`));
+      if (missing.length > 0 && Date.now() < deadlineMs) {
+        await sleep(200);
+        for (let off = 0; off < missing.length; off += 2) {
+          if (Date.now() > deadlineMs && capturedMap.size > 0) break;
+          await openAndCaptureBatch(missing.slice(off, off + 2), 18, false);
+        }
+
+        // Pass 2b: Pull backup active vehicles if any target cameras stayed dead
+        if (capturedMap.size < targets.length && backupTargets.length > 0 && Date.now() < deadlineMs) {
+          for (let off = 0; off < backupTargets.length && capturedMap.size < targets.length; off += 2) {
+            if (Date.now() > deadlineMs && capturedMap.size > 0) break;
+            await openAndCaptureBatch(backupTargets.slice(off, off + 2), 18, true);
+          }
         }
       }
-    }
 
-    if (scrollEl) scrollEl.scrollTop = 0;
-    window.scrollTo(0, 0);
-    await sleep(150);
+      // Order captured frames cleanly matching original target order
+      const capturedList = [];
+      const usedKeys = new Set();
+      for (const t of targets) {
+        const k = `${t.plate}__${t.channel}`;
+        if (capturedMap.has(k) && !usedKeys.has(k)) {
+          usedKeys.add(k);
+          capturedList.push(capturedMap.get(k));
+        }
+      }
+      for (const [k, val] of capturedMap.entries()) {
+        if (!usedKeys.has(k)) {
+          usedKeys.add(k);
+          capturedList.push(val);
+        }
+      }
 
-    // Stitch all captured camera frames into one identical Cautio grid beside Vehicle Status
-    const rightContainer = findRightWorkspaceContainer(sideEl);
-    const { panel: stitchedPanel, clearBar, grid } = buildStitchedPanel(rightContainer, sideEl, capturedList);
-    await sleep(220);
-
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const rawSideBox = sideEl ? sideEl.getBoundingClientRect() : null;
-    const sideBox = rawSideBox && rawSideBox.width > 120 && rawSideBox.width <= 600 ? rawSideBox : null;
-    const panelBox = stitchedPanel.getBoundingClientRect();
-    const clearBox = clearBar.getBoundingClientRect();
-    const gridBox = grid.getBoundingClientRect();
-
-    let crop = null;
-    if (panelBox && panelBox.width > 200) {
-      const topY = Math.min(sideBox ? sideBox.top : 9999, clearBox.top);
-      const x = Math.max(0, Math.round((sideBox ? sideBox.left : panelBox.left) - 4));
-      const y = Math.max(0, Math.round(topY - 6));
-      const right = Math.min(vw, Math.round(Math.max(clearBox.right, panelBox.right) + 4));
-      const tilesBottom = Math.max(clearBox.bottom, gridBox.bottom) + 12;
-      const bottomTarget = Math.max(tilesBottom, Math.min(sideBox ? sideBox.bottom : tilesBottom, tilesBottom + 80));
-      const bottom = Math.min(vh, Math.round(bottomTarget));
-      if (right - x > 280 && bottom - y > 180) {
-        crop = {
-          x,
-          y,
-          width: right - x,
-          height: bottom - y,
-          viewportW: vw,
-          viewportH: vh,
-          dpr: window.devicePixelRatio || 1,
+      if (!capturedList.length) {
+        return {
+          ok: false,
+          reason: "cameras_still_connecting",
+          error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting. Retry or lower Vehicle count.`,
         };
       }
+
+      // Highlight captured vehicle camera pills in Vehicle Status cleanly
+      const activeSet = new Set(capturedList.map((x) => `${x.plate}__${x.channel}`));
+      for (const c of collectActiveCards(sideEl)) {
+        for (const p of c.pills) {
+          const ch = (p.textContent || "").trim().toUpperCase();
+          if (activeSet.has(`${c.plate}__${ch}`)) {
+            setSavedStyle(p, "backgroundColor", "#111315");
+            setSavedStyle(p, "color", "#ffffff");
+            setSavedStyle(p, "borderColor", "#111315");
+          }
+        }
+      }
+
+      if (scrollEl) scrollEl.scrollTop = 0;
+      window.scrollTo(0, 0);
+      await sleep(150);
+
+      // Stitch all captured camera frames into one identical Cautio grid beside Vehicle Status
+      const rightContainer = findRightWorkspaceContainer(sideEl);
+      const { panel: stitchedPanel, clearBar, grid } = buildStitchedPanel(rightContainer, sideEl, capturedList);
+      await sleep(220);
+
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rawSideBox = sideEl ? sideEl.getBoundingClientRect() : null;
+      const sideBox = rawSideBox && rawSideBox.width > 120 && rawSideBox.width <= 600 ? rawSideBox : null;
+      const panelBox = stitchedPanel.getBoundingClientRect();
+      const clearBox = clearBar.getBoundingClientRect();
+      const gridBox = grid.getBoundingClientRect();
+
+      let crop = null;
+      if (panelBox && panelBox.width > 200) {
+        const topY = Math.min(sideBox ? sideBox.top : 9999, clearBox.top);
+        const x = Math.max(0, Math.round((sideBox ? sideBox.left : panelBox.left) - 4));
+        const y = Math.max(0, Math.round(topY - 6));
+        const right = Math.min(vw, Math.round(Math.max(clearBox.right, panelBox.right) + 4));
+        const tilesBottom = Math.max(clearBox.bottom, gridBox.bottom) + 12;
+        const bottomTarget = Math.max(tilesBottom, Math.min(sideBox ? sideBox.bottom : tilesBottom, tilesBottom + 80));
+        const bottom = Math.min(vh, Math.round(bottomTarget));
+        if (right - x > 280 && bottom - y > 180) {
+          crop = {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+            viewportW: vw,
+            viewportH: vh,
+            dpr: window.devicePixelRatio || 1,
+          };
+        }
+      }
+
+      const frames = capturedList.map((item) => ({
+        plate: item.plate,
+        channel: item.channel,
+        dataUrl: item.dataUrl,
+      }));
+
+      return {
+        ok: true,
+        mode: "live",
+        counts: pillCounts,
+        loaded_count: capturedList.length,
+        total_opened: capturedList.length,
+        attempted_count: targets.length,
+        channel: preferred,
+        crop,
+        frames,
+      };
+    } catch (err) {
+      restoreSnapshotLayout();
+      return { ok: false, error: err?.message || String(err) };
     }
-
-    const frames = capturedList.map((item) => ({
-      plate: item.plate,
-      channel: item.channel,
-      dataUrl: item.dataUrl,
-    }));
-
-    return {
-      ok: true,
-      mode: "live",
-      counts: pillCounts,
-      loaded_count: capturedList.length,
-      total_opened: capturedList.length,
-      attempted_count: targets.length,
-      channel: preferred,
-      crop,
-      frames,
-    };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) return false;
     if (msg.type === "CAUTIO_CHECK_STATUS") {
-      const ok = isCautioLoggedIn();
-      sendResponse({
-        connected: ok,
-        state: ok ? "connected" : "login_needed",
-        url: window.location.href,
-      });
+      checkCautioAuthSession(!!msg.force)
+        .then(sendResponse)
+        .catch(() => {
+          const ok = isCautioLoggedIn();
+          sendResponse({ connected: ok, state: ok ? "connected" : "login_needed", url: window.location.href });
+        });
       return true;
     }
     if (msg.type === "CAUTIO_API_BATCH") {

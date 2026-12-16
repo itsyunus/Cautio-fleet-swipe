@@ -144,7 +144,7 @@ class WhatsAppClient:
                     "message": text,
                     "images": data_urls,
                 },
-                timeout=55.0,
+                timeout=90.0,
             )
             via_label = "Sent via Chrome WA Bridge"
         else:

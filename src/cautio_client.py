@@ -313,7 +313,7 @@ class CautioClient:
         # Primary: capture live Cautio Snapshot View / Offline Status screenshot
         live_res = worker.submit(
             lambda w: w.cautio_snapshot_view_capture(clean_id, channel=channel, max_vehicles=max_vehicles, mode=clean_mode),
-            timeout=70.0,
+            timeout=150.0,
         )
         if live_res and live_res.get("ok") and live_res.get("composite"):
             return live_res

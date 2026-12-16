@@ -1,46 +1,85 @@
-// Bridges window.postMessage from localhost:8765 to Chrome extension background service worker
-window.postMessage({ type: "CAUTIO_BRIDGE_READY" }, "*");
+// Bridges window.postMessage from Fleet Swipe UI to Chrome extension background service worker
+if (!window.__cautioBridgeContentInstalled) {
+  window.__cautioBridgeContentInstalled = true;
 
-window.addEventListener("message", (event) => {
-  if (event.source !== window || !event.data) return;
+  const announceReady = () => {
+    window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: "1.6.2" }, "*");
+  };
 
-  if (event.data.type === "CAUTIO_BRIDGE_PING") {
-    window.postMessage({ type: "CAUTIO_BRIDGE_READY" }, "*");
-    return;
-  }
+  announceReady();
 
-  const forward = (runtimeMsg) => {
-    const { id } = event.data;
-    chrome.runtime.sendMessage(runtimeMsg, (res) => {
-      if (chrome.runtime.lastError) {
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data) return;
+
+    if (event.data.type === "CAUTIO_BRIDGE_PING") {
+      announceReady();
+      return;
+    }
+
+    const forward = (runtimeMsg) => {
+      const { id } = event.data;
+      if (!chrome?.runtime?.id) {
         window.postMessage({
           type: "CAUTIO_BRIDGE_RES",
           id,
           ok: false,
           status: 0,
-          error: chrome.runtime.lastError.message,
+          contextInvalidated: true,
+          error: "Chrome Bridge extension was updated/reloaded — refresh this page once.",
         }, "*");
         return;
       }
-      window.postMessage({ type: "CAUTIO_BRIDGE_RES", id, ...res }, "*");
-    });
-  };
+      try {
+        chrome.runtime.sendMessage(runtimeMsg, (res) => {
+          if (chrome.runtime.lastError) {
+            const errMsg = chrome.runtime.lastError.message || "Extension communication error";
+            const invalidated = /Extension context invalidated/i.test(errMsg);
+            window.postMessage({
+              type: "CAUTIO_BRIDGE_RES",
+              id,
+              ok: false,
+              status: 0,
+              contextInvalidated: invalidated,
+              error: invalidated
+                ? "Chrome Bridge extension was updated/reloaded — refresh this page once."
+                : errMsg,
+            }, "*");
+            return;
+          }
+          window.postMessage({ type: "CAUTIO_BRIDGE_RES", id, ...(res || { ok: false, error: "Empty response from Chrome Bridge" }) }, "*");
+        });
+      } catch (err) {
+        const errMsg = err?.message || String(err);
+        const invalidated = /Extension context invalidated/i.test(errMsg);
+        window.postMessage({
+          type: "CAUTIO_BRIDGE_RES",
+          id,
+          ok: false,
+          status: 0,
+          contextInvalidated: invalidated,
+          error: invalidated
+            ? "Chrome Bridge extension was updated/reloaded — refresh this page once."
+            : errMsg,
+        }, "*");
+      }
+    };
 
-  if (event.data.type === "CAUTIO_BRIDGE_REQ") {
-    const { path, method, body } = event.data;
-    forward({ type: "CRM_FETCH", path, method, body });
-  } else if (event.data.type === "CAUTIO_BRIDGE_LOCAL_API") {
-    const { path, method, body } = event.data;
-    forward({ type: "LOCAL_API", path, method, body });
-  } else if (event.data.type === "CAUTIO_BRIDGE_WA_STATUS") {
-    forward({ type: "WA_STATUS" });
-  } else if (event.data.type === "CAUTIO_BRIDGE_WA_OPEN") {
-    forward({ type: "WA_OPEN_TAB" });
-  } else if (event.data.type === "CAUTIO_BRIDGE_WA_SEND") {
-    forward({ type: "WA_SEND", payload: event.data.payload });
-  } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {
-    forward({ type: "WA_ANALYSE" });
-  } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {
-    forward({ type: "FETCH_IMAGE_DATA_URL", url: event.data.url });
-  }
-});
+    if (event.data.type === "CAUTIO_BRIDGE_REQ") {
+      const { path, method, body } = event.data;
+      forward({ type: "CRM_FETCH", path, method, body });
+    } else if (event.data.type === "CAUTIO_BRIDGE_LOCAL_API") {
+      const { path, method, body } = event.data;
+      forward({ type: "LOCAL_API", path, method, body });
+    } else if (event.data.type === "CAUTIO_BRIDGE_WA_STATUS") {
+      forward({ type: "WA_STATUS" });
+    } else if (event.data.type === "CAUTIO_BRIDGE_WA_OPEN") {
+      forward({ type: "WA_OPEN_TAB" });
+    } else if (event.data.type === "CAUTIO_BRIDGE_WA_SEND") {
+      forward({ type: "WA_SEND", payload: event.data.payload });
+    } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {
+      forward({ type: "WA_ANALYSE" });
+    } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {
+      forward({ type: "FETCH_IMAGE_DATA_URL", url: event.data.url });
+    }
+  });
+}

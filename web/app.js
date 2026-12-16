@@ -48,6 +48,8 @@ const state = {
   crmSavePermits: {},
   overviewSeq: 0,
   overviewAbort: null,
+  snapshotSeq: 0,
+  offlineSnapshotSeq: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -77,6 +79,9 @@ window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
   if (event.data.type === "CAUTIO_BRIDGE_READY") {
     state.bridgeAvailable = true;
+    if (!["127.0.0.1", "localhost"].includes(window.location.hostname) && !localStorage.getItem("cautio_api_base")) {
+      state.chromeOnly = true;
+    }
     return;
   }
   if (event.data.type === "CAUTIO_BRIDGE_RES" && _bridgePending.has(event.data.id)) {
@@ -89,21 +94,50 @@ window.addEventListener("message", (event) => {
 function detectBridge() {
   return new Promise((resolve) => {
     if (state.bridgeAvailable) return resolve(true);
-    window.postMessage({ type: "CAUTIO_BRIDGE_PING" }, "*");
-    setTimeout(() => resolve(state.bridgeAvailable), 250);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(state.bridgeAvailable);
+    };
+    const ping = () => {
+      if (state.bridgeAvailable) return finish();
+      window.postMessage({ type: "CAUTIO_BRIDGE_PING" }, "*");
+    };
+    ping();
+    setTimeout(ping, 180);
+    setTimeout(ping, 420);
+    setTimeout(finish, 780);
   });
 }
 
-function bridgeCall(type, extra = {}, timeoutMs = 15000) {
+function bridgeCall(type, extra = {}, timeoutMs = 45000, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      return reject(new DOMException("Aborted", "AbortError"));
+    }
     const id = `br_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    let onAbort = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    };
     const timer = setTimeout(() => {
       _bridgePending.delete(id);
+      cleanup();
       reject(new Error("Chrome Bridge timed out"));
     }, timeoutMs);
+    if (signal) {
+      onAbort = () => {
+        _bridgePending.delete(id);
+        cleanup();
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
     _bridgePending.set(id, {
       resolve: (res) => {
-        clearTimeout(timer);
+        cleanup();
         resolve(res);
       },
     });
@@ -111,8 +145,8 @@ function bridgeCall(type, extra = {}, timeoutMs = 15000) {
   });
 }
 
-function bridgeFetch(path, method = "GET", body = null) {
-  return bridgeCall("CAUTIO_BRIDGE_REQ", { path, method, body });
+function bridgeFetch(path, method = "GET", body = null, timeoutMs = 30000) {
+  return bridgeCall("CAUTIO_BRIDGE_REQ", { path, method, body }, timeoutMs);
 }
 
 async function fetchImageAsDataUrl(url) {
@@ -172,7 +206,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
     }
     const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
       payload: { action, group_name: groupName, group_link: groupLink, expected_title, message, images: dataUrls },
-    }, 55000);
+    }, 95000);
     if (res.ui_report || !res.ok) {
       await reportWaTelemetry({
         ...(res.ui_report || {}),
@@ -271,13 +305,20 @@ function toast(msg, type = "ok") {
   setTimeout(() => el.remove(), 3600);
 }
 
+function getBridgeTimeoutMs(url) {
+  if (url.startsWith("/api/client/snapshots") || url.startsWith("/api/whatsapp/flush-queue")) return 180000;
+  if (url.startsWith("/api/client/overview") || url.startsWith("/api/whatsapp/send")) return 90000;
+  return 45000;
+}
+
 async function api(url, opts = {}) {
   const callViaBridge = async () => {
     const parsedBody = opts.body ? JSON.parse(opts.body) : null;
     const data = await bridgeCall(
       "CAUTIO_BRIDGE_LOCAL_API",
       { path: url, method: opts.method || "GET", body: parsedBody },
-      75000,
+      getBridgeTimeoutMs(url),
+      opts.signal || null,
     );
     if (!data || data.ok === false) {
       throw new Error(data?.error || "Chrome Bridge API failed");
@@ -298,13 +339,18 @@ async function api(url, opts = {}) {
     });
   } catch (err) {
     if (err && err.name === "AbortError") throw err;
+    if (!state.bridgeAvailable) {
+      await detectBridge();
+    }
     if (state.bridgeAvailable) {
-      state.chromeOnly = true;
+      if (!["127.0.0.1", "localhost"].includes(window.location.hostname)) {
+        state.chromeOnly = true;
+      }
       return callViaBridge();
     }
     const base = getApiBase();
     if (base) {
-      throw new Error(`Cannot reach backend at ${base} — install/reload Chrome Bridge extension (v1.5.0) or run python3 run.py.`);
+      throw new Error(`Cannot reach backend at ${base} — install/reload Chrome Bridge extension (v1.6.2) or run python3 run.py.`);
     }
     throw err;
   }
@@ -333,7 +379,7 @@ async function refreshHealth() {
     const data = await api("/api/health");
     state.settings = data.settings;
     state.connections = data.connections;
-    if (state.bridgeAvailable) {
+    if (state.bridgeAvailable && !data.chrome_only) {
       const me = await bridgeFetch("/api/auth/me").catch(() => null);
       if (me && me.ok && me.data?.user) {
         state.connections.crm = { connected: true, user: me.data.user, via: "chrome-bridge" };
@@ -344,6 +390,8 @@ async function refreshHealth() {
       } else if (waBr && waBr.state && !state.connections.whatsapp?.connected) {
         state.connections.whatsapp = { connected: false, state: waBr.state, via: "chrome-bridge", error: waBr.error };
       }
+    }
+    if (state.bridgeAvailable) {
       const box = $("crm-bridge-box");
       if (box) {
         box.style.borderColor = "rgba(34,197,94,0.45)";
@@ -413,7 +461,18 @@ function renderConnectionsUI() {
     `${c.crm?.via?.startsWith("chrome-bridge") ? "Chrome Bridge" : "Connected"} (${c.crm?.user?.name || c.crm?.user?.empId || "Active"})`,
     "Disconnected",
   );
-  setBadge("conn-cautio-badge", c.cautio?.connected, "Authenticated", c.cautio?.state || "Disconnected");
+  setBadge(
+    "conn-cautio-badge",
+    c.cautio?.connected,
+    "Authenticated",
+    c.cautio?.state === "tab_not_open"
+      ? "Open ind-1.cautio.ai"
+      : c.cautio?.state === "login_needed"
+        ? "Login Needed"
+        : c.cautio?.state === "reload_cautio_tab"
+          ? "Reload Cautio Tab"
+          : (c.cautio?.state || "Disconnected"),
+  );
   setBadge(
     "conn-wa-badge",
     c.whatsapp?.connected,
@@ -557,9 +616,11 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.snapshotComposite = null;
     state.snapshotLoading = false;
     state.snapshotError = null;
+    state.snapshotSeq++;
     state.offlineSnapshot = null;
     state.offlineSnapshotLoading = false;
     state.offlineSnapshotError = null;
+    state.offlineSnapshotSeq++;
     state.filterVehicle = "";
   }
   $("btn-toggle-snapshot-view")?.classList.add("hidden");
@@ -764,6 +825,8 @@ function renderOfflineSnapshotBox() {
 
 async function captureOfflineStatusScreenshot() {
   if (state.offlineSnapshotLoading || !state.activeClient) return;
+  const seq = ++state.offlineSnapshotSeq;
+  const reqClient = state.activeClient;
   state.offlineSnapshotLoading = true;
   state.offlineSnapshotError = null;
   state.offlineSnapshot = null;
@@ -772,11 +835,12 @@ async function captureOfflineStatusScreenshot() {
     const data = await api("/api/client/snapshots", {
       method: "POST",
       body: JSON.stringify({
-        client: state.activeClient,
+        client: reqClient,
         vehicles: [],
         mode: "offline",
       }),
     });
+    if (seq !== state.offlineSnapshotSeq || state.activeClient !== reqClient) return;
     const snapCounts = data.counts || data.composite?.counts;
     if (snapCounts) applyLiveCountsUpdate(snapCounts);
     state.offlineSnapshot = data.composite || null;
@@ -788,11 +852,14 @@ async function captureOfflineStatusScreenshot() {
       toast("Offline Vehicle Status screenshot ready!");
     }
   } catch (e) {
+    if (seq !== state.offlineSnapshotSeq || state.activeClient !== reqClient) return;
     state.offlineSnapshot = null;
     state.offlineSnapshotError = e.message;
   } finally {
-    state.offlineSnapshotLoading = false;
-    renderOfflineSnapshotBox();
+    if (seq === state.offlineSnapshotSeq && state.activeClient === reqClient) {
+      state.offlineSnapshotLoading = false;
+      renderOfflineSnapshotBox();
+    }
   }
 }
 
@@ -826,6 +893,8 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
 
 async function captureLiveSnapshotView(mode = "live") {
   if (state.snapshotLoading || !state.activeClient) return;
+  const seq = ++state.snapshotSeq;
+  const reqClient = state.activeClient;
   const cleanMode = typeof mode === "string" ? mode : "live";
   const isOfflineList = cleanMode === "offline_list";
   const btn = $("btn-capture-snapshots");
@@ -851,13 +920,14 @@ async function captureLiveSnapshotView(mode = "live") {
     const data = await api("/api/client/snapshots", {
       method: "POST",
       body: JSON.stringify({
-        client: state.activeClient,
+        client: reqClient,
         vehicles: state.overview?.live_status?.vehicles || [],
         channel: state.snapshotChannel,
         max_vehicles: state.snapshotMaxVehicles,
         mode: cleanMode,
       }),
     });
+    if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
     const comp = data.composite || null;
     const snapCounts = data.counts || comp?.counts;
     if (snapCounts) applyLiveCountsUpdate(snapCounts);
@@ -885,20 +955,23 @@ async function captureLiveSnapshotView(mode = "live") {
     }
     toast(msg);
   } catch (e) {
+    if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
     state.snapshotComposite = null;
     state.snapshotError = e.message;
     toast(e.message, "err");
   } finally {
-    state.snapshotLoading = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "📸 Capture Live Snapshot View";
+    if (seq === state.snapshotSeq && state.activeClient === reqClient) {
+      state.snapshotLoading = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "📸 Capture Live Snapshot View";
+      }
+      if (offBtn) {
+        offBtn.disabled = false;
+        offBtn.textContent = "📋 Offline Vehicles";
+      }
+      renderSnapshotGrid();
     }
-    if (offBtn) {
-      offBtn.disabled = false;
-      offBtn.textContent = "📋 Offline Vehicles";
-    }
-    renderSnapshotGrid();
   }
 }
 
@@ -947,9 +1020,11 @@ function renderSnapshotGrid() {
     return;
   }
   if (state.snapshotError) {
-    grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:#fca5a5;"><strong>Cannot save/post while cameras are still Connecting:</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
+    const isConnErr = /connecting|0\/\d+ camera/i.test(state.snapshotError);
+    const prefix = isConnErr ? "Cannot save/post while cameras are still Connecting:" : "Snapshot View error:";
+    grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:#fca5a5;"><strong>${prefix}</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
     const retryBtn = $("btn-retry-snap-inline");
-    if (retryBtn) retryBtn.onclick = captureLiveSnapshotView;
+    if (retryBtn) retryBtn.onclick = () => captureLiveSnapshotView("live");
     return;
   }
   if (!state.snapshots.length && !state.snapshotComposite) {
@@ -1620,60 +1695,70 @@ function bindUI() {
       ["deck", "mappings", "templates", "outbox"].forEach((v) => {
         $(`view-${v}`).classList.toggle("hidden", v !== tab);
       });
-      if (tab === "mappings") loadMappingsTab();
-      if (tab === "templates") loadTemplatesTab();
-      if (tab === "outbox") loadOutboxTab();
+      if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
+      if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));
+      if (tab === "outbox") loadOutboxTab().catch((e) => toast(e.message, "err"));
     };
   });
 
   // Top toggles
   $("btn-source-toggle").onclick = async () => {
-    const next = state.settings.data_source === "demo" ? "live" : "demo";
-    const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ data_source: next }) });
-    state.settings = data.settings;
-    renderTopControls();
-    toast(`Switched to ${next.toUpperCase()} data`);
-    state.activeClient = null;
-    $("stage-active").classList.add("hidden");
-    $("stage-empty").classList.remove("hidden");
-    await refreshClients();
+    try {
+      const next = state.settings.data_source === "demo" ? "live" : "demo";
+      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ data_source: next }) });
+      state.settings = data.settings;
+      renderTopControls();
+      toast(`Switched to ${next.toUpperCase()} data`);
+      state.activeClient = null;
+      $("stage-active").classList.add("hidden");
+      $("stage-empty").classList.remove("hidden");
+      await refreshClients();
+    } catch (e) { toast(e.message, "err"); }
   };
 
   $("btn-dryrun-toggle").onclick = async () => {
-    const next = !state.settings.dry_run;
-    if (!next && !confirm("Disable DRY RUN and enable LIVE WRITES? Real WhatsApp messages & CRM saves will execute!")) {
-      return;
-    }
-    const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ dry_run: next }) });
-    state.settings = data.settings;
-    renderTopControls();
-    toast(next ? "Dry-Run SAFE MODE enabled" : "LIVE WRITES enabled!", next ? "ok" : "warn");
+    try {
+      const next = !state.settings.dry_run;
+      if (!next && !confirm("Disable DRY RUN and enable LIVE WRITES? Real WhatsApp messages & CRM saves will execute!")) {
+        return;
+      }
+      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ dry_run: next }) });
+      state.settings = data.settings;
+      renderTopControls();
+      toast(next ? "Dry-Run SAFE MODE enabled" : "LIVE WRITES enabled!", next ? "ok" : "warn");
+    } catch (e) { toast(e.message, "err"); }
   };
 
   // Post mode & WA mode
   document.querySelectorAll("[data-postmode]").forEach((btn) => {
     btn.onclick = async () => {
-      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ post_mode: btn.dataset.postmode }) });
-      state.settings = data.settings;
-      renderTopControls();
+      try {
+        const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ post_mode: btn.dataset.postmode }) });
+        state.settings = data.settings;
+        renderTopControls();
+      } catch (e) { toast(e.message, "err"); }
     };
   });
 
   document.querySelectorAll("[data-wamode]").forEach((btn) => {
     btn.onclick = async () => {
-      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ whatsapp_mode: btn.dataset.wamode }) });
-      state.settings = data.settings;
-      renderTopControls();
+      try {
+        const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ whatsapp_mode: btn.dataset.wamode }) });
+        state.settings = data.settings;
+        renderTopControls();
+      } catch (e) { toast(e.message, "err"); }
     };
   });
 
   document.querySelectorAll("[data-waconfirm]").forEach((btn) => {
     btn.onclick = async () => {
-      const next = btn.dataset.waconfirm === "true";
-      const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ wa_confirm_mode: next }) });
-      state.settings = data.settings;
-      renderTopControls();
-      toast(next ? "Confirm First ON — stages in WhatsApp before sending" : "Auto Send ON — clicks Send automatically");
+      try {
+        const next = btn.dataset.waconfirm === "true";
+        const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ wa_confirm_mode: next }) });
+        state.settings = data.settings;
+        renderTopControls();
+        toast(next ? "Confirm First ON — stages in WhatsApp before sending" : "Auto Send ON — clicks Send automatically");
+      } catch (e) { toast(e.message, "err"); }
     };
   });
 
@@ -1967,13 +2052,15 @@ function bindUI() {
 
   $("btn-flush-queue").onclick = async () => {
     if (!state.queue.length) return;
-    const res = await flushWhatsAppQueue(state.queue);
-    state.postedCount += state.queue.length;
-    state.queue = [];
-    updateDonePill();
-    renderTinderDeck();
-    await refreshOutboxCount();
-    toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Sent ${res.sent} queued posts to WA!`);
+    try {
+      const res = await flushWhatsAppQueue(state.queue);
+      state.postedCount += state.queue.length;
+      state.queue = [];
+      updateDonePill();
+      renderTinderDeck();
+      await refreshOutboxCount();
+      toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Sent ${res.sent} queued posts to WA!`);
+    } catch (e) { toast(e.message, "err"); }
   };
 
   // Misalignment modal
@@ -2042,9 +2129,11 @@ function bindUI() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("btn-crm-logout").onclick = async () => {
-    await api("/api/connect/crm/logout", { method: "POST" });
-    toast("CRM logged out");
-    await refreshHealth();
+    try {
+      await api("/api/connect/crm/logout", { method: "POST" });
+      toast("CRM logged out");
+      await refreshHealth();
+    } catch (e) { toast(e.message, "err"); }
   };
   $("btn-cautio-login").onclick = async () => {
     try {
@@ -2193,12 +2282,14 @@ function bindUI() {
       }
     };
   }
-  $("btn-save-templates").onclick = saveTemplatesTab;
-  $("btn-refresh-outbox").onclick = loadOutboxTab;
+  $("btn-save-templates").onclick = () => saveTemplatesTab().catch((e) => toast(e.message, "err"));
+  $("btn-refresh-outbox").onclick = () => loadOutboxTab().catch((e) => toast(e.message, "err"));
   $("btn-clear-outbox").onclick = async () => {
-    await api("/api/outbox", { method: "DELETE" });
-    loadOutboxTab();
-    refreshOutboxCount();
+    try {
+      await api("/api/outbox", { method: "DELETE" });
+      await loadOutboxTab();
+      await refreshOutboxCount();
+    } catch (e) { toast(e.message, "err"); }
   };
 
   // Keyboard shortcuts for Tinder deck

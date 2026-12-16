@@ -98,10 +98,19 @@ let _cloudTemplatesHydrated = false;
 
 async function cloudGet(key) {
   try {
-    const r = await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`);
-    if (!r.ok) return null;
-    const j = await r.json();
-    return j && j.ok ? j.data : null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const r = await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`, {
+        cache: "no-store",
+        signal: ctrl.signal,
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j && j.ok ? j.data : null;
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
     return null;
   }
@@ -109,11 +118,18 @@ async function cloudGet(key) {
 
 async function cloudSet(key, data) {
   try {
-    await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data }),
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      await fetch(`${CLOUD_STORE_BASE}?key=${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data }),
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {}
 }
 
@@ -121,12 +137,14 @@ async function getClientsMap() {
   const { cautio_clients } = await storageGet(["cautio_clients"]);
   const local = cautio_clients || {};
   if (!_cloudClientsHydrated || Object.keys(local).length === 0) {
-    _cloudClientsHydrated = true;
     const remote = await cloudGet("clients");
-    if (remote && typeof remote === "object" && Object.keys(remote).length > 0) {
-      const merged = { ...remote, ...local };
-      await storageSet({ cautio_clients: merged });
-      return merged;
+    if (remote && typeof remote === "object") {
+      _cloudClientsHydrated = true;
+      if (Object.keys(remote).length > 0) {
+        const merged = { ...remote, ...local };
+        await storageSet({ cautio_clients: merged });
+        return merged;
+      }
     }
   }
   return local;
@@ -175,9 +193,9 @@ async function getMessages() {
   const { cautio_messages } = await storageGet(["cautio_messages"]);
   let m = cautio_messages || null;
   if (!_cloudTemplatesHydrated || !m) {
-    _cloudTemplatesHydrated = true;
     const remote = await cloudGet("templates");
     if (remote && typeof remote === "object") {
+      _cloudTemplatesHydrated = true;
       m = { ...remote, ...(m || {}) };
       await storageSet({ cautio_messages: m });
     }
