@@ -244,12 +244,14 @@
                 <button class="seg-btn" data-snapch="ALL">All Cameras</button>
               </div>
               <select id="snap-max-vehicles" class="input input-sm" style="width:auto;"
-                title="How many active vehicles to load into Snapshot View">
-                <option value="2">2 Vehicles</option>
-                <option value="3">3 Vehicles</option>
+                title="How many active vehicles to scan for Snapshot View">
+                <option value="all" selected>All Active (Scan All)</option>
                 <option value="4">4 Vehicles</option>
-                <option value="6" selected>6 Vehicles</option>
+                <option value="6">6 Vehicles</option>
                 <option value="8">8 Vehicles</option>
+                <option value="12">12 Vehicles</option>
+                <option value="16">16 Vehicles</option>
+                <option value="22">22 Vehicles</option>
               </select>
               <button id="btn-capture-snapshots" class="btn btn-primary">📸 Capture Live Snapshot View</button>
               <button id="btn-capture-offline-list" class="btn btn-ghost"
@@ -265,6 +267,17 @@
             </div>
             <img id="snapshot-composite-img" src="" alt="Captured Snapshot View"
               style="width:100%;max-height:520px;object-fit:contain;border-radius:8px;display:block;background:#000;" />
+          </div>
+
+          <div id="snapshot-trim-bar" class="hidden"
+            style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.02);">
+            <span id="snapshot-trim-count" class="muted text-xs">Showing 0 of 0 camera feeds</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button id="btn-trim-1perveh" class="btn btn-ghost btn-sm" title="Keep max 1 camera feed per vehicle (prefers ADAS)">1 Cam / Vehicle</button>
+              <button id="btn-trim-adas" class="btn btn-ghost btn-sm">ADAS Only</button>
+              <button id="btn-trim-dms" class="btn btn-ghost btn-sm">DMS Only</button>
+              <button id="btn-trim-restore" class="btn btn-amber btn-sm hidden">↺ Restore All</button>
+            </div>
           </div>
 
           <div id="snapshot-grid" class="snapshot-grid"></div>

@@ -32,10 +32,14 @@ const state = {
   misalignedVehicles: new Set(),
   queue: [],
   snapshots: [],
+  allCapturedSnapshots: [],
+  snapshotSidePanelUrl: "",
   snapshotComposite: null,
   snapshotChannel: "ADAS",
-  snapshotMaxVehicles: 6,
+  snapshotMaxVehicles: "all",
   snapshotLoading: false,
+  snapshotProgress: null,
+  snapshotJobId: null,
   snapshotError: null,
   offlineSnapshot: null,
   offlineSnapshotLoading: false,
@@ -612,9 +616,16 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.fatiguePostedCount = 0;
     state.misalignedVehicles = new Set();
     state.queue = [];
+    if (state.snapshotJobId && state.chromeOnly && state.bridgeAvailable) {
+      api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: state.snapshotJobId, cancel: true }) }).catch(() => {});
+    }
     state.snapshots = [];
+    state.allCapturedSnapshots = [];
+    state.snapshotSidePanelUrl = "";
     state.snapshotComposite = null;
     state.snapshotLoading = false;
+    state.snapshotProgress = null;
+    state.snapshotJobId = null;
     state.snapshotError = null;
     state.snapshotSeq++;
     state.offlineSnapshot = null;
@@ -891,6 +902,181 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
   }
 }
 
+function loadHtmlImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Image load failed"));
+    img.src = withApiBase(src);
+  });
+}
+
+function drawCanvasRoundedRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function drawCanvasPill(ctx, text, x, y, h = 24, padX = 11) {
+  ctx.font = "600 12px sans-serif";
+  const w = Math.max(24, Math.round(ctx.measureText(text).width) + padX * 2);
+  ctx.fillStyle = "rgba(17, 24, 39, 0.78)";
+  drawCanvasRoundedRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x + padX, y + h / 2 + 0.5);
+  return w;
+}
+
+async function rebuildSnapshotComposite() {
+  const items = state.snapshots || [];
+  if (!items.length) {
+    state.snapshotComposite = null;
+    renderSnapshotGrid();
+    return;
+  }
+  try {
+    let sideImg = null;
+    if (state.snapshotSidePanelUrl) {
+      sideImg = await loadHtmlImage(state.snapshotSidePanelUrl).catch(() => null);
+    }
+    const n = items.length;
+    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 12 ? 3 : n <= 24 ? 4 : 5;
+    const rows = Math.ceil(n / cols);
+    const pad = 14;
+    const gap = 12;
+    const sideW = sideImg ? Math.min(340, Math.max(260, Math.round((sideImg.width / Math.max(1, sideImg.height)) * 680))) : 0;
+    const sideH = sideImg ? Math.round((sideImg.height / Math.max(1, sideImg.width)) * sideW) : 0;
+    const rightX = sideW ? sideW + 18 : pad;
+    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : cols === 4 ? 290 : 250;
+    const tileH = Math.round((tileW * 9) / 16);
+    const gridW = cols * tileW + (cols - 1) * gap;
+    const barH = 40;
+    const rightH = pad + barH + gap + rows * tileH + (rows - 1) * gap + pad;
+    const totalW = rightX + gridW + pad;
+    const totalH = Math.max(rightH, sideH ? sideH + pad * 2 : 0);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = totalW;
+    canvas.height = totalH;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, totalW, totalH);
+    if (sideImg) {
+      ctx.drawImage(sideImg, pad / 2, pad / 2, sideW, sideH);
+    }
+
+    ctx.fillStyle = "#111315";
+    drawCanvasRoundedRect(ctx, rightX, pad, gridW, barH, 8);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "600 13px sans-serif";
+    ctx.textBaseline = "middle";
+    const st = state.overview?.live_status || {};
+    const barText = sideImg
+      ? "Clear All Videos"
+      : `Clear All Videos   ·   All: ${st.total ?? n}  Running: ${st.running ?? "?"}  Idle: ${st.idle ?? "?"}  Offline: ${st.offline ?? "?"}  (${state.snapshotChannel})`;
+    const bw = ctx.measureText(barText).width;
+    ctx.fillText(barText, rightX + Math.max(12, Math.round((gridW - bw) / 2)), pad + barH / 2 + 0.5);
+
+    for (let i = 0; i < n; i++) {
+      const it = items[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = rightX + col * (tileW + gap);
+      const y = pad + barH + gap + row * (tileH + gap);
+
+      ctx.save();
+      drawCanvasRoundedRect(ctx, x, y, tileW, tileH, 10);
+      ctx.clip();
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(x, y, tileW, tileH);
+      try {
+        const im = await loadHtmlImage(it.image_url);
+        ctx.drawImage(im, x, y, tileW, tileH);
+      } catch {}
+      ctx.restore();
+
+      const ch = String(it.channel || "CAM").toUpperCase();
+      const plate = String(it.vehicle_number || "Vehicle");
+      const closeW = 24;
+      ctx.font = "600 12px sans-serif";
+      const plateW = Math.round(ctx.measureText(plate).width) + 22;
+      const chW = Math.round(ctx.measureText(ch).width) + 22;
+      let cx = x + tileW - 10 - closeW;
+      drawCanvasPill(ctx, "✕", cx, y + 10, 24, 7);
+      cx -= 6 + plateW;
+      drawCanvasPill(ctx, plate, cx, y + 10, 24, 11);
+      cx -= 6 + chW;
+      drawCanvasPill(ctx, ch, cx, y + 10, 24, 11);
+    }
+
+    const outUrl = canvas.toDataURL("image/png");
+    const prev = state.snapshotComposite || {};
+    state.snapshotComposite = {
+      ...prev,
+      mode: "live",
+      channel: prev.channel || state.snapshotChannel,
+      loaded_count: items.length,
+      total_opened: items.length,
+      attempted_count: prev.attempted_count || state.allCapturedSnapshots.length || items.length,
+      has_connecting: false,
+      captured_at: prev.captured_at || nowClockTime(),
+      image_url: outUrl,
+    };
+  } catch {}
+  renderSnapshotGrid();
+}
+
+function removeSnapshotFeed(idx) {
+  if (idx < 0 || idx >= state.snapshots.length) return;
+  const removed = state.snapshots.splice(idx, 1)[0];
+  toast(`Removed ${removed.vehicle_number} (${removed.channel}) from screenshot`);
+  rebuildSnapshotComposite();
+}
+
+function applySnapshotTrimFilter(kind) {
+  const all = state.allCapturedSnapshots || [];
+  if (!all.length) return;
+  if (kind === "restore") {
+    state.snapshots = [...all];
+    toast(`Restored all ${all.length} camera feed(s)`);
+  } else if (kind === "1perveh") {
+    const rank = { ADAS: 1, DMS: 2, PASSENGER: 3, REAR: 4 };
+    const byVeh = new Map();
+    for (const item of all) {
+      const k = item.vehicle_number;
+      const cur = byVeh.get(k);
+      const rNew = rank[String(item.channel || "").toUpperCase()] || 99;
+      const rCur = cur ? (rank[String(cur.channel || "").toUpperCase()] || 99) : 999;
+      if (!cur || rNew < rCur) byVeh.set(k, item);
+    }
+    state.snapshots = Array.from(byVeh.values());
+    toast(`Kept 1 camera per vehicle (${state.snapshots.length} feeds)`);
+  } else if (kind === "adas" || kind === "dms") {
+    const targetCh = kind.toUpperCase();
+    const filtered = all.filter((x) => String(x.channel || "").toUpperCase() === targetCh);
+    if (!filtered.length) {
+      toast(`No ${targetCh} feeds in captured results`, "warn");
+      return;
+    }
+    state.snapshots = filtered;
+    toast(`Filtered to ${targetCh} only (${filtered.length} feeds)`);
+  }
+  rebuildSnapshotComposite();
+}
+
 async function captureLiveSnapshotView(mode = "live") {
   if (state.snapshotLoading || !state.activeClient) return;
   const seq = ++state.snapshotSeq;
@@ -901,15 +1087,19 @@ async function captureLiveSnapshotView(mode = "live") {
   const offBtn = $("btn-capture-offline-list");
   const sendBtn = $("btn-allclear-send");
   state.snapshotLoading = true;
+  state.snapshotProgress = { message: "Starting live camera scan across active vehicles...", captured_count: 0, scanned_count: 0, total_targets: 0 };
+  state.snapshotJobId = null;
   state.snapshotComposite = null;
+  state.snapshotSidePanelUrl = "";
   state.snapshotError = null;
   state.snapshots = [];
+  state.allCapturedSnapshots = [];
   if (sendBtn) sendBtn.disabled = true;
   if (btn) {
     btn.disabled = true;
     btn.textContent = isOfflineList
       ? "Capture Live Snapshot View"
-      : `Loading & Stitching ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel}...`;
+      : `Scanning ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel}...`;
   }
   if (offBtn) {
     offBtn.disabled = true;
@@ -917,16 +1107,63 @@ async function captureLiveSnapshotView(mode = "live") {
   }
   renderSnapshotGrid();
   try {
-    const data = await api("/api/client/snapshots", {
-      method: "POST",
-      body: JSON.stringify({
-        client: reqClient,
-        vehicles: state.overview?.live_status?.vehicles || [],
-        channel: state.snapshotChannel,
-        max_vehicles: state.snapshotMaxVehicles,
-        mode: cleanMode,
-      }),
-    });
+    let data = null;
+    if (state.chromeOnly && state.bridgeAvailable) {
+      const startRes = await api("/api/client/snapshots/start", {
+        method: "POST",
+        body: JSON.stringify({
+          client: reqClient,
+          vehicles: state.overview?.live_status?.vehicles || [],
+          channel: state.snapshotChannel,
+          max_vehicles: state.snapshotMaxVehicles,
+          mode: cleanMode,
+        }),
+      });
+      if (seq !== state.snapshotSeq || state.activeClient !== reqClient) {
+        if (startRes?.job_id) {
+          api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
+        }
+        return;
+      }
+      state.snapshotJobId = startRes.job_id;
+
+      while (true) {
+        await new Promise((r) => setTimeout(r, 850));
+        if (seq !== state.snapshotSeq || state.activeClient !== reqClient) {
+          api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
+          return;
+        }
+        const st = await bridgeCall(
+          "CAUTIO_BRIDGE_LOCAL_API",
+          { path: `/api/client/snapshots/status?job_id=${encodeURIComponent(startRes.job_id)}`, method: "GET", body: null },
+          20000,
+        );
+        if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
+        if (st.progress) {
+          state.snapshotProgress = st.progress;
+          renderSnapshotGrid();
+        }
+        if (st.status === "running") continue;
+        if (st.status === "cancelled") return;
+        if (st.status === "error" || st.ok === false) {
+          throw new Error(st.error || "Snapshot View scan failed");
+        }
+        data = st;
+        break;
+      }
+    } else {
+      data = await api("/api/client/snapshots", {
+        method: "POST",
+        body: JSON.stringify({
+          client: reqClient,
+          vehicles: state.overview?.live_status?.vehicles || [],
+          channel: state.snapshotChannel,
+          max_vehicles: state.snapshotMaxVehicles,
+          mode: cleanMode,
+        }),
+      });
+    }
+
     if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
     const comp = data.composite || null;
     const snapCounts = data.counts || comp?.counts;
@@ -935,8 +1172,13 @@ async function captureLiveSnapshotView(mode = "live") {
     if (comp && !isOffResult && (comp.has_connecting || (comp.loaded_count || 0) === 0 || comp.loaded_count < comp.total_opened)) {
       throw new Error("Blocked: snapshot has Connecting cameras — retry until all cameras are live.");
     }
+    state.snapshotSidePanelUrl = data.side_panel_image || "";
     state.snapshotComposite = comp;
-    state.snapshots = data.items || [];
+    state.allCapturedSnapshots = (data.items || []).map((item, idx) => ({
+      ...item,
+      id: item.id || `feed_${idx + 1}_${item.vehicle_number}_${item.channel}`,
+    }));
+    state.snapshots = [...state.allCapturedSnapshots];
     state.snapshotError = null;
     if (isOffResult && state.overview?.templates_rendered?.all_offline) {
       $("allclear-message-input").value = state.overview.templates_rendered.all_offline;
@@ -950,7 +1192,7 @@ async function captureLiveSnapshotView(mode = "live") {
     } else if (comp) {
       const att = comp.attempted_count || comp.total_opened;
       msg = att > comp.loaded_count
-        ? `Stitched ${comp.loaded_count}/${att} live cameras (skipped offline/stuck streams — 0 Connecting)!`
+        ? `Stitched ${comp.loaded_count}/${att} live cameras (remove unwanted feeds below if needed)!`
         : `Snapshot View stitched (${comp.loaded_count}/${comp.total_opened} live cameras — 0 Connecting)!`;
     }
     toast(msg);
@@ -962,6 +1204,7 @@ async function captureLiveSnapshotView(mode = "live") {
   } finally {
     if (seq === state.snapshotSeq && state.activeClient === reqClient) {
       state.snapshotLoading = false;
+      state.snapshotJobId = null;
       if (btn) {
         btn.disabled = false;
         btn.textContent = "📸 Capture Live Snapshot View";
@@ -1013,10 +1256,52 @@ function renderSnapshotGrid() {
     }
   }
 
+  const trimBar = $("snapshot-trim-bar");
+  const trimCount = $("snapshot-trim-count");
+  const restoreBtn = $("btn-trim-restore");
+  const totalCap = state.allCapturedSnapshots.length;
+  if (trimBar) {
+    const showTrim = !state.snapshotLoading && !state.snapshotError && totalCap > 0;
+    trimBar.classList.toggle("hidden", !showTrim);
+    trimBar.style.display = showTrim ? "flex" : "none";
+    if (trimCount) trimCount.textContent = `Showing ${state.snapshots.length} of ${totalCap} live camera feed(s)`;
+    if (restoreBtn) restoreBtn.classList.toggle("hidden", state.snapshots.length >= totalCap);
+  }
+
   const grid = $("snapshot-grid");
   grid.innerHTML = "";
   if (state.snapshotLoading) {
-    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:22px;border:1px dashed var(--accent);border-radius:10px;text-align:center;">⏳ Progressively capturing each camera as it comes online and stitching everything cleanly (0 Connecting...)...</div>`;
+    const prog = state.snapshotProgress || {};
+    const progText = prog.message || "Scanning active online vehicles and opening live cameras...";
+    const canStopEarly = !!(state.snapshotJobId && (prog.captured_count || 0) > 0);
+    grid.innerHTML = `
+      <div class="muted text-sm" style="grid-column:1/-1;padding:22px;border:1px dashed var(--accent);border-radius:10px;text-align:center;">
+        <div>⏳ ${escapeHtml(progText)}</div>
+        ${state.snapshotJobId ? `<div style="margin-top:12px;display:flex;gap:8px;justify-content:center;">
+          ${canStopEarly ? `<button id="btn-snap-stop-use" class="btn btn-primary btn-sm">⏹ Stop &amp; Use ${prog.captured_count} Captured</button>` : ""}
+          <button id="btn-snap-cancel" class="btn btn-ghost btn-sm">✕ Cancel Scan</button>
+        </div>` : ""}
+      </div>`;
+    if ($("btn-snap-stop-use")) {
+      $("btn-snap-stop-use").onclick = () => {
+        if (!state.snapshotJobId) return;
+        $("btn-snap-stop-use").disabled = true;
+        api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: state.snapshotJobId, cancel: false }) }).catch(() => {});
+      };
+    }
+    if ($("btn-snap-cancel")) {
+      $("btn-snap-cancel").onclick = () => {
+        const jid = state.snapshotJobId;
+        state.snapshotSeq++;
+        state.snapshotLoading = false;
+        state.snapshotJobId = null;
+        if (jid) api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: jid, cancel: true }) }).catch(() => {});
+        const capBtn = $("btn-capture-snapshots");
+        if (capBtn) { capBtn.disabled = false; capBtn.textContent = "📸 Capture Live Snapshot View"; }
+        renderSnapshotGrid();
+        toast("Snapshot scan cancelled");
+      };
+    }
     return;
   }
   if (state.snapshotError) {
@@ -1028,11 +1313,14 @@ function renderSnapshotGrid() {
     return;
   }
   if (!state.snapshots.length && !state.snapshotComposite) {
-    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:18px;border:1px dashed var(--border);border-radius:10px;text-align:center;">Click <strong>Capture Live Snapshot View</strong> above to grab and save the Snapshot View screenshot.</div>`;
+    const emptyMsg = state.allCapturedSnapshots.length > 0
+      ? `All ${state.allCapturedSnapshots.length} captured feeds were removed — click <strong>↺ Restore All</strong> above or <strong>Capture Live Snapshot View</strong>.`
+      : `Click <strong>Capture Live Snapshot View</strong> above to scan all active vehicles and stitch live feeds.`;
+    grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:18px;border:1px dashed var(--border);border-radius:10px;text-align:center;">${emptyMsg}</div>`;
     return;
   }
 
-  state.snapshots.forEach((s) => {
+  state.snapshots.forEach((s, idx) => {
     const isMis = state.misalignedVehicles.has(s.vehicle_number);
     const card = document.createElement("div");
     card.className = `snap-card ${isMis ? "misaligned" : ""}`;
@@ -1043,10 +1331,14 @@ function renderSnapshotGrid() {
           <strong class="plate-text">${escapeHtml(s.vehicle_number)}</strong>
           <div class="muted text-xs">${escapeHtml(s.channel)} · ${escapeHtml(s.captured_at)}</div>
         </div>
-        <button class="btn btn-sm ${isMis ? "btn-amber" : "btn-ghost"}">${isMis ? "⚠ Flagged" : "⚠ Misaligned?"}</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-sm btn-misalign ${isMis ? "btn-amber" : "btn-ghost"}">${isMis ? "⚠ Flagged" : "⚠ Misaligned?"}</button>
+          <button class="btn btn-sm btn-danger btn-remove-feed" title="Remove this feed from the final composite screenshot">✕ Remove</button>
+        </div>
       </div>
     `;
-    card.querySelector("button").onclick = () => openMisalignModal(s.vehicle_number, s.misalign_caption, [s.image_url]);
+    card.querySelector(".btn-misalign").onclick = () => openMisalignModal(s.vehicle_number, s.misalign_caption, [s.image_url]);
+    card.querySelector(".btn-remove-feed").onclick = () => removeSnapshotFeed(idx);
     grid.appendChild(card);
   });
 }
@@ -1869,22 +2161,22 @@ function bindUI() {
     btn.onclick = () => {
       state.snapshotChannel = btn.dataset.snapch || "ADAS";
       document.querySelectorAll("[data-snapch]").forEach((b) => b.classList.toggle("active", b === btn));
-      // Smart default: when picking All Cameras (up to 3 cams/vehicle), default to 3 vehicles (<=9 feeds) if currently at 6+
-      if (state.snapshotChannel === "ALL" && state.snapshotMaxVehicles > 4) {
-        state.snapshotMaxVehicles = 3;
-        if ($("snap-max-vehicles")) $("snap-max-vehicles").value = "3";
-      }
       state.snapshotComposite = null;
       captureLiveSnapshotView();
     };
   });
   if ($("snap-max-vehicles")) {
     $("snap-max-vehicles").onchange = (e) => {
-      state.snapshotMaxVehicles = parseInt(e.target.value, 10) || 6;
+      const val = e.target.value;
+      state.snapshotMaxVehicles = val === "all" ? "all" : (parseInt(val, 10) || "all");
       state.snapshotComposite = null;
       captureLiveSnapshotView();
     };
   }
+  if ($("btn-trim-1perveh")) $("btn-trim-1perveh").onclick = () => applySnapshotTrimFilter("1perveh");
+  if ($("btn-trim-adas")) $("btn-trim-adas").onclick = () => applySnapshotTrimFilter("adas");
+  if ($("btn-trim-dms")) $("btn-trim-dms").onclick = () => applySnapshotTrimFilter("dms");
+  if ($("btn-trim-restore")) $("btn-trim-restore").onclick = () => applySnapshotTrimFilter("restore");
   $("btn-capture-snapshots").onclick = () => captureLiveSnapshotView("live");
   if ($("btn-capture-offline-list")) {
     $("btn-capture-offline-list").onclick = () => captureLiveSnapshotView("offline_list");

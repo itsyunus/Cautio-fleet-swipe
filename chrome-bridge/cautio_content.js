@@ -233,23 +233,52 @@ if (!window.__cautioContentInstalled) {
     return null;
   }
 
+  function querySelectorAllDeep(root, selector) {
+    const out = [];
+    const seen = new Set();
+    const visit = (node) => {
+      if (!node || typeof node.querySelectorAll !== "function") return;
+      for (const el of node.querySelectorAll(selector)) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          out.push(el);
+        }
+      }
+      for (const el of node.querySelectorAll("*")) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      }
+    };
+    visit(root || document);
+    return out;
+  }
+
   function findClearVideosButton() {
-    return Array.from(document.querySelectorAll("button"))
-      .find((b) => /Clear All Videos/i.test((b.textContent || "").trim())) || null;
+    return Array.from(document.querySelectorAll('button, [role="button"]'))
+      .find((b) => /Clear(?:\s+All)?\s+Videos?/i.test((b.textContent || "").trim())) || null;
   }
 
   function findVideoGridContainer() {
     const clearBtn = findClearVideosButton();
-    if (!clearBtn) return { clearBtn: null, vidPane: null };
+    if (!clearBtn) {
+      const sideEl = findVehicleStatusPanel();
+      const rightEl = findRightWorkspaceContainer(sideEl);
+      if (rightEl && querySelectorAllDeep(rightEl, "video").length > 0) {
+        return { clearBtn: null, vidPane: rightEl };
+      }
+      return { clearBtn: null, vidPane: null };
+    }
     let el = clearBtn.parentElement;
-    for (let depth = 0; depth < 5 && el && el !== document.body; depth++) {
+    for (let depth = 0; depth < 6 && el && el !== document.body; depth++) {
       const parent = el.parentElement;
-      if (el.querySelector("video") || el.querySelector("[class*='grid']")) {
+      if (querySelectorAllDeep(el, "video").length > 0) {
         return { clearBtn, vidPane: el };
       }
       if (!parent || parent === document.body) break;
       const pTxt = parent.innerText || "";
       if (/Vehicle Status/i.test(pTxt) || parent.querySelector(".gm-style, canvas[aria-label*='Map' i]")) {
+        if (querySelectorAllDeep(el, "video").length === 0 && querySelectorAllDeep(parent, "video").length > 0) {
+          return { clearBtn, vidPane: parent };
+        }
         return { clearBtn, vidPane: el };
       }
       el = parent;
@@ -531,32 +560,79 @@ if (!window.__cautioContentInstalled) {
     return cards;
   }
 
+  function isElVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.05) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function findSingleTileRoot(mediaEl, vidContainer) {
+    let cur = mediaEl.parentElement;
+    let chosen = mediaEl.parentElement;
+    while (cur && cur !== vidContainer && cur !== document.body) {
+      if (Array.from(cur.querySelectorAll('button, [role="button"]')).some((b) => /Clear(?:\s+All)?\s+Videos?/i.test(b.textContent || ""))) {
+        break;
+      }
+      const mediaCount = querySelectorAllDeep(cur, "video").length +
+        Array.from(cur.querySelectorAll("canvas")).filter((c) => !c.closest(".gm-style") && c.width >= 120 && c.height >= 75).length;
+      if (mediaCount > 1) break;
+      const connCount = Array.from(cur.querySelectorAll("*"))
+        .filter((el) => el.children.length === 0 && isElVisible(el) && /^(Connecting|Reconnecting|Loading stream)/i.test((el.textContent || "").trim())).length;
+      if (connCount > 1) break;
+      const closeBtns = Array.from(cur.querySelectorAll("button")).filter((b) => !/Clear/i.test(b.textContent || "")).length;
+      if (closeBtns > 1) break;
+      chosen = cur;
+      const parent = cur.parentElement;
+      if (parent) {
+        const pst = getComputedStyle(parent);
+        if ((pst.display.includes("grid") || pst.display.includes("flex")) && parent.children.length >= 2) {
+          const sibHasOverlay = Array.from(parent.children).some((ch) =>
+            ch !== cur && (/Connecting|Loading|Offline|ADAS|DMS|Passenger|Rear/i.test(ch.innerText || "") || ch.querySelector("video, canvas"))
+          );
+          if (sibHasOverlay) break;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return chosen || mediaEl.parentElement;
+  }
+
+  function hasVisibleStatusBlock(tile) {
+    if (!tile) return false;
+    const leaves = Array.from(tile.querySelectorAll("*")).filter((el) => el.children.length === 0 && !el.closest("button"));
+    for (const el of leaves) {
+      if (!isElVisible(el)) continue;
+      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (/^(Connecting|Reconnecting|Buffering|Loading\s*(?:stream|video)?|Stream\s*(?:unavailable|offline|failed)|Failed\s*to\s*load|Unable\s*to\s*(?:load|connect)|Camera\s*offline|Device\s*offline)\b/i.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function getTileContainerAndElements(vidContainer) {
-    if (!vidContainer) return { tiles: [], vids: [], connEls: [] };
-    const vids = Array.from(vidContainer.querySelectorAll("video"));
+    if (!vidContainer) return { tiles: [], mediaEls: [], vids: [], connEls: [] };
+    const sideEl = findVehicleStatusPanel();
+    const vids = querySelectorAllDeep(vidContainer, "video").filter((v) => !sideEl || !sideEl.contains(v));
+    const canvases = Array.from(vidContainer.querySelectorAll("canvas")).filter((c) => {
+      if (sideEl && sideEl.contains(c)) return false;
+      if (c.closest(".gm-style")) return false;
+      const r = c.getBoundingClientRect();
+      return c.width >= 120 && c.height >= 75 && r.width >= 100 && r.height >= 60;
+    });
+    const mediaEls = [...vids, ...canvases];
     const connEls = Array.from(vidContainer.querySelectorAll("*")).filter(
-      (el) => el.children.length === 0 && /Connecting/i.test(el.textContent || "")
+      (el) => el.children.length === 0 && isElVisible(el) && /Connecting/i.test(el.textContent || "")
     );
 
-    // Group into individual video tile cards (each tile has 1 close 'X' button or 1 video/connecting overlay)
     const tileSet = new Set();
-    const seeds = [...vids, ...connEls];
-    for (const seed of seeds) {
-      let cur = seed.parentElement;
-      let chosen = null;
-      while (cur && cur !== vidContainer && cur !== document.body) {
-        const innerVids = cur.querySelectorAll("video").length;
-        const innerBtns = Array.from(cur.querySelectorAll("button")).filter((b) => !/Clear All Videos/i.test(b.textContent || "")).length;
-        if (innerVids <= 1 && innerBtns >= 1) {
-          chosen = cur;
-        } else if (innerVids > 1) {
-          break;
-        }
-        cur = cur.parentElement;
-      }
-      if (chosen) tileSet.add(chosen);
+    for (const m of mediaEls) {
+      const root = findSingleTileRoot(m, vidContainer);
+      if (root) tileSet.add(root);
     }
-    return { tiles: Array.from(tileSet), vids, connEls };
+    return { tiles: Array.from(tileSet), mediaEls, vids, connEls };
   }
 
   function readTileLabel(tile, fallbackInfo, knownPlates = null) {
@@ -625,40 +701,89 @@ if (!window.__cautioContentInstalled) {
     return { ok: false, counts: null };
   }
 
-  function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null) {
+  function isCanvasNonBlank(canvas) {
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return true;
+      const w = canvas.width;
+      const h = canvas.height;
+      const xs = [0.2, 0.5, 0.8].map((f) => Math.max(0, Math.min(w - 1, Math.floor(w * f))));
+      const ys = [0.2, 0.5, 0.8].map((f) => Math.max(0, Math.min(h - 1, Math.floor(h * f))));
+      let maxVal = 0;
+      for (const x of xs) {
+        for (const y of ys) {
+          const d = ctx.getImageData(x, y, 1, 1).data;
+          maxVal = Math.max(maxVal, d[0], d[1], d[2]);
+          if (maxVal > 6) return true;
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null, allowDarkFrame = false) {
     const scope = vidContainer || document.body;
-    const { tiles, vids } = getTileContainerAndElements(scope);
+    const { tiles, mediaEls } = getTileContainerAndElements(scope);
     let activeNow = 0;
 
-    for (let idx = 0; idx < vids.length; idx++) {
-      const v = vids[idx];
-      if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) continue;
-      const tile = tiles.find((t) => t.contains(v)) || v.closest("div[class]")?.parentElement || v.parentElement;
-      const tileTxt = tile ? (tile.innerText || "") : "";
-      if (/Connecting|Loading|Failed|Unable to|Offline|Retry/i.test(tileTxt)) continue;
+    for (let idx = 0; idx < mediaEls.length; idx++) {
+      const media = mediaEls[idx];
+      if (!media || !isElVisible(media)) continue;
+      if (media.tagName === "VIDEO") {
+        if (media.readyState < 2 || media.videoWidth <= 0 || media.videoHeight <= 0) continue;
+      } else if (media.tagName === "CANVAS") {
+        if (media.width < 120 || media.height < 75) continue;
+      }
+
+      const tile = findSingleTileRoot(media, scope) || tiles.find((t) => t.contains(media)) || media.parentElement;
+      if (hasVisibleStatusBlock(tile)) continue;
 
       const fallback = fallbackTargets[idx] || fallbackTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
       const info = readTileLabel(tile, fallback, knownPlates);
       const key = `${info.plate}__${info.channel}`;
 
+      const rectBox = media.getBoundingClientRect();
+      const tileRect = rectBox.width >= 80 && rectBox.height >= 50
+        ? {
+            x: Math.max(0, Math.round(rectBox.left)),
+            y: Math.max(0, Math.round(rectBox.top)),
+            width: Math.round(rectBox.width),
+            height: Math.round(rectBox.height),
+            viewportW: window.innerWidth,
+            viewportH: window.innerHeight,
+          }
+        : null;
+
+      let dataUrl = "";
+      let tainted = false;
       try {
         const c = document.createElement("canvas");
-        c.width = v.videoWidth;
-        c.height = v.videoHeight;
-        c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-        const dataUrl = c.toDataURL("image/jpeg", 0.92);
-        if (dataUrl && dataUrl.length > 500) {
-          activeNow++;
-          const prev = capturedMap.get(key);
-          capturedMap.set(key, {
-            key,
-            plate: info.plate,
-            channel: info.channel,
-            dataUrl,
-            ticksLive: (prev?.ticksLive || 0) + 1,
-          });
+        c.width = media.tagName === "VIDEO" ? media.videoWidth : media.width;
+        c.height = media.tagName === "VIDEO" ? media.videoHeight : media.height;
+        c.getContext("2d").drawImage(media, 0, 0, c.width, c.height);
+        if (!allowDarkFrame && !isCanvasNonBlank(c)) {
+          continue;
         }
-      } catch {}
+        dataUrl = c.toDataURL("image/jpeg", 0.90);
+      } catch {
+        tainted = true;
+      }
+
+      if ((dataUrl && dataUrl.length > 500) || (tainted && tileRect)) {
+        activeNow++;
+        const prev = capturedMap.get(key);
+        capturedMap.set(key, {
+          key,
+          plate: info.plate,
+          channel: info.channel,
+          dataUrl: dataUrl || "",
+          needsCrop: !dataUrl && !!tileRect,
+          rect: tileRect,
+          ticksLive: (prev?.ticksLive || 0) + 1,
+        });
+      }
     }
     return activeNow;
   }
@@ -818,185 +943,38 @@ if (!window.__cautioContentInstalled) {
         };
       }
 
-      await clearOpenVideosWait();
-
-      const preferred = String(channel || "ADAS").trim().toUpperCase();
-      const scanCardsList = async () => {
-        const curSide = findVehicleStatusPanel() || sideEl;
-        const curScroll = findVehicleScrollContainer(curSide) || scrollEl;
-        const map = new Map();
-        const grab = () => {
-          for (const c of collectActiveCards(curSide)) {
-            if (!map.has(c.plate)) map.set(c.plate, c);
-          }
-        };
-        if (curScroll) curScroll.scrollTop = 0;
-        await sleep(140);
-        grab();
-        if (curScroll && map.size < maxVehicles) {
-          const maxScroll = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
-          const step = Math.max(180, Math.round(curScroll.clientHeight * 0.75));
-          for (let pos = step; pos <= maxScroll + step && map.size < maxVehicles * 2; pos += step) {
-            curScroll.scrollTop = Math.min(pos, maxScroll);
-            await sleep(160);
-            grab();
-            if (pos >= maxScroll) break;
-          }
-        }
-        return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
-      };
-
-      const candidates = await scanCardsList();
-
-      const buildTargets = (allowFallbackCh, limitVehicles = maxVehicles, skipPlates = new Set()) => {
-        const list = [];
-        let vehCount = 0;
-        for (const item of candidates) {
-          if (skipPlates.has(item.plate)) continue;
-          if (vehCount >= limitVehicles) break;
-          const uniqueByCh = new Map();
-          for (const p of item.pills) {
-            const ch = (p.textContent || "").trim().toUpperCase();
-            if (!uniqueByCh.has(ch)) uniqueByCh.set(ch, p);
-          }
-          if (!uniqueByCh.size) continue;
-
-          if (preferred === "ALL") {
-            vehCount++;
-            for (const [chName, btn] of uniqueByCh.entries()) {
-              list.push({ plate: item.plate, channel: chName, card: item.card, btn });
-            }
-          } else {
-            let targetBtn = uniqueByCh.get(preferred) || (uniqueByCh.size === 1 ? Array.from(uniqueByCh.values())[0] : null);
-            if (!targetBtn && allowFallbackCh) targetBtn = Array.from(uniqueByCh.values())[0];
-            if (targetBtn) {
-              vehCount++;
-              list.push({ plate: item.plate, channel: (targetBtn.textContent || "").trim().toUpperCase(), card: item.card, btn: targetBtn });
-            }
-          }
-        }
-        return list;
-      };
-
-      let usedFallback = false;
-      let targets = buildTargets(false, maxVehicles);
-      if (!targets.length && candidates.length) {
-        usedFallback = true;
-        targets = buildTargets(true, maxVehicles);
-      }
-
+      const rawLimit = String(maxVehicles ?? "all").trim().toLowerCase();
+      const limitNum = (rawLimit === "all" || rawLimit === "0" || rawLimit === "")
+        ? 9999
+        : Math.max(1, parseInt(rawLimit, 10) || 9999);
+      const { targets, backupTargets, knownPlates } = await buildLiveTargetsPlan(sideEl, scrollEl, channel, limitNum);
       if (!targets.length) {
         return { ok: false, error: `No active Running/Idle vehicles have '${channel}' cameras available.` };
       }
 
-      const initialPlates = new Set(targets.map((t) => t.plate));
-      const backupTargets = buildTargets(usedFallback, 4, initialPlates);
-      const knownPlates = new Map();
-      for (const t of [...targets, ...backupTargets]) {
-        const np = normalizePlate(t.plate);
-        if (np) knownPlates.set(np, t.plate);
-      }
-
-      const expandRealVidPane = () => {
-        const { vidPane } = findVideoGridContainer();
-        if (!vidPane) return;
-        const panelWrapper = vidPane.closest("[data-panel]") || vidPane.parentElement;
-        if (panelWrapper && panelWrapper.parentElement) {
-          for (const sib of Array.from(panelWrapper.parentElement.children)) {
-            if (
-              sib !== panelWrapper &&
-              (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') ||
-                sib.getAttribute("role") === "separator" ||
-                sib.hasAttribute("data-panel-resize-handle-id"))
-            ) {
-              setSavedStyle(sib, "display", "none");
-            }
-          }
-          setSavedStyle(panelWrapper, "flex", "1 1 0%");
-          setSavedStyle(panelWrapper, "maxWidth", "none");
-          setSavedStyle(panelWrapper, "width", "100%");
-          setSavedStyle(vidPane, "width", "100%");
-          setSavedStyle(vidPane, "maxHeight", "none");
-          setSavedStyle(vidPane, "overflow", "visible");
-          window.dispatchEvent(new Event("resize"));
-        }
-      };
-
-      const openAndCaptureBatch = async (batchList, maxTicks, stopWhenTotalTargetReached = false) => {
-        const freshCandidates = await scanCardsList();
-        const activeTargets = [];
-        for (const item of batchList) {
-          let btn = item.btn && item.btn.isConnected ? item.btn : null;
-          let card = item.card && item.card.isConnected ? item.card : null;
-          if (!btn || !card) {
-            const cardObj = freshCandidates.find((c) => c.plate === item.plate);
-            if (cardObj) {
-              card = cardObj.card;
-              btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === item.channel) || null;
-            }
-          }
-          if (btn && card) {
-            try {
-              card.scrollIntoView({ block: "nearest" });
-              btn.click();
-              activeTargets.push(item);
-            } catch {}
-            await sleep(75);
-          }
-        }
-        if (!activeTargets.length) return;
-
-        if (scrollEl) scrollEl.scrollTop = 0;
-        await sleep(400);
-        expandRealVidPane();
-
-        for (let tick = 0; tick < maxTicks; tick++) {
-          if (Date.now() > deadlineMs && capturedMap.size > 0) break;
-          await sleep(450);
-          const { vidPane } = findVideoGridContainer();
-          captureLiveTilesIntoMap(vidPane || document.body, capturedMap, activeTargets, knownPlates);
-          const batchDone = activeTargets.every((bt) => {
-            const entry = capturedMap.get(`${bt.plate}__${bt.channel}`);
-            return entry && entry.ticksLive >= 2;
-          });
-          if (batchDone || (stopWhenTotalTargetReached && capturedMap.size >= targets.length)) break;
-        }
-        await clearOpenVideosWait();
-        restoreSnapshotLayout();
-      };
-
-      // Progressive Capture Map: captures each camera the moment it produces live frames
       const capturedMap = new Map();
-
-      // Pass 1: Open targets together (or in batches of 6 when All Cameras + high vehicle count > 8)
-      const chunkSize = targets.length > 8 ? 6 : targets.length;
-      const pass1Ticks = targets.length > 8 ? 26 : 32;
+      const chunkSize = targets.length > 6 ? 5 : targets.length;
+      const deadlineMs = Date.now() + 125000;
       for (let off = 0; off < targets.length; off += chunkSize) {
-        if (Date.now() > deadlineMs && capturedMap.size > 0) break;
+        if (Date.now() > deadlineMs) break;
         const batch = targets.slice(off, off + chunkSize);
-        await openAndCaptureBatch(batch, pass1Ticks, false);
-        if (off + chunkSize < targets.length) await sleep(200);
+        await runBatchOpenWaitCapture(batch, knownPlates, capturedMap, 8000);
       }
 
-      // Pass 2: Retry missing cameras in pairs of 2 while budget remains
       const missing = targets.filter((t) => !capturedMap.has(`${t.plate}__${t.channel}`));
       if (missing.length > 0 && Date.now() < deadlineMs) {
-        await sleep(200);
         for (let off = 0; off < missing.length; off += 2) {
-          if (Date.now() > deadlineMs && capturedMap.size > 0) break;
-          await openAndCaptureBatch(missing.slice(off, off + 2), 18, false);
+          if (Date.now() > deadlineMs) break;
+          await runBatchOpenWaitCapture(missing.slice(off, off + 2), knownPlates, capturedMap, 7000);
         }
-
-        // Pass 2b: Pull backup active vehicles if any target cameras stayed dead
         if (capturedMap.size < targets.length && backupTargets.length > 0 && Date.now() < deadlineMs) {
           for (let off = 0; off < backupTargets.length && capturedMap.size < targets.length; off += 2) {
-            if (Date.now() > deadlineMs && capturedMap.size > 0) break;
-            await openAndCaptureBatch(backupTargets.slice(off, off + 2), 18, true);
+            if (Date.now() > deadlineMs) break;
+            await runBatchOpenWaitCapture(backupTargets.slice(off, off + 2), knownPlates, capturedMap, 7000);
           }
         }
       }
 
-      // Order captured frames cleanly matching original target order
       const capturedList = [];
       const usedKeys = new Set();
       for (const t of targets) {
@@ -1017,28 +995,15 @@ if (!window.__cautioContentInstalled) {
         return {
           ok: false,
           reason: "cameras_still_connecting",
-          error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting. Retry or lower Vehicle count.`,
+          error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting.`,
         };
       }
 
-      // Highlight captured vehicle camera pills in Vehicle Status cleanly
-      const activeSet = new Set(capturedList.map((x) => `${x.plate}__${x.channel}`));
-      for (const c of collectActiveCards(sideEl)) {
-        for (const p of c.pills) {
-          const ch = (p.textContent || "").trim().toUpperCase();
-          if (activeSet.has(`${c.plate}__${ch}`)) {
-            setSavedStyle(p, "backgroundColor", "#111315");
-            setSavedStyle(p, "color", "#ffffff");
-            setSavedStyle(p, "borderColor", "#111315");
-          }
-        }
-      }
-
+      highlightCapturedPills(sideEl, capturedList);
       if (scrollEl) scrollEl.scrollTop = 0;
       window.scrollTo(0, 0);
       await sleep(150);
 
-      // Stitch all captured camera frames into one identical Cautio grid beside Vehicle Status
       const rightContainer = findRightWorkspaceContainer(sideEl);
       const { panel: stitchedPanel, clearBar, grid } = buildStitchedPanel(rightContainer, sideEl, capturedList);
       await sleep(220);
@@ -1073,12 +1038,6 @@ if (!window.__cautioContentInstalled) {
         }
       }
 
-      const frames = capturedList.map((item) => ({
-        plate: item.plate,
-        channel: item.channel,
-        dataUrl: item.dataUrl,
-      }));
-
       return {
         ok: true,
         mode: "live",
@@ -1086,14 +1045,349 @@ if (!window.__cautioContentInstalled) {
         loaded_count: capturedList.length,
         total_opened: capturedList.length,
         attempted_count: targets.length,
-        channel: preferred,
+        channel: String(channel || "ADAS").trim().toUpperCase(),
         crop,
-        frames,
+        frames: capturedList.map((item) => ({
+          plate: item.plate,
+          channel: item.channel,
+          dataUrl: item.dataUrl || "",
+          needsCrop: !!item.needsCrop,
+          rect: item.rect || null,
+        })),
       };
     } catch (err) {
       restoreSnapshotLayout();
       return { ok: false, error: err?.message || String(err) };
     }
+  }
+
+  async function scanAllActiveCards(sideEl, scrollEl) {
+    const curSide = findVehicleStatusPanel() || sideEl;
+    const curScroll = findVehicleScrollContainer(curSide) || scrollEl;
+    const map = new Map();
+    const grab = () => {
+      for (const c of collectActiveCards(curSide)) {
+        if (!map.has(c.plate)) map.set(c.plate, c);
+      }
+    };
+    if (curScroll) curScroll.scrollTop = 0;
+    await sleep(140);
+    grab();
+    if (curScroll) {
+      const maxScroll = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
+      const step = Math.max(160, Math.round(curScroll.clientHeight * 0.65));
+      for (let pos = step; pos <= maxScroll + step; pos += step) {
+        curScroll.scrollTop = Math.min(pos, maxScroll);
+        await sleep(150);
+        grab();
+        if (pos >= maxScroll) break;
+      }
+      curScroll.scrollTop = 0;
+      await sleep(100);
+    }
+    return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
+  }
+
+  function expandRightVideoPane() {
+    const { vidPane } = findVideoGridContainer();
+    if (!vidPane) return;
+    const panelWrapper = vidPane.closest("[data-panel]") || vidPane.parentElement;
+    if (panelWrapper && panelWrapper.parentElement) {
+      for (const sib of Array.from(panelWrapper.parentElement.children)) {
+        if (
+          sib !== panelWrapper &&
+          (sib.querySelector('.gm-style, canvas[aria-label*="Map" i]') ||
+            sib.getAttribute("role") === "separator" ||
+            sib.hasAttribute("data-panel-resize-handle-id"))
+        ) {
+          setSavedStyle(sib, "display", "none");
+        }
+      }
+      setSavedStyle(panelWrapper, "flex", "1 1 0%");
+      setSavedStyle(panelWrapper, "maxWidth", "none");
+      setSavedStyle(panelWrapper, "width", "100%");
+      setSavedStyle(vidPane, "width", "100%");
+      setSavedStyle(vidPane, "maxHeight", "none");
+      setSavedStyle(vidPane, "overflow", "visible");
+      window.dispatchEvent(new Event("resize"));
+    }
+  }
+
+  async function buildLiveTargetsPlan(sideEl, scrollEl, channel = "ADAS", limitNum = 9999) {
+    const preferred = String(channel || "ADAS").trim().toUpperCase();
+    const candidates = await scanAllActiveCards(sideEl, scrollEl);
+
+    const buildTargets = (allowFallbackCh, limitVehicles, skipPlates = new Set()) => {
+      const list = [];
+      let vehCount = 0;
+      for (const item of candidates) {
+        if (skipPlates.has(item.plate)) continue;
+        if (vehCount >= limitVehicles) break;
+        const uniqueByCh = new Map();
+        for (const p of item.pills) {
+          const ch = (p.textContent || "").trim().toUpperCase();
+          if (!uniqueByCh.has(ch)) uniqueByCh.set(ch, p);
+        }
+        if (!uniqueByCh.size) continue;
+
+        if (preferred === "ALL") {
+          vehCount++;
+          for (const [chName, btn] of uniqueByCh.entries()) {
+            list.push({ plate: item.plate, channel: chName, isRunning: item.isRunning, card: item.card, btn });
+          }
+        } else {
+          let targetBtn = uniqueByCh.get(preferred) || (uniqueByCh.size === 1 ? Array.from(uniqueByCh.values())[0] : null);
+          if (!targetBtn && allowFallbackCh) targetBtn = Array.from(uniqueByCh.values())[0];
+          if (targetBtn) {
+            vehCount++;
+            list.push({
+              plate: item.plate,
+              channel: (targetBtn.textContent || "").trim().toUpperCase(),
+              isRunning: item.isRunning,
+              card: item.card,
+              btn: targetBtn,
+            });
+          }
+        }
+      }
+      return list;
+    };
+
+    let usedFallback = false;
+    let targets = buildTargets(false, limitNum);
+    if (!targets.length && candidates.length) {
+      usedFallback = true;
+      targets = buildTargets(true, limitNum);
+    }
+
+    const initialPlates = new Set(targets.map((t) => t.plate));
+    const backupTargets = limitNum < 9999 ? buildTargets(usedFallback, 6, initialPlates) : [];
+    const knownPlates = new Map();
+    for (const t of [...targets, ...backupTargets]) {
+      const np = normalizePlate(t.plate);
+      if (np) knownPlates.set(np, t.plate);
+    }
+    return { targets, backupTargets, knownPlates };
+  }
+
+  function highlightCapturedPills(sideEl, capturedList) {
+    if (!sideEl || !capturedList?.length) return;
+    const activeSet = new Set(capturedList.map((x) => `${x.plate}__${x.channel}`));
+    for (const c of collectActiveCards(sideEl)) {
+      for (const p of c.pills) {
+        const ch = (p.textContent || "").trim().toUpperCase();
+        if (activeSet.has(`${c.plate}__${ch}`)) {
+          setSavedStyle(p, "backgroundColor", "#111315");
+          setSavedStyle(p, "color", "#ffffff");
+          setSavedStyle(p, "borderColor", "#111315");
+        }
+      }
+    }
+  }
+
+  function getSidePanelCrop(sideEl) {
+    const rawSideBox = sideEl ? sideEl.getBoundingClientRect() : null;
+    if (!rawSideBox || rawSideBox.width <= 120 || rawSideBox.width > 600) return null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const contentBottom = findOfflineBottomAnchor(sideEl);
+    const x = Math.max(0, Math.round(rawSideBox.left - 4));
+    const y = Math.max(0, Math.round(rawSideBox.top - 4));
+    const right = Math.min(vw, Math.round(rawSideBox.right + 4));
+    const tightBottom = contentBottom ? Math.min(rawSideBox.bottom + 4, contentBottom + 14) : rawSideBox.bottom + 4;
+    const bottom = Math.min(vh, Math.max(y + 180, Math.round(tightBottom)));
+    return { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
+  }
+
+  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 8000, keepOpenOnExit = false) {
+    await clearOpenVideosWait();
+    restoreSnapshotLayout();
+    const sideEl = findVehicleStatusPanel();
+    const scrollEl = findVehicleScrollContainer(sideEl);
+    const freshCandidates = await scanAllActiveCards(sideEl, scrollEl);
+    const activeTargets = [];
+
+    for (const item of batchList) {
+      let btn = item.btn && item.btn.isConnected ? item.btn : null;
+      let card = item.card && item.card.isConnected ? item.card : null;
+      if (!btn || !card) {
+        const cardObj = freshCandidates.find((c) => normalizePlate(c.plate) === normalizePlate(item.plate));
+        if (cardObj) {
+          card = cardObj.card;
+          btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === item.channel) || null;
+        }
+      }
+      if (btn && card) {
+        try {
+          card.scrollIntoView({ block: "nearest" });
+          btn.click();
+          activeTargets.push(item);
+        } catch {}
+        await sleep(65);
+      }
+    }
+    if (!activeTargets.length) return { opened: [], missing: batchList };
+
+    if (scrollEl) scrollEl.scrollTop = 0;
+    await sleep(350);
+    expandRightVideoPane();
+
+    const batchCaptured = new Map();
+    const startMs = Date.now();
+    while (Date.now() - startMs < waitMs) {
+      await sleep(380);
+      const { vidPane } = findVideoGridContainer();
+      const allowDark = Date.now() - startMs > 1800;
+      captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowDark);
+      const allReady = activeTargets.every((bt) => {
+        const entry = batchCaptured.get(`${bt.plate}__${bt.channel}`);
+        return entry && entry.ticksLive >= 2;
+      });
+      if (allReady) break;
+    }
+
+    // One final read with allowDark=true before clearing or cropping
+    const { vidPane } = findVideoGridContainer();
+    captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, true);
+
+    const opened = [];
+    const missing = [];
+    for (const t of activeTargets) {
+      const k = `${t.plate}__${t.channel}`;
+      if (batchCaptured.has(k)) {
+        const item = batchCaptured.get(k);
+        outMap.set(k, item);
+        opened.push(item);
+      } else {
+        missing.push({ plate: t.plate, channel: t.channel, isRunning: !!t.isRunning });
+      }
+    }
+    for (const [k, item] of batchCaptured.entries()) {
+      if (!activeTargets.some((t) => `${t.plate}__${t.channel}` === k)) {
+        outMap.set(k, item);
+        opened.push(item);
+      }
+    }
+
+    if (!keepOpenOnExit) {
+      await clearOpenVideosWait();
+      restoreSnapshotLayout();
+    }
+    return { opened, missing };
+  }
+
+  async function scanLiveSetup({ channel = "ADAS", maxVehicles = "all", mode = "live" }) {
+    if (!isCautioLoggedIn()) {
+      return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab." };
+    }
+    restoreSnapshotLayout();
+    await clearOpenVideosWait();
+
+    let cleanMode = String(mode || "live").toLowerCase();
+    let isOfflineMode = cleanMode === "offline" || cleanMode === "offline_list";
+    let panelState = null;
+    for (let i = 0; i < 32; i++) {
+      const st = inspectVehiclePanelState(i);
+      if (st.ready) {
+        panelState = st;
+        break;
+      }
+      await sleep(450);
+    }
+    if (!panelState || !panelState.ready) {
+      return {
+        ok: false,
+        error: isOfflineMode
+          ? "Cautio Vehicle Status panel did not finish loading."
+          : "Cautio Live Tracking did not finish loading vehicles.",
+      };
+    }
+
+    if (!isOfflineMode && !panelState.hasActive && ((panelState.counts?.running || 0) > 0 || (panelState.counts?.idle || 0) > 0)) {
+      if (await ensureAllFilterPillSelected(panelState.sideEl)) {
+        panelState = inspectVehiclePanelState(10);
+      }
+    }
+
+    const pillCounts = panelState.counts || {};
+    if ((pillCounts.all || 0) === 0) {
+      return { ok: false, reason: "no_vehicles", counts: pillCounts, error: "No vehicles linked in Cautio for this organisation." };
+    }
+
+    if (!isOfflineMode && !panelState.hasActive) {
+      if ((pillCounts.running || 0) === 0 && (pillCounts.idle || 0) === 0 && (pillCounts.stopped || 0) === 0) {
+        isOfflineMode = true;
+        cleanMode = "offline";
+      } else {
+        return { ok: false, counts: pillCounts, error: "Cautio Live Tracking has no active (In-trip/Idle) vehicles to stream." };
+      }
+    }
+
+    const sideEl = findVehicleStatusPanel();
+    const scrollEl = findVehicleScrollContainer(sideEl);
+    if (scrollEl) scrollEl.scrollTop = 0;
+    window.scrollTo(0, 0);
+    await sleep(180);
+
+    if (isOfflineMode) {
+      if (cleanMode === "offline_list" && sideEl) {
+        const offPill = Array.from(sideEl.querySelectorAll("button, span, div"))
+          .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+        if (offPill) {
+          offPill.click();
+          window.__cautioSnapLeftOfflineTab = true;
+          await sleep(450);
+          for (let w = 0; w < 10; w++) {
+            const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
+            if (!sk || (sk.getBoundingClientRect().width < 36 && sk.getBoundingClientRect().height < 14)) break;
+            await sleep(250);
+          }
+        }
+      }
+      if (scrollEl) scrollEl.scrollTop = 0;
+      await sleep(160);
+      return { ok: true, mode: cleanMode, counts: pillCounts, sideCrop: getSidePanelCrop(sideEl), targets: [] };
+    }
+
+    const rawLimit = String(maxVehicles ?? "all").trim().toLowerCase();
+    const limitNum = (rawLimit === "all" || rawLimit === "0" || rawLimit === "")
+      ? 9999
+      : Math.max(1, parseInt(rawLimit, 10) || 9999);
+    const { targets } = await buildLiveTargetsPlan(sideEl, scrollEl, channel, limitNum);
+    if (!targets.length) {
+      return { ok: false, counts: pillCounts, error: `No active Running/Idle vehicles have '${channel}' cameras available.` };
+    }
+
+    return {
+      ok: true,
+      mode: "live",
+      counts: pillCounts,
+      sideCrop: getSidePanelCrop(sideEl),
+      targets: targets.map((t) => ({ plate: t.plate, channel: t.channel, isRunning: !!t.isRunning })),
+    };
+  }
+
+  async function openAndCaptureBatchCmd({ targets = [], waitMs = 8000 }) {
+    const knownPlates = new Map();
+    for (const t of targets) {
+      const np = normalizePlate(t.plate);
+      if (np) knownPlates.set(np, t.plate);
+    }
+    const outMap = new Map();
+    const res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true);
+    const needsScreenshot = res.opened.some((o) => o.needsCrop);
+    return {
+      ok: true,
+      needsScreenshot,
+      opened: res.opened.map((o) => ({
+        plate: o.plate,
+        channel: o.channel,
+        dataUrl: o.dataUrl || "",
+        needsCrop: !!o.needsCrop,
+        rect: o.rect || null,
+      })),
+      missing: res.missing,
+    };
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -1117,6 +1411,35 @@ if (!window.__cautioContentInstalled) {
       readLiveTrackingCounts()
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+    if (msg.type === "CAUTIO_SCAN_LIVE_SETUP") {
+      scanLiveSetup(msg.payload || {})
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+      return true;
+    }
+    if (msg.type === "CAUTIO_OPEN_BATCH") {
+      openAndCaptureBatchCmd(msg.payload || {})
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+      return true;
+    }
+    if (msg.type === "CAUTIO_CLEAR_VIDEOS") {
+      clearOpenVideosWait()
+        .then(() => {
+          restoreSnapshotLayout();
+          sendResponse({ ok: true });
+        })
+        .catch(() => sendResponse({ ok: true }));
+      return true;
+    }
+    if (msg.type === "CAUTIO_HIGHLIGHT_PILLS") {
+      const sideEl = findVehicleStatusPanel();
+      highlightCapturedPills(sideEl, msg.payload?.frames || []);
+      const scrollEl = findVehicleScrollContainer(sideEl);
+      if (scrollEl) scrollEl.scrollTop = 0;
+      sendResponse({ ok: true, sideCrop: getSidePanelCrop(sideEl) });
       return true;
     }
     if (msg.type === "CAUTIO_SNAPSHOT_PREPARE") {

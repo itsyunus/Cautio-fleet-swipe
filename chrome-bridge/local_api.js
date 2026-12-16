@@ -697,9 +697,31 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     return helpers.captureSnapshot(
       cleanOrgId(mapping.org_id),
       body?.channel || "ADAS",
-      body?.max_vehicles || 6,
+      body?.max_vehicles ?? "all",
       body?.mode || "live",
     );
+  }
+
+  if (m === "POST" && path === "/api/client/snapshots/start") {
+    const clientName = body?.client || "";
+    const clientsMap = await getClientsMap();
+    const mapping = findClientMapping(clientsMap, clientName);
+    if (!mapping || !mapping.org_id) return { ok: false, error: "Client mapping missing org_id" };
+    return helpers.startSnapshotJob(
+      cleanOrgId(mapping.org_id),
+      body?.channel || "ADAS",
+      body?.max_vehicles ?? "all",
+      body?.mode || "live",
+    );
+  }
+
+  if (m === "GET" && path === "/api/client/snapshots/status") {
+    const jobId = url.searchParams.get("job_id") || "";
+    return helpers.getSnapshotJobStatus(jobId);
+  }
+
+  if (m === "POST" && path === "/api/client/snapshots/stop") {
+    return helpers.stopSnapshotJob(body?.job_id || "", !!body?.cancel);
   }
 
   if (m === "POST" && path === "/api/crm/save") {

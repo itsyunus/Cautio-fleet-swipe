@@ -556,7 +556,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
 
         vehicles = body.get("vehicles") or []
         channel = (body.get("channel") or "ADAS").strip().upper()
-        max_vehicles = int(body.get("max_vehicles") or 6)
+        raw_mv = str(body.get("max_vehicles") or "all").strip().lower()
+        max_vehicles = 9999 if raw_mv in ("all", "0", "") else int(raw_mv)
         res = cautio.capture_vehicle_snapshots(org_id, vehicles, channel=channel, max_vehicles=max_vehicles, mode=mode)
         if not res.get("ok"):
             return self._send_json(res, 400)
