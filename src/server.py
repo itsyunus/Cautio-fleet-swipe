@@ -563,6 +563,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 "alert_types": active_alert_types,
             },
             "alert_templates": ConfigStore.get_messages().get("alert_messages", {}),
+            "status_templates": ConfigStore.get_messages().get("status_messages", {}),
             "templates_rendered": {
                 "all_offline": ConfigStore.render_message("status_messages", "all_offline", status_vars),
                 "all_clear": ConfigStore.render_message("status_messages", "all_clear", status_vars),

@@ -27,8 +27,8 @@ const DEFAULT_MESSAGES = {
   },
   status_messages: {
     all_offline: "{mention} Fleet update: All {total} vehicles are currently offline.",
-    all_clear: "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
-    alerts_summary: "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+    all_clear: "*@TEAM* Fleet update: {live} Vehicles are active and the cameras are properly aligned at {time}.",
+    alerts_summary: "*@TEAM* Fleet update: {live} Vehicles are active and the cameras are properly aligned at {time}.",
   },
 };
 
@@ -189,7 +189,7 @@ function findClientMapping(clients, crmName) {
   return null;
 }
 
-const LEGACY_STATUS_RE = /Vehicles are active \(\{running\} running/i;
+const LEGACY_STATUS_RE = /(?:Vehicles are active \(\{running\} running|Fleet update:\s*Vehicle is active)/i;
 
 function mergeTemplatesClean(localObj, remoteObj) {
   const loc = localObj && typeof localObj === "object" ? localObj : {};
@@ -257,7 +257,11 @@ function renderTemplate(msgs, category, key, vars) {
   };
   if (ctx.vehicle === undefined && ctx.vehicle_number !== undefined) ctx.vehicle = ctx.vehicle_number;
   if (ctx.vehicle_number === undefined && ctx.vehicle !== undefined) ctx.vehicle_number = ctx.vehicle;
-  return String(tpl).replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m)).trim();
+  let rendered = String(tpl).replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m)).trim();
+  if (category === "status_messages") {
+    rendered = rendered.replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active");
+  }
+  return rendered;
 }
 
 async function getOutbox() {
@@ -707,6 +711,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       live_status: status,
       alerts,
       alert_templates: msgs.alert_messages,
+      status_templates: msgs.status_messages,
       templates_rendered: {
         all_offline: renderTemplate(msgs, "status_messages", "all_offline", statusVars),
         all_clear: renderTemplate(msgs, "status_messages", "all_clear", statusVars),

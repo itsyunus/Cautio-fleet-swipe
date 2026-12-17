@@ -71,11 +71,11 @@ class ConfigStore:
     _messages_path = os.path.join(CONFIG_DIR, "messages.json")
     _settings_path = os.path.join(CONFIG_DIR, "settings.json")
     _outbox_path = os.path.join(DATA_DIR, "outbox_log.json")
-    _LEGACY_STATUS_RE = re.compile(r"Vehicles are active \(\{running\} running", re.IGNORECASE)
+    _LEGACY_STATUS_RE = re.compile(r"(?:Vehicles are active \(\{running\} running|Fleet update:\s*Vehicle is active)", re.IGNORECASE)
     _DEFAULT_STATUS_MESSAGES = {
         "all_offline": "{mention} Fleet update: All {total} vehicles are currently offline.",
-        "all_clear": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
-        "alerts_summary": "*@TEAM* Fleet update: Vehicle is active and the cameras are properly aligned at {time}.",
+        "all_clear": "*@TEAM* Fleet update: {live} Vehicles are active and the cameras are properly aligned at {time}.",
+        "alerts_summary": "*@TEAM* Fleet update: {live} Vehicles are active and the cameras are properly aligned at {time}.",
     }
 
     @classmethod
@@ -235,6 +235,8 @@ class ConfigStore:
             local["status_messages"] = status_msgs
             if cleaned or not os.path.exists(cls._messages_path):
                 _save_json(cls._messages_path, local)
+                if cleaned:
+                    cls._cloud_set("templates", local)
             return local
 
     @classmethod
@@ -264,7 +266,10 @@ class ConfigStore:
             ctx["vehicle"] = ctx["vehicle_number"]
         if "vehicle_number" not in ctx and "vehicle" in ctx:
             ctx["vehicle_number"] = ctx["vehicle"]
-        return template.format_map(ctx).strip()
+        rendered = template.format_map(ctx).strip()
+        if category == "status_messages":
+            rendered = re.sub(r"\b1\s+Vehicles\s+are\s+active\b", "1 Vehicle is active", rendered)
+        return rendered
 
     @classmethod
     def get_settings(cls) -> dict:

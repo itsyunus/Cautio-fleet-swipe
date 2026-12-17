@@ -720,6 +720,41 @@ function nowClockTime() {
     .trim();
 }
 
+function renderStatusTemplateText(key, statusObj) {
+  const pool = state.overview?.status_templates || {};
+  const tpl = pool[key];
+  if (!tpl) return "";
+  const st = statusObj || state.overview?.live_status || {};
+  const mention = state.overview?.mapping?.mention || "@Team";
+  const nowDt = new Date();
+  const vars = {
+    mention,
+    running: st.running ?? 0,
+    idle: st.idle ?? 0,
+    stopped: st.stopped ?? 0,
+    offline: st.offline ?? 0,
+    live: st.live ?? 0,
+    total: st.total ?? 0,
+    alert_count: (state.overview?.alerts || []).length,
+    time: nowClockTime(),
+    date: nowDt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }),
+  };
+  return String(tpl)
+    .replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m))
+    .replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active")
+    .trim();
+}
+
+function updateSnapshotBannerCount() {
+  const st = state.overview?.live_status;
+  if (!st || !$("snapshot-mode-tag")) return;
+  const alertCount = (state.overview?.alerts || []).length;
+  const countTxt = `${st.live ?? 0} ACTIVE (${st.running ?? 0} RUN · ${st.idle ?? 0} IDLE) / ${st.total ?? 0} TOTAL`;
+  $("snapshot-mode-tag").textContent = alertCount > 0
+    ? `${countTxt} • ${alertCount} ALERTS`
+    : `${countTxt} • 0 ALERTS`;
+}
+
 function applyLiveCountsUpdate(counts) {
   if (!counts || typeof counts !== "object" || !state.overview?.live_status) return;
   const st = state.overview.live_status;
@@ -739,6 +774,13 @@ function applyLiveCountsUpdate(counts) {
   st.live = live;
   st.all_offline = (total > 0 && offline === total) || (total > 0 && live === 0 && stopped === 0);
   renderFleetStrip(st);
+  updateSnapshotBannerCount();
+
+  if (!st.all_offline && $("allclear-message-input") && !$("panel-snapshots")?.classList.contains("hidden")) {
+    const key = (state.overview?.alerts || []).length > 0 ? "alerts_summary" : "all_clear";
+    const freshMsg = renderStatusTemplateText(key, st);
+    if (freshMsg) $("allclear-message-input").value = freshMsg;
+  }
 
   if (state.activeClient && Array.isArray(state.clients)) {
     const cli = state.clients.find((c) => c.client === state.activeClient);
@@ -894,16 +936,16 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
     $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alert Deck" : "📸 Snapshot View";
   }
 
-  $("snapshot-mode-tag").textContent = alertCount > 0
-    ? `ONLINE • ${alertCount} ALERTS — SNAPSHOT VIEW`
-    : "ONLINE • 0 ALERTS";
+  updateSnapshotBannerCount();
   $("snapshot-heading").textContent = alertCount > 0
     ? "Active Fleet Snapshot View (With Running / Idle Counts)"
     : "All Clear Check — Active Fleet Snapshot View";
 
-  const defaultMsg = alertCount > 0
-    ? (data.templates_rendered?.alerts_summary || data.templates_rendered?.all_clear || "")
-    : (data.templates_rendered?.all_clear || "");
+  const key = alertCount > 0 ? "alerts_summary" : "all_clear";
+  const defaultMsg = renderStatusTemplateText(key, data.live_status)
+    || (alertCount > 0
+      ? (data.templates_rendered?.alerts_summary || data.templates_rendered?.all_clear || "")
+      : (data.templates_rendered?.all_clear || ""));
   $("allclear-message-input").value = defaultMsg;
   renderSnapshotGrid();
 
@@ -1201,8 +1243,14 @@ async function captureLiveSnapshotView(mode = "live") {
     state.snapshotError = null;
     if (isOffResult && state.overview?.templates_rendered?.all_offline) {
       $("allclear-message-input").value = state.overview.templates_rendered.all_offline;
-    } else if (!isOffResult && $("allclear-message-input")?.value) {
-      $("allclear-message-input").value = $("allclear-message-input").value.replace(/\bat\s+\d{1,2}:\d{2}\s*[AP]M\b/i, `at ${nowClockTime()}`);
+    } else if (!isOffResult && $("allclear-message-input")) {
+      const key = (state.overview?.alerts || []).length > 0 ? "alerts_summary" : "all_clear";
+      const freshMsg = renderStatusTemplateText(key, state.overview?.live_status);
+      if (freshMsg) {
+        $("allclear-message-input").value = freshMsg;
+      } else if ($("allclear-message-input").value) {
+        $("allclear-message-input").value = $("allclear-message-input").value.replace(/\bat\s+\d{1,2}:\d{2}\s*[AP]M\b/i, `at ${nowClockTime()}`);
+      }
     }
     renderSnapshotGrid();
     let msg = `Captured ${state.snapshots.length} snapshot(s)`;

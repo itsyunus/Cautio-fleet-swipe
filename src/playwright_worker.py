@@ -1147,9 +1147,16 @@ class PlaywrightWorker:
                         const cr = c.getBoundingClientRect();
                         if (cr.top < window.innerHeight && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, rb.bottom);
                     }
+                    let maxRight = rb.right;
+                    for (const p of sEl.querySelectorAll('button, span')) {
+                        const pr = p.getBoundingClientRect();
+                        if (pr.width > 0 && pr.right <= rb.right + 42 && pr.right > maxRight) {
+                            maxRight = pr.right;
+                        }
+                    }
                     const x = Math.max(0, Math.round(rb.left - 4));
                     const y = Math.max(0, Math.round(rb.top - 4));
-                    const width = Math.min(window.innerWidth - x, Math.round(rb.width + 12));
+                    const width = Math.min(window.innerWidth - x, Math.round((maxRight - x) + 10));
                     const tightBottom = maxBottom ? Math.min(rb.bottom + 4, maxBottom + 16) : rb.bottom + 4;
                     const bottom = Math.min(window.innerHeight, Math.max(y + 180, Math.round(tightBottom)));
                     return { x, y, width, height: bottom - y };
