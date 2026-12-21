@@ -1294,5 +1294,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendWaViaTab(msg.payload).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
+  if (msg.type === "WA_MAIN_SET_SEARCH" && sender?.tab?.id && chrome.scripting?.executeScript) {
+    const searchText = String(msg.text || "");
+    chrome.scripting
+      .executeScript({
+        target: { tabId: sender.tab.id },
+        world: "MAIN",
+        args: [searchText],
+        func: (val) => {
+          const els = Array.from(
+            document.querySelectorAll('#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), #side [contenteditable="true"], #side [role="textbox"]')
+          );
+          const el = els.find((n) => {
+            const r = n.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > 4 && r.bottom > 4 && r.top < window.innerHeight && r.left < window.innerWidth * 0.6 && !n.closest('[aria-hidden="true"]');
+          });
+          if (!el) return { ok: false, error: "no_search_el" };
+          el.focus();
+          try { el.select?.(); } catch {}
+          try {
+            document.execCommand("selectAll", false, null);
+            document.execCommand("delete", false, null);
+          } catch {}
+          let okExec = false;
+          try {
+            okExec = document.execCommand("insertText", false, val);
+          } catch {}
+          if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+            if (!okExec || el.value !== val) {
+              const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+              const prev = el.value;
+              if (setter) setter.call(el, val);
+              else el.value = val;
+              try {
+                if (el._valueTracker) el._valueTracker.setValue(prev === val ? "__reset__" : prev);
+              } catch {}
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            try {
+              const rk = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+              if (rk && el[rk]) {
+                const synthEv = { target: el, currentTarget: el, type: "change" };
+                if (typeof el[rk].onChange === "function") el[rk].onChange(synthEv);
+                else if (typeof el[rk].onInput === "function") el[rk].onInput(synthEv);
+              }
+            } catch {}
+            return { ok: true, valueLen: (el.value || "").length };
+          }
+          return { ok: true, valueLen: (el.textContent || "").length };
+        },
+      })
+      .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   return false;
 });

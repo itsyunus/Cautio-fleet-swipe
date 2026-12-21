@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.7.9";
+const WA_CONTENT_VERSION = "1.8.0";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -317,16 +317,41 @@ async function analyseWhatsAppWithAttachProbe() {
 async function setInputValue(el, text) {
   el.focus();
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
-    const prevVal = el.value;
-    const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-    if (setter) setter.call(el, text);
-    else el.value = text;
+    try { el.select?.(); } catch {}
     try {
-      if (el._valueTracker) el._valueTracker.setValue(prevVal === text ? "" : prevVal);
+      document.execCommand("selectAll", false, null);
+      document.execCommand("delete", false, null);
     } catch {}
-    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: text ? "insertText" : "deleteContentBackward", data: text || null }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(15);
+
+    if (!text) {
+      if ((el.value || "") !== "") {
+        const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(el, "");
+        else el.value = "";
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward", data: null }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      return;
+    }
+
+    let inserted = false;
+    try {
+      inserted = document.execCommand("insertText", false, text);
+    } catch {}
+    if (!inserted || el.value !== text) {
+      const prevVal = el.value;
+      const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      try {
+        if (el._valueTracker) el._valueTracker.setValue(prevVal === text ? "" : prevVal);
+      } catch {}
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     return;
   }
 
@@ -653,25 +678,67 @@ async function openGroupChat(groupName) {
   ) {
     searchBox = document.activeElement;
   }
-  await setInputValue(searchBox, groupName);
-  await sleep(180);
+function getPrimaryVisibleChatTitles(limit = 6) {
+  const rowPrimarySpans = new Map();
+  const spans = Array.from(document.querySelectorAll(
+    '#pane-side [role="listitem"] span[title], #pane-side [role="row"] span[title], #pane-side span[title], #side [role="listitem"] span[title]'
+  )).filter((s) => {
+    if (!isVisible(s) || s.closest("#main")) return false;
+    const title = (s.getAttribute("title") || "").trim();
+    if (!title || /^(All|Unread|Favourites|Favorites|Groups)$/i.test(title)) return false;
+    const row = s.closest('[role="listitem"], [role="row"], [tabindex="-1"]');
+    if (row) {
+      if (row.getBoundingClientRect().height < 42) return false;
+      const prev = rowPrimarySpans.get(row);
+      if (prev && prev !== s && s.getBoundingClientRect().top >= prev.getBoundingClientRect().top + 8) return false;
+      rowPrimarySpans.set(row, s);
+    }
+    return true;
+  });
+  return spans
+    .map((s) => (s.getAttribute("title") || "").trim())
+    .filter((t, i, arr) => t && arr.indexOf(t) === i)
+    .slice(0, limit);
+}
 
-  let match = await waitForFn(() => findVisibleChatSpan(groupName), 2400);
+function setSearchViaMainWorld(text) {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.runtime?.sendMessage) return resolve(false);
+      chrome.runtime.sendMessage({ type: "WA_MAIN_SET_SEARCH", text }, (res) => {
+        if (chrome.runtime.lastError) return resolve(false);
+        resolve(!!(res && res.ok));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 1500) {
+  await setInputValue(searchBox, queryText);
+  await sleep(160);
+  let match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+  if (!match) {
+    const usedMain = await setSearchViaMainWorld(queryText);
+    if (usedMain) {
+      await sleep(180);
+      match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+    }
+  }
+  return match;
+}
+
+  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 1400);
   if (!match) {
     const shortQuery = groupName.split(/<>|:/)[0].trim();
     if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
-      await setInputValue(searchBox, shortQuery);
-      await sleep(180);
-      match = await waitForFn(() => findVisibleChatSpan(groupName), 2600);
+      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 1600);
     }
   }
   if (!match) {
-    const visibleTitles = Array.from(document.querySelectorAll("#pane-side span[title], #side span[title]"))
-      .filter(isVisible)
-      .map((s) => s.getAttribute("title"))
-      .filter(Boolean)
-      .slice(0, 6);
-    throw new Error(`WhatsApp group '${groupName}' not found (visible chats: ${visibleTitles.join(" | ") || "none"})`);
+    const visibleTitles = getPrimaryVisibleChatTitles(6);
+    throw new Error(`WhatsApp group '${groupName}' not found [v${WA_CONTENT_VERSION}] (visible chats: ${visibleTitles.join(" | ") || "none"})`);
   }
 
   const matchedTitle = (match.getAttribute("title") || "").trim();

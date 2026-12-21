@@ -287,7 +287,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.7.9";
+const REQUIRED_BRIDGE_VERSION = "1.8.0";
 const _bridgePending = new Map();
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
