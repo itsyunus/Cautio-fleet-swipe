@@ -817,13 +817,23 @@ async function captureTabPngWithRetry(tabId) {
 async function fetchImageAsDataUrlInBg(url) {
   if (!url) return "";
   if (String(url).startsWith("data:")) return url;
+  const isVidUrl = /\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(String(url));
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
+  const timer = setTimeout(() => ctrl.abort(), isVidUrl ? 60000 : 20000);
   try {
     const resp = await fetch(url, { signal: ctrl.signal });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching image`);
-    const ct = resp.headers.get("content-type") || "image/jpeg";
-    const mime = ct.split(";")[0].trim() || "image/jpeg";
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching media`);
+    const rawCt = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    let mime = rawCt;
+    if (!mime || mime === "application/octet-stream" || mime === "binary/octet-stream") {
+      const low = String(url).toLowerCase().split("?")[0].split("#")[0];
+      if (low.endsWith(".webm")) mime = "video/webm";
+      else if (low.endsWith(".mov")) mime = "video/quicktime";
+      else if (low.endsWith(".mp4") || low.endsWith(".m4v")) mime = "video/mp4";
+      else if (low.endsWith(".png")) mime = "image/png";
+      else if (low.endsWith(".webp")) mime = "image/webp";
+      else mime = "image/jpeg";
+    }
     const buf = new Uint8Array(await resp.arrayBuffer());
     return `data:${mime};base64,${uint8ToBase64(buf)}`;
   } finally {

@@ -45,6 +45,8 @@ const state = {
   offlineSnapshotLoading: false,
   offlineSnapshotError: null,
   selectedThumbIdx: 0,
+  selectedMediaKind: "image",
+  selectedVideoIdx: 0,
   misalignPendingItem: null,
   misalignDetails: new Map(),
   pendingWaConfirm: null,
@@ -357,8 +359,32 @@ function bridgeFetch(path, method = "GET", body = null, timeoutMs = 30000) {
   return bridgeCall("CAUTIO_BRIDGE_REQ", { path, method, body }, timeoutMs);
 }
 
+function isVideoMediaUrl(url) {
+  const s = String(url || "").trim().toLowerCase();
+  if (!s) return false;
+  if (s.startsWith("data:video/")) return true;
+  if (/\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(s)) return true;
+  if (s.includes("/api/image?url=")) {
+    try {
+      const inner = decodeURIComponent(s.split("url=")[1] || "");
+      return /\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(inner);
+    } catch {}
+  }
+  return false;
+}
+
+function inferMimeFromUrl(url) {
+  const s = String(url || "").toLowerCase().split("?")[0].split("#")[0];
+  if (s.endsWith(".webm")) return "video/webm";
+  if (s.endsWith(".mov")) return "video/quicktime";
+  if (s.endsWith(".mp4") || s.endsWith(".m4v")) return "video/mp4";
+  if (s.endsWith(".png")) return "image/png";
+  if (s.endsWith(".webp")) return "image/webp";
+  return "";
+}
+
 function cacheImageDataUrl(key, dataUrl) {
-  if (!key || !dataUrl) return;
+  if (!key || !dataUrl || String(dataUrl).startsWith("data:video/")) return;
   if (state.imageDataUrlCache.has(key)) state.imageDataUrlCache.delete(key);
   state.imageDataUrlCache.set(key, dataUrl);
   while (state.imageDataUrlCache.size > 30) {
@@ -378,24 +404,49 @@ async function fetchImageAsDataUrl(url) {
     return state.imageDataUrlInflight.get(resolved);
   }
   const job = (async () => {
+    const isVid = isVideoMediaUrl(resolved);
+    const fixDataUrlMime = (rawDataUrl) => {
+      const s = String(rawDataUrl || "");
+      if (s.startsWith("data:application/octet-stream") || s.startsWith("data:binary/octet-stream")) {
+        const inferred = inferMimeFromUrl(resolved) || (isVid ? "video/mp4" : "image/jpeg");
+        return s.replace(/^data:[^;,]+/, `data:${inferred}`);
+      }
+      return s;
+    };
     try {
       const resp = await fetch(resolved);
-      if (!resp.ok) throw new Error(`Failed loading image ${resolved}`);
+      if (!resp.ok) throw new Error(`Failed loading media ${resolved}`);
       const blob = await resp.blob();
-      const dataUrl = await new Promise((resolve, reject) => {
+      const rawDataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error("Image encode error"));
+        reader.onerror = () => reject(new Error("Media encode error"));
         reader.readAsDataURL(blob);
       });
+      const dataUrl = fixDataUrlMime(rawDataUrl);
       cacheImageDataUrl(resolved, dataUrl);
       return dataUrl;
     } catch (err) {
       if (state.bridgeAvailable && (resolved.startsWith("http://") || resolved.startsWith("https://"))) {
-        const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url: resolved }, 20000);
+        const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url: resolved }, isVid ? 60000 : 20000);
         if (br && br.ok && br.dataUrl) {
-          cacheImageDataUrl(resolved, br.dataUrl);
-          return br.dataUrl;
+          const dataUrl = fixDataUrlMime(br.dataUrl);
+          cacheImageDataUrl(resolved, dataUrl);
+          return dataUrl;
+        }
+      }
+      if (isVid && !url.startsWith("/api/image") && (url.startsWith("http://") || url.startsWith("https://"))) {
+        const proxied = withApiBase(`/api/image?url=${encodeURIComponent(url)}`);
+        const r2 = await fetch(proxied);
+        if (r2.ok) {
+          const b2 = await r2.blob();
+          const d2 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.onerror = () => reject(new Error("Media encode error"));
+            reader.readAsDataURL(b2);
+          });
+          return fixDataUrlMime(d2);
         }
       }
       throw err;
@@ -408,7 +459,7 @@ async function fetchImageAsDataUrl(url) {
 }
 
 function prefetchImageDataUrl(url) {
-  if (!url || url.startsWith("data:")) return;
+  if (!url || url.startsWith("data:") || isVideoMediaUrl(url)) return;
   const resolved = withApiBase(url);
   if (state.imageDataUrlCache.has(resolved) || state.imageDataUrlInflight.has(resolved)) return;
   fetchImageAsDataUrl(url).catch(() => {});
@@ -498,21 +549,42 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   state.pendingWaConfirm = { postParams, stageRes, onCompleted };
   const targetName = stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client;
   const statusEl = $("wa-confirm-status");
+  const hasMedia = (postParams.images || []).length > 0;
+  const isVideo = postParams.media_kind === "video" || (hasMedia && isVideoMediaUrl(postParams.images[0]));
   if (stageRes.send_button_found === false) {
     statusEl.textContent = `Staged in '${targetName}' — preview opened, click Send inside WhatsApp if button isn't detected automatically, then click 'Already Sent in WA'.`;
   } else {
-    statusEl.textContent = `Ready in '${targetName}' — text pasted & ${(postParams.images || []).length ? "image attached" : "ready"}. Inspect WhatsApp Web, then click Confirm & Send Now.`;
+    statusEl.textContent = `Ready in '${targetName}' — text pasted & ${hasMedia ? (isVideo ? "video attached" : "image attached") : "ready"}. Inspect WhatsApp Web, then click Confirm & Send Now.`;
   }
 
   const imgWrap = $("wa-confirm-img-wrap");
   const imgEl = $("wa-confirm-img");
-  if (postParams.images && postParams.images.length) {
+  const vidEl = $("wa-confirm-video");
+  if (hasMedia) {
     imgWrap.classList.remove("hidden");
     const resolved = withApiBase(postParams.images[0]);
-    imgEl.src = state.imageDataUrlCache.get(resolved) || resolved;
+    if (isVideo && vidEl) {
+      imgEl.classList.add("hidden");
+      imgEl.removeAttribute("src");
+      vidEl.classList.remove("hidden");
+      vidEl.src = resolved;
+    } else {
+      if (vidEl) {
+        vidEl.pause();
+        vidEl.classList.add("hidden");
+        vidEl.removeAttribute("src");
+      }
+      imgEl.classList.remove("hidden");
+      imgEl.src = state.imageDataUrlCache.get(resolved) || resolved;
+    }
   } else {
     imgWrap.classList.add("hidden");
     imgEl.removeAttribute("src");
+    if (vidEl) {
+      vidEl.pause();
+      vidEl.classList.add("hidden");
+      vidEl.removeAttribute("src");
+    }
   }
   $("wa-confirm-caption").value = postParams.message || "";
   $("btn-wa-confirm-send").disabled = false;
@@ -530,7 +602,10 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
     }
     _waStagingInFlight = true;
     try {
-      toast("Opening group, pasting caption & attaching image in WhatsApp...");
+      const isVid = postParams.media_kind === "video" || ((postParams.images || []).some(isVideoMediaUrl));
+      toast(isVid
+        ? "Downloading video, pasting caption & attaching clip in WhatsApp..."
+        : "Opening group, pasting caption & attaching image in WhatsApp...");
       const stageRes = await dispatchWhatsAppPost({ ...postParams, action: "stage" });
       openWaConfirmModal(postParams, stageRes, onCompleted);
       return { staged: true };
@@ -1802,31 +1877,13 @@ function renderClientTemplate(templateKey, alertObj) {
   }) || alertObj?.default_caption || "";
 }
 
-function renderCardVariants(activeKey, al) {
+function renderCardVariants(_activeKey, _al) {
+  // Keep normal alert selection clean; all misalignment/camera variants live inside the M modal.
   const row = $("card-variant-row");
-  if (!row) return;
-  const meta = PROMPT_META_BY_KEY.get(activeKey);
-  const groupKey = meta?.group || activeKey;
-  const variants = PROMPT_CATALOG.filter((p) => p.group === groupKey && p.shortLabel);
-  if (variants.length <= 1) {
+  if (row) {
     row.classList.add("hidden");
     row.innerHTML = "";
-    return;
   }
-  row.classList.remove("hidden");
-  row.innerHTML = `<span class="eyebrow">VARIANT:</span>`;
-  variants.forEach((v) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = `tmpl-chip ${v.key === activeKey ? "active" : ""}`;
-    b.textContent = v.shortLabel;
-    b.title = v.label;
-    b.onclick = () => {
-      applyCardTemplateSelection(v.key, al, v.label);
-      toast(`Applied: ${v.shortLabel}`);
-    };
-    row.appendChild(b);
-  });
 }
 
 function applyCardTemplateSelection(templateKey, al, labelOverride = null) {
@@ -1840,6 +1897,73 @@ function applyCardTemplateSelection(templateKey, al, labelOverride = null) {
   });
   renderCardVariants(templateKey, al);
   $("card-caption").value = renderClientTemplate(templateKey, al);
+}
+
+function getSelectedCardMedia(al) {
+  if (!al) return { kind: "image", url: "" };
+  const imgs = al.image_urls || [];
+  const vids = al.video_urls || [];
+  if (state.selectedMediaKind === "video" && vids.length > 0) {
+    return { kind: "video", url: vids[state.selectedVideoIdx] || vids[0] };
+  }
+  if (imgs.length > 0) {
+    return { kind: "image", url: imgs[state.selectedThumbIdx] || imgs[0] };
+  }
+  if (vids.length > 0) {
+    return { kind: "video", url: vids[state.selectedVideoIdx] || vids[0] };
+  }
+  return { kind: "image", url: "" };
+}
+
+function updateCardMediaPill(imgs, vids) {
+  const pill = $("card-media-send-pill");
+  if (!pill) return;
+  if (!imgs.length && !vids.length) {
+    pill.classList.add("hidden");
+    return;
+  }
+  pill.classList.remove("hidden");
+  if (state.selectedMediaKind === "video" && vids.length) {
+    pill.textContent = imgs.length ? "🎬 Sending Video (V)" : "🎬 Sending Video";
+    pill.style.background = "rgba(22, 163, 74, 0.88)";
+  } else {
+    pill.textContent = vids.length ? "📷 Sending Photo (V)" : "📷 Sending Photo";
+    pill.style.background = "rgba(17, 24, 39, 0.82)";
+  }
+}
+
+function activateCardMediaChoice(al, kind, idx, { autoplay = false } = {}) {
+  const imgs = al.image_urls || [];
+  const vids = al.video_urls || [];
+  const mainImg = $("card-main-img");
+  const mainVid = $("card-main-video");
+  const thumbs = $("card-thumbs");
+
+  if (kind === "video" && vids.length > 0) {
+    state.selectedMediaKind = "video";
+    state.selectedVideoIdx = Math.max(0, Math.min(idx, vids.length - 1));
+    mainImg.classList.add("hidden");
+    mainVid.classList.remove("hidden");
+    mainVid.src = withApiBase(vids[state.selectedVideoIdx]);
+    if (autoplay) mainVid.play().catch(() => {});
+  } else {
+    state.selectedMediaKind = "image";
+    state.selectedThumbIdx = imgs.length ? Math.max(0, Math.min(idx, imgs.length - 1)) : 0;
+    const chosen = imgs[state.selectedThumbIdx] || "";
+    if (chosen) prefetchImageDataUrl(chosen);
+    mainVid.pause();
+    mainVid.removeAttribute("src");
+    mainVid.classList.add("hidden");
+    mainImg.classList.remove("hidden");
+    mainImg.src = withApiBase(chosen);
+  }
+
+  thumbs.querySelectorAll(".thumb-item").forEach((el) => {
+    const isMatch = el.dataset.mkind === state.selectedMediaKind
+      && Number(el.dataset.midx) === (state.selectedMediaKind === "video" ? state.selectedVideoIdx : state.selectedThumbIdx);
+    el.classList.toggle("active", isMatch);
+  });
+  updateCardMediaPill(imgs, vids);
 }
 
 function renderTinderDeck() {
@@ -1900,6 +2024,8 @@ function renderTinderDeck() {
 
   const al = alerts[state.deckIndex];
   state.selectedThumbIdx = 0;
+  state.selectedVideoIdx = 0;
+  state.selectedMediaKind = (al.image_urls || []).length ? "image" : ((al.video_urls || []).length ? "video" : "image");
   $("card-alert-badge").textContent = al.alert_label;
   $("card-time-badge").textContent = al.incident_time || "—";
   $("card-vehicle").textContent = al.vehicle_number;
@@ -1937,13 +2063,6 @@ function renderTinderDeck() {
 
   const imgs = al.image_urls || [];
   const vids = al.video_urls || [];
-  const mainImg = $("card-main-img");
-  const mainVid = $("card-main-video");
-  mainVid.pause();
-  mainVid.removeAttribute("src");
-  mainVid.classList.add("hidden");
-  mainImg.classList.remove("hidden");
-  mainImg.src = withApiBase(imgs[0] || "");
   if (imgs[0]) prefetchImageDataUrl(imgs[0]);
   const nextAl = alerts[state.deckIndex + 1];
   if (nextAl?.image_urls?.[0]) prefetchImageDataUrl(nextAl.image_urls[0]);
@@ -1952,35 +2071,41 @@ function renderTinderDeck() {
   thumbs.innerHTML = "";
   imgs.forEach((url, idx) => {
     const t = document.createElement("div");
-    t.className = `thumb-item ${idx === 0 ? "active" : ""}`;
+    t.className = "thumb-item";
+    t.dataset.mkind = "image";
+    t.dataset.midx = String(idx);
     t.innerHTML = `<img src="${escapeAttr(withApiBase(url))}" />`;
     t.onclick = () => {
-      state.selectedThumbIdx = idx;
-      prefetchImageDataUrl(url);
-      mainVid.pause();
-      mainVid.classList.add("hidden");
-      mainImg.classList.remove("hidden");
-      mainImg.src = withApiBase(url);
-      thumbs.querySelectorAll(".thumb-item").forEach((el, i) => el.classList.toggle("active", i === idx));
+      activateCardMediaChoice(al, "image", idx);
     };
     thumbs.appendChild(t);
   });
 
-  vids.forEach((vurl) => {
+  vids.forEach((vurl, vidx) => {
     const vt = document.createElement("div");
     vt.className = "thumb-item";
+    vt.dataset.mkind = "video";
+    vt.dataset.midx = String(vidx);
     vt.style.cssText = "display:flex;align-items:center;justify-content:center;background:#171b22;font-weight:700;font-size:12px;color:#22c55e;";
-    vt.textContent = "▶ Clip";
+    vt.textContent = vids.length > 1 ? `▶ Video ${vidx + 1}` : "▶ Video";
+    vt.title = "Select & preview video clip (will send video on Right Arrow)";
     vt.onclick = () => {
-      mainImg.classList.add("hidden");
-      mainVid.classList.remove("hidden");
-      mainVid.src = withApiBase(vurl);
-      mainVid.play().catch(() => {});
-      thumbs.querySelectorAll(".thumb-item").forEach((el) => el.classList.remove("active"));
-      vt.classList.add("active");
+      activateCardMediaChoice(al, "video", vidx, { autoplay: true });
+      toast("Selected Video clip for WhatsApp");
     };
     thumbs.appendChild(vt);
   });
+
+  const pill = $("card-media-send-pill");
+  if (pill) {
+    pill.onclick = () => {
+      if (!vids.length || !imgs.length) return;
+      const nextKind = state.selectedMediaKind === "video" ? "image" : "video";
+      activateCardMediaChoice(al, nextKind, nextKind === "video" ? state.selectedVideoIdx : state.selectedThumbIdx, { autoplay: nextKind === "video" });
+      toast(nextKind === "video" ? "Switched to sending Video clip" : "Switched to sending Photo");
+    };
+  }
+  activateCardMediaChoice(al, state.selectedMediaKind, 0, { autoplay: false });
 }
 
 function animateSwipe(dir, cb) {
@@ -2007,8 +2132,8 @@ async function handlePost() {
   if (state.deckIndex >= alerts.length) return;
   const al = alerts[state.deckIndex];
   const caption = $("card-caption").value.trim();
-  const chosenImg = (al.image_urls && al.image_urls[state.selectedThumbIdx]) || (al.image_urls && al.image_urls[0]) || "";
-  const images = chosenImg ? [chosenImg] : [];
+  const selMedia = getSelectedCardMedia(al);
+  const images = selMedia.url ? [selMedia.url] : [];
   const usedFatigue = state.currentTemplateKey ? !!state.currentIsFatigue : !!al.is_fatigue;
   const usedLabel = state.currentAlertLabel || al.alert_label;
   const isMis = isMisalignTemplateKey(state.currentTemplateKey);
@@ -2075,6 +2200,7 @@ async function handlePost() {
         alert_id: al.id,
         message: caption,
         images,
+        media_kind: selMedia.kind,
         kind: postKind,
       },
       async (res) => {
@@ -2252,7 +2378,7 @@ async function confirmMisalign(sendWa) {
             toast(res.dry_run
               ? `[DRY RUN] Flagged & logged WA ${typeLabel.toLowerCase()} for ${info.vehicleNumber}`
               : `Sent ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
-            await refreshOutboxCount();
+            if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
             updateDonePill();
             if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
           },
@@ -3100,7 +3226,7 @@ function bindUI() {
   $("btn-flag-misaligned").onclick = () => {
     const al = getFilteredAlerts()[state.deckIndex];
     if (!al) return;
-    const img = (al.image_urls && al.image_urls[state.selectedThumbIdx]) || (al.image_urls && al.image_urls[0]) || "";
+    const selMedia = getSelectedCardMedia(al);
     const isCurMis = isMisalignTemplateKey(state.currentTemplateKey);
     const curMeta = isCurMis ? misalignMetaFromKey(state.currentTemplateKey) : null;
     openMisalignModal(al.vehicle_number, {
@@ -3109,7 +3235,7 @@ function bindUI() {
       type: curMeta?.type || "misaligned",
       camera: curMeta?.camera || inferMisalignCameraFromAlert(al.alert_type),
       templateKey: isCurMis ? state.currentTemplateKey : null,
-    }, img ? [img] : []);
+    }, selMedia.url ? [selMedia.url] : []);
   };
   $("btn-reopen-deck").onclick = () => { state.deckIndex = 0; renderTinderDeck(); };
   if ($("btn-reset-filters-inline")) {
@@ -3327,6 +3453,11 @@ function bindUI() {
   // WhatsApp Staged Confirmation Modal
   const closeWaConfirm = () => {
     state.pendingWaConfirm = null;
+    const vidEl = $("wa-confirm-video");
+    if (vidEl) {
+      vidEl.pause();
+      vidEl.removeAttribute("src");
+    }
     $("modal-wa-confirm").classList.add("hidden");
   };
   $("btn-wa-confirm-close").onclick = closeWaConfirm;
@@ -3465,6 +3596,13 @@ function bindUI() {
     else if (e.key === "ArrowRight") { e.preventDefault(); handlePost(); }
     else if (e.key.toLowerCase() === "m") { e.preventDefault(); $("btn-flag-misaligned").click(); }
     else if (e.key.toLowerCase() === "c") { e.preventDefault(); $("btn-copy-alert").click(); }
+    else if (e.key.toLowerCase() === "v") {
+      const al = getFilteredAlerts()[state.deckIndex];
+      if (al && (al.video_urls || []).length > 0 && (al.image_urls || []).length > 0) {
+        e.preventDefault();
+        $("card-media-send-pill")?.click();
+      }
+    }
   });
 }
 

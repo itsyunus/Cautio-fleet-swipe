@@ -58,32 +58,47 @@ def _format_ts(ts_ms) -> str:
 
 
 def cache_remote_image(url: str, subdir: str = "alerts") -> tuple[str, str]:
-    """Downloads an image URL to local cache so UI & WhatsApp Web can access it cleanly."""
+    """Downloads a remote image or video URL to local cache so UI & WhatsApp Web can access it cleanly."""
     if not url:
         return "", ""
     if url.startswith("/cache/"):
         rel = url.lstrip("/")
         return url, os.path.join(os.path.dirname(CACHE_DIR), rel)
 
+    import urllib.parse
     dest_dir = os.path.join(CACHE_DIR, subdir)
     os.makedirs(dest_dir, exist_ok=True)
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
-    ext = ".png" if ".png" in url.lower() else ".jpg"
-    filename = f"{digest}{ext}"
-    local_path = os.path.join(dest_dir, filename)
-    web_url = f"/cache/{subdir}/{filename}"
+    url_path = urllib.parse.urlparse(url).path.lower()
+    ext = ".jpg"
+    for cand in (".mp4", ".webm", ".mov", ".m4v", ".png", ".webp", ".gif", ".jpeg", ".jpg"):
+        if url_path.endswith(cand):
+            ext = cand
+            break
+    local_path = os.path.join(dest_dir, f"{digest}{ext}")
+    web_url = f"/cache/{subdir}/{digest}{ext}"
 
     if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
         return web_url, local_path
 
     try:
-        r = requests.get(url, timeout=15)
+        timeout_sec = 45 if ext in (".mp4", ".webm", ".mov", ".m4v") else 15
+        r = requests.get(url, timeout=timeout_sec)
         if r.ok and r.content:
+            ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ext == ".jpg" and ctype.startswith("video/"):
+                ext = ".webm" if "webm" in ctype else ".mov" if "quicktime" in ctype else ".mp4"
+                local_path = os.path.join(dest_dir, f"{digest}{ext}")
+                web_url = f"/cache/{subdir}/{digest}{ext}"
+            elif ext == ".jpg" and ctype == "image/png":
+                ext = ".png"
+                local_path = os.path.join(dest_dir, f"{digest}{ext}")
+                web_url = f"/cache/{subdir}/{digest}{ext}"
             with open(local_path, "wb") as f:
                 f.write(r.content)
             return web_url, local_path
     except Exception as exc:
-        log.warning(f"Failed caching image {url}: {exc}")
+        log.warning(f"Failed caching media {url}: {exc}")
 
     return url, ""
 

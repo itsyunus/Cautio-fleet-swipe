@@ -176,7 +176,7 @@ function isDisallowedFileInput(ctx) {
     return true;
   }
   if (ctx.accept === "*" || ctx.accept === "*/*") return true;
-  if (!ctx.accept.includes("image")) return true;
+  if (!ctx.accept.includes("image") && !ctx.accept.includes("video")) return true;
   return false;
 }
 
@@ -800,16 +800,28 @@ function dataUrlToFile(dataUrl, filename) {
 
 async function attachImagesToWhatsApp(images) {
   const dt = new DataTransfer();
+  let hasVideo = false;
   images.forEach((imgDataUrl, idx) => {
     const mimeMatch = String(imgDataUrl).split(",")[0].match(/:(.*?);/);
     const mime = (mimeMatch ? mimeMatch[1] : "image/jpeg").toLowerCase();
-    const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+    const isVid = mime.startsWith("video/");
+    if (isVid) hasVideo = true;
+    const ext = mime.includes("webm")
+      ? "webm"
+      : mime.includes("quicktime")
+        ? "mov"
+        : mime.includes("mp4") || isVid
+          ? "mp4"
+          : mime.includes("png")
+            ? "png"
+            : mime.includes("webp")
+              ? "webp"
+              : "jpg";
     dt.items.add(dataUrlToFile(imgDataUrl, `cautio_${idx + 1}.${ext}`));
   });
 
-  // Way 1: Paste image directly into #main footer composer first if possible (never creates a sticker!)
-  // Wait: let's try Attach -> Photos & Videos input FIRST with strict label/sticker exclusion,
-  // and ONLY accept preview if it's real Photo Media Preview (has caption box / HD controls).
+  // Way 1: Try Attach -> Photos & Videos input FIRST with strict label/sticker exclusion,
+  // and ONLY accept preview if it opens real Media Preview (caption box / Send controls).
   const beforeInputs = Array.from(document.querySelectorAll('input[type="file"]'));
   const attachBtn = findAttachButton();
   if (attachBtn) {
@@ -822,14 +834,14 @@ async function attachImagesToWhatsApp(images) {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("input", { bubbles: true }));
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 5000);
+    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 14000 : 5000);
     if (opened) return true;
     // Close attach menu cleanly if it stayed open
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
     await sleep(150);
   }
 
-  // Way 2: Native ClipboardEvent image paste into composer
+  // Way 2: Native ClipboardEvent paste into composer
   const composer = findFooterComposer();
   if (composer) {
     composer.focus();
@@ -841,7 +853,7 @@ async function attachImagesToWhatsApp(images) {
           clipboardData: dt,
         })
       );
-      const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 2200);
+      const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 6000 : 2200);
       if (opened) return true;
     } catch {}
   }
@@ -852,7 +864,7 @@ async function attachImagesToWhatsApp(images) {
     dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
     dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
     dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), 2200);
+    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 6000 : 2200);
     if (opened) return true;
   } catch {}
 
@@ -895,16 +907,17 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     }
 
     if (images && images.length > 0) {
-      // Attach image FIRST (do not put text in #main footer text bar, paste straight into Media Caption!)
+      const hasVideo = images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
+      // Attach media FIRST (do not put text in #main footer text bar, paste straight into Media Caption!)
       const opened = await attachImagesToWhatsApp(images);
       if (!opened) {
         return {
           ok: false,
-          error: "Could not open WhatsApp Photo Preview (Photos & videos input not matched). Click 'Analyse WA UI' in Connections so we can inspect the exact Attach menu.",
+          error: "Could not open WhatsApp Media Preview (Photos & videos input not matched). Click 'Analyse WA UI' in Connections so we can inspect the exact Attach menu.",
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
-      const capBox = await waitForFn(findMediaCaptionBox, 2500);
+      const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 5000 : 2500);
       if (!capBox) {
         return {
           ok: false,
@@ -922,7 +935,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       if (code && titleAfter) saveInviteTitle(code, titleAfter);
 
       if (action === "stage") {
-        const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 800);
+        const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 3500 : 800);
         return {
           ok: true,
           staged: true,
@@ -932,7 +945,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
         };
       }
 
-      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 4500);
+      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 12000 : 4500);
 
       if (!sendMediaBtn) {
         return {

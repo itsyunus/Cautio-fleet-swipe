@@ -378,6 +378,9 @@
                     style="width:100%;height:100%;object-fit:contain;"></video>
                   <span id="card-alert-badge" class="media-badge">Phone Call</span>
                   <span id="card-time-badge" class="media-time">—</span>
+                  <button type="button" id="card-media-send-pill" class="media-badge hidden"
+                    style="top:auto;bottom:10px;left:10px;cursor:pointer;border:1px solid rgba(255,255,255,0.2);"
+                    title="Click or press V to toggle Photo vs Video for WhatsApp">📷 Sending Photo</button>
                 </div>
                 <div id="card-thumbs" class="media-thumbs"></div>
               </div>
@@ -415,8 +418,8 @@
                     </div>
                   </div>
                   <div id="card-template-pills" class="template-switch-row"
-                    title="Wrong alert tag? Switch message text, 3 misalignment types, or combination prompts">
-                    <span class="eyebrow">TEXT AS:</span>
+                    title="Quick override alert label (press M for Misaligned / Blurred / Blocked camera variants)">
+                    <span class="eyebrow">ALERT TYPE:</span>
                     <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone Call</button>
                     <button type="button" class="tmpl-chip" data-tkey="smoking" data-label="Smoking">Smoking</button>
                     <button type="button" class="tmpl-chip" data-tkey="fatigue" data-label="Fatigued Driving">Fatigue</button>
@@ -424,15 +427,6 @@
                     <button type="button" class="tmpl-chip" data-tkey="seatbelt" data-label="No Seatbelt">Seatbelt</button>
                     <button type="button" class="tmpl-chip" data-tkey="overspeeding" data-label="Overspeeding">Overspeed</button>
                     <button type="button" class="tmpl-chip" data-tkey="driver_missing" data-label="Driver Not Detected">No Driver</button>
-                    <button type="button" class="tmpl-chip" data-tkey="fog_low_visibility" data-label="Fog Low Visibility">🌫 Fog</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_misalignment" data-label="Camera Misaligned">📐 Misaligned</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_blurred_driver" data-label="Camera Blurred">💧 Blurred</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_blocked_driver" data-label="Camera Blocked">🚫 Blocked</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_seatbelt_phone" data-label="Seatbelt + Phone Call">Seatbelt+Call</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_distracted_phone" data-label="Distracted + Phone Call">Distracted+Call</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_distracted_seatbelt" data-label="Distracted + Seatbelt">Distracted+Belt</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_fatigue_phone" data-label="Fatigue + Phone Call">Fatigue+Call</button>
-                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="camera_blocked_driver_phone" data-label="Blocked Cam + Phone">Blocked+Call</button>
                     <button type="button" class="tmpl-chip" data-tkey="generic" data-label="Alert">Generic</button>
                   </div>
                   <div id="card-variant-row" class="variant-switch-row hidden"></div>
@@ -834,6 +828,8 @@
           style="background:#000;border-radius:10px;overflow:hidden;margin-bottom:12px;display:flex;justify-content:center;align-items:center;">
           <img id="wa-confirm-img" src="" alt="Staged Media Preview"
             style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;display:block;" />
+          <video id="wa-confirm-video" controls class="hidden"
+            style="max-width:100%;max-height:240px;width:auto;height:auto;object-fit:contain;display:block;"></video>
         </div>
         <div class="field">
           <label>Pasted Message / Caption</label>
