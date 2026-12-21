@@ -90,17 +90,31 @@ function normalizeName(s) {
   return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function titleMatches(actual, target) {
+function matchTitleScore(actual, target) {
   const a = normalizeName(actual);
   const t = normalizeName(target);
-  if (!a || !t || extractInviteCode(target)) return false;
-  if (a === t) return true;
-  if (a.includes(t) || t.includes(a)) {
-    return Math.min(a.length, t.length) >= 6;
-  }
+  if (!a || !t || extractInviteCode(target)) return 0;
+  if (a === t) return 100;
   const ca = a.replace(/[^a-z0-9]/g, "");
   const ct = t.replace(/[^a-z0-9]/g, "");
-  return ca.length >= 6 && ct.length >= 6 && (ca === ct || ca.includes(ct) || ct.includes(ca));
+  if (!ca || !ct) return 0;
+  if (ca === ct) return 95;
+  if (ca.length >= 6 && ct.length >= 6 && (a.includes(t) || ca.includes(ct))) {
+    return 85;
+  }
+  const minPrefixLen = Math.max(10, Math.floor(ct.length * 0.55));
+  if ((t.startsWith(a) && a.length >= minPrefixLen) || (ct.startsWith(ca) && ca.length >= minPrefixLen)) {
+    return 75;
+  }
+  const targetPrefix = normalizeName(target.split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+  if (targetPrefix.length >= 6 && (ca === targetPrefix || ca.startsWith(targetPrefix))) {
+    return 70;
+  }
+  return 0;
+}
+
+function titleMatches(actual, target) {
+  return matchTitleScore(actual, target) > 0;
 }
 
 function getActiveChatTitle() {
@@ -367,10 +381,9 @@ function findSearchBox() {
 }
 
 function findVisibleChatSpan(groupName) {
-  const normTarget = normalizeName(groupName);
-  const compactTarget = normTarget.replace(/[^a-z0-9]/g, "");
-  if (!normTarget || extractInviteCode(groupName)) return null;
+  if (!normalizeName(groupName) || extractInviteCode(groupName)) return null;
 
+  const rowPrimarySpans = new Map();
   const spans = Array.from(document.querySelectorAll(
     '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results" i] span[title], #side [role="listitem"] span[title], #side [role="row"] span[title]'
   )).filter((s) => {
@@ -378,24 +391,31 @@ function findVisibleChatSpan(groupName) {
     const title = (s.getAttribute("title") || "").trim();
     if (!title || /^(All|Unread|Favourites|Favorites|Groups)$/i.test(title)) return false;
     const row = s.closest('[role="listitem"], [role="row"], [tabindex="-1"]');
-    if (row && row.getBoundingClientRect().height < 42) return false;
+    if (row) {
+      if (row.getBoundingClientRect().height < 42) return false;
+      // Only consider the first/uppermost title span per chat row (skip message sender/preview spans)
+      const prev = rowPrimarySpans.get(row);
+      if (prev && prev !== s) {
+        const pr = prev.getBoundingClientRect();
+        const sr = s.getBoundingClientRect();
+        if (sr.top >= pr.top + 8) return false;
+      }
+      rowPrimarySpans.set(row, s);
+    }
     return true;
   });
 
-  let found = spans.find((s) => normalizeName(s.getAttribute("title")) === normTarget);
-  if (!found && normTarget.length >= 6) {
-    found = spans.find((s) => {
-      const t = normalizeName(s.getAttribute("title"));
-      return t.includes(normTarget) || normTarget.includes(t);
-    });
+  let bestSpan = null;
+  let bestScore = 0;
+  for (const s of spans) {
+    const score = matchTitleScore(s.getAttribute("title"), groupName);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSpan = s;
+      if (score === 100) break;
+    }
   }
-  if (!found && compactTarget.length >= 6) {
-    found = spans.find((s) => {
-      const c = normalizeName(s.getAttribute("title")).replace(/[^a-z0-9]/g, "");
-      return c.length >= 6 && (c.includes(compactTarget) || compactTarget.includes(c));
-    });
-  }
-  return found || null;
+  return bestSpan;
 }
 
 function dispatchRealClick(target) {
@@ -604,9 +624,17 @@ async function openGroupChat(groupName) {
     searchBox = document.activeElement;
   }
   await setInputValue(searchBox, groupName);
-  await sleep(120);
+  await sleep(180);
 
-  let match = await waitForFn(() => findVisibleChatSpan(groupName), 4500);
+  let match = await waitForFn(() => findVisibleChatSpan(groupName), 2400);
+  if (!match) {
+    const shortQuery = groupName.split(/<>|:/)[0].trim();
+    if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
+      await setInputValue(searchBox, shortQuery);
+      await sleep(180);
+      match = await waitForFn(() => findVisibleChatSpan(groupName), 2600);
+    }
+  }
   if (!match) {
     const visibleTitles = Array.from(document.querySelectorAll("#pane-side span[title], #side span[title]"))
       .filter(isVisible)
