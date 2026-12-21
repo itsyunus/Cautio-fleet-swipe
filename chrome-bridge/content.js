@@ -10,7 +10,9 @@ if (!window.__cautioBridgeContentInstalled) {
   } catch {}
 
   const announceReady = () => {
-    window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: "1.7.5" }, "*");
+    let ver = "1.7.9";
+    try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
+    window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
 
   announceReady();

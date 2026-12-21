@@ -1,5 +1,7 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-if (!window.__waContentInstalled) {
+const WA_CONTENT_VERSION = "1.7.9";
+if (window.__waContentVersion !== WA_CONTENT_VERSION) {
+  window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -9,6 +11,20 @@ function isVisible(el) {
   if (!el) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
+}
+
+function isInViewport(el) {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return (
+    r.width > 0 &&
+    r.height > 0 &&
+    r.right > 4 &&
+    r.bottom > 4 &&
+    r.left < (window.innerWidth || 2000) &&
+    r.top < (window.innerHeight || 2000) &&
+    !el.closest('[aria-hidden="true"]')
+  );
 }
 
 function waitForFn(fn, timeoutMs = 8000) {
@@ -81,9 +97,9 @@ function saveInviteTitle(code, title) {
 function getStatus() {
   const chatList = document.querySelector('[aria-label="Chat list"], #pane-side, [data-testid="chat-list"]');
   const qr = document.querySelector('canvas[aria-label*="Scan"], [data-ref]');
-  if (chatList) return { connected: true, state: "connected" };
-  if (qr) return { connected: false, state: "qr_needed" };
-  return { connected: false, state: "loading" };
+  if (chatList) return { connected: true, state: "connected", wa_ver: WA_CONTENT_VERSION };
+  if (qr) return { connected: false, state: "qr_needed", wa_ver: WA_CONTENT_VERSION };
+  return { connected: false, state: "loading", wa_ver: WA_CONTENT_VERSION };
 }
 
 function normalizeName(s) {
@@ -253,12 +269,22 @@ function analyseWhatsAppUI() {
       rect: rectSummary(el),
     }));
 
+  const visibleChats = Array.from(
+    document.querySelectorAll('#pane-side [role="listitem"] span[title], #pane-side [role="row"] span[title], #pane-side span[title]')
+  )
+    .filter((s) => isVisible(s) && !s.closest("#main"))
+    .map((s) => (s.getAttribute("title") || "").trim())
+    .filter((t, i, arr) => t && !/^(All|Unread|Favourites|Favorites|Groups)$/i.test(t) && arr.indexOf(t) === i)
+    .slice(0, 12);
+
   return {
     ok: true,
+    waVersion: WA_CONTENT_VERSION,
     timestamp: new Date().toISOString(),
     url: location.href,
     status: st,
     activeChatTitle: getActiveChatTitle(),
+    visibleChats,
     footerButtons,
     fileInputs,
     sendCandidates,
@@ -366,14 +392,14 @@ function findSearchBox() {
   ];
   for (const sel of selectors) {
     const matches = Array.from(document.querySelectorAll(sel));
-    const el = matches.find(isVisible);
+    const el = matches.find(isInViewport) || matches.find(isVisible);
     if (el) return el;
   }
   const allCandidates = Array.from(
     document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), div[contenteditable="true"], [role="textbox"]')
   );
   return allCandidates.find((el) => {
-    if (!isVisible(el)) return false;
+    if (!isInViewport(el)) return false;
     if (el.closest("#main") || el.closest("footer")) return false;
     const r = el.getBoundingClientRect();
     return r.left < window.innerWidth * 0.55 && r.top >= 15 && r.top < 320 && r.width > 60;
@@ -420,10 +446,13 @@ function findVisibleChatSpan(groupName) {
 
 function dispatchRealClick(target) {
   if (!target) return;
-  try { target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
-  const r = target.getBoundingClientRect();
-  const cx = Math.round(r.left + Math.max(2, r.width / 2));
-  const cy = Math.round(r.top + Math.max(2, r.height / 2));
+  let r = target.getBoundingClientRect();
+  if (r.top < 0 || r.bottom > (window.innerHeight || 1200)) {
+    try { target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
+    r = target.getBoundingClientRect();
+  }
+  const cx = Math.max(4, Math.round(r.left + Math.max(2, r.width / 2)));
+  const cy = Math.max(4, Math.round(r.top + Math.max(2, r.height / 2)));
   const ptrOpts = { bubbles: true, cancelable: true, view: window, pointerId: 1, pointerType: "mouse", isPrimary: true, clientX: cx, clientY: cy, button: 0, buttons: 1 };
   const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
   try {
@@ -444,19 +473,20 @@ async function clickChatSpan(span, expectedName = "") {
   const add = (el) => {
     if (el && isVisible(el) && !el.closest("#main") && !candidates.includes(el)) candidates.push(el);
   };
-  add(span.closest('[role="gridcell"]'));
-  add(span.closest('[tabindex="-1"]'));
-  add(span.closest('[role="row"]'));
   add(span.closest('[role="listitem"]'));
+  add(span.closest('[role="row"]'));
+  add(span.closest('[tabindex="-1"]'));
+  add(span.closest('[role="gridcell"]'));
   add(span);
 
-  for (const target of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const target = candidates[i];
     dispatchRealClick(target);
     const switched = await waitForFn(() => {
       const cur = getActiveChatTitle();
       if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
       return cur || null;
-    }, 900);
+    }, i === 0 ? 1400 : 850);
     if (expectedName && switched) {
       await sleep(60);
       return switched;
@@ -644,14 +674,27 @@ async function openGroupChat(groupName) {
     throw new Error(`WhatsApp group '${groupName}' not found (visible chats: ${visibleTitles.join(" | ") || "none"})`);
   }
 
+  const matchedTitle = (match.getAttribute("title") || "").trim();
   let active = await clickChatSpan(match, groupName);
   if (!titleMatches(active, groupName)) {
-    // Re-query in case virtualized search row re-mounted, and also try Enter inside search box if highlighted
+    // Re-query in case virtualized search row re-mounted
     match = findVisibleChatSpan(groupName) || match;
     active = await clickChatSpan(match, groupName);
   }
+  if (!titleMatches(active, groupName) && searchBox && titleMatches(matchedTitle, groupName)) {
+    // Keyboard navigation fallback if search list didn't respond to synthetic pointer click
+    searchBox.focus();
+    searchBox.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40, bubbles: true }));
+    await sleep(80);
+    searchBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+    const kbSwitched = await waitForFn(() => {
+      const cur = getActiveChatTitle();
+      return titleMatches(cur, groupName) ? cur : null;
+    }, 1500);
+    if (kbSwitched) active = kbSwitched;
+  }
   if (!titleMatches(active, groupName)) {
-    throw new Error(`ABORTED: Could not switch WhatsApp chat to '${groupName}' (active chat stayed on '${active || "none"}'). Paste the group invite link in Client Mapping or click the group manually.`);
+    throw new Error(`ABORTED [v${WA_CONTENT_VERSION}]: Could not switch WhatsApp chat to '${groupName}' (clicked='${matchedTitle || "none"}', active='${active || "none"}'). Click the group once manually or paste its invite link in Client Mapping.`);
   }
   return active;
 }
@@ -1069,36 +1112,50 @@ async function confirmStagedSend(opts = {}) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (!msg) return false;
-  if (msg.type === "WA_CHECK_STATUS") {
-    sendResponse(getStatus());
-    return false;
+  window.__waApi = {
+    getStatus,
+    analyseWhatsAppWithAttachProbe,
+    analyseWhatsAppUI,
+    tryOpenCachedChat,
+    execSend,
+    confirmStagedSend,
+  };
+
+  if (!window.__waRuntimeListenerInstalled) {
+    window.__waRuntimeListenerInstalled = true;
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (!msg) return false;
+      const api = window.__waApi;
+      if (!api) return false;
+      if (msg.type === "WA_CHECK_STATUS") {
+        sendResponse(api.getStatus());
+        return false;
+      }
+      if (msg.type === "WA_ANALYSE_UI") {
+        api.analyseWhatsAppWithAttachProbe()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+      }
+      if (msg.type === "WA_TRY_OPEN_BY_LINK_CACHE") {
+        api.tryOpenCachedChat(msg.payload || {})
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, opened: false, error: String(err) }));
+        return true;
+      }
+      if (msg.type === "WA_EXEC_SEND") {
+        api.execSend(msg.payload || {})
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: api.analyseWhatsAppUI() }));
+        return true;
+      }
+      if (msg.type === "WA_CONFIRM_SEND") {
+        api.confirmStagedSend(msg.payload || {})
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: api.analyseWhatsAppUI() }));
+        return true;
+      }
+      return false;
+    });
   }
-  if (msg.type === "WA_ANALYSE_UI") {
-    analyseWhatsAppWithAttachProbe()
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: String(err) }));
-    return true;
-  }
-  if (msg.type === "WA_TRY_OPEN_BY_LINK_CACHE") {
-    tryOpenCachedChat(msg.payload || {})
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, opened: false, error: String(err) }));
-    return true;
-  }
-  if (msg.type === "WA_EXEC_SEND") {
-    execSend(msg.payload || {})
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: analyseWhatsAppUI() }));
-    return true;
-  }
-  if (msg.type === "WA_CONFIRM_SEND") {
-    confirmStagedSend(msg.payload || {})
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err), ui_report: analyseWhatsAppUI() }));
-    return true;
-  }
-  return false;
-});
 }

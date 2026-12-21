@@ -287,11 +287,13 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
+const REQUIRED_BRIDGE_VERSION = "1.7.9";
 const _bridgePending = new Map();
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
   if (event.data.type === "CAUTIO_BRIDGE_READY") {
     state.bridgeAvailable = true;
+    if (event.data.version) state.bridgeVersion = String(event.data.version);
     return;
   }
   if (event.data.type === "CAUTIO_BRIDGE_RES" && _bridgePending.has(event.data.id)) {
@@ -733,9 +735,9 @@ async function refreshHealth() {
       }
       const waBr = await bridgeCall("CAUTIO_BRIDGE_WA_STATUS", {}, 4000).catch(() => null);
       if (waBr && waBr.connected) {
-        state.connections.whatsapp = { connected: true, state: "connected", via: "chrome-bridge" };
+        state.connections.whatsapp = { connected: true, state: "connected", via: "chrome-bridge", wa_ver: waBr.wa_ver || null };
       } else if (waBr && waBr.state && !state.connections.whatsapp?.connected) {
-        state.connections.whatsapp = { connected: false, state: waBr.state, via: "chrome-bridge", error: waBr.error };
+        state.connections.whatsapp = { connected: false, state: waBr.state, via: "chrome-bridge", error: waBr.error, wa_ver: waBr.wa_ver || null };
       }
     }
     if (state.bridgeAvailable) {
@@ -745,6 +747,11 @@ async function refreshHealth() {
         box.style.background = "rgba(34,197,94,0.12)";
         box.style.color = "#86efac";
         box.innerHTML = "<strong>Chrome Bridge Active:</strong> Cross-profile CRM & WhatsApp bridging ready (or paste <code>cautio_token</code> below).";
+      }
+      const curWaVer = state.connections?.whatsapp?.wa_ver || "";
+      if (((state.bridgeVersion && state.bridgeVersion !== REQUIRED_BRIDGE_VERSION) || (curWaVer && curWaVer !== REQUIRED_BRIDGE_VERSION)) && !state._warnedStaleBridge) {
+        state._warnedStaleBridge = true;
+        toast(`Chrome Bridge update ready (${curWaVer || state.bridgeVersion || "old"} -> ${REQUIRED_BRIDGE_VERSION}): click Reload (↻) in chrome://extensions & refresh tabs once.`, "warn");
       }
     }
     if (Array.isArray(state.settings.default_alert_types)) {

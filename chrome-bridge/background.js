@@ -100,6 +100,19 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
 
   let ping = await sendTabMessage(curTab.id, pingMsg);
   if (ping && !ping._commError) {
+    let expectedVer = null;
+    try { expectedVer = chrome?.runtime?.getManifest?.()?.version || null; } catch {}
+    if (
+      scriptFile === "wa_content.js" &&
+      expectedVer &&
+      ping.wa_ver !== expectedVer &&
+      chrome.scripting?.executeScript
+    ) {
+      await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: [scriptFile] }).catch(() => {});
+      await sleep(80);
+      const upgraded = await sendTabMessage(curTab.id, pingMsg);
+      if (upgraded && !upgraded._commError) ping = upgraded;
+    }
     return { tab: curTab, ping };
   }
 
