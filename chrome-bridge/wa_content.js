@@ -11,14 +11,44 @@ function isVisible(el) {
   return r.width > 0 && r.height > 0;
 }
 
-async function waitForFn(fn, timeoutMs = 8000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const val = fn();
-    if (val) return val;
-    await sleep(200);
-  }
-  return null;
+function waitForFn(fn, timeoutMs = 8000) {
+  const immediate = fn();
+  if (immediate) return Promise.resolve(immediate);
+  return new Promise((resolve) => {
+    let settled = false;
+    let obs = null;
+    let pollTimer = null;
+    let maxTimer = null;
+
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (obs) {
+        try { obs.disconnect(); } catch {}
+      }
+      if (pollTimer) clearInterval(pollTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      resolve(val ?? null);
+    };
+
+    const check = () => {
+      if (settled) return;
+      try {
+        const val = fn();
+        if (val) finish(val);
+      } catch {}
+    };
+
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+    }
+    pollTimer = setInterval(check, 120);
+    maxTimer = setTimeout(() => {
+      check();
+      finish(null);
+    }, timeoutMs);
+  });
 }
 
 function extractInviteCode(val) {
@@ -272,7 +302,7 @@ async function setInputValue(el, text) {
     document.execCommand("selectAll", false, null);
     document.execCommand("delete", false, null);
   } catch {}
-  await sleep(70);
+  await sleep(40);
 
   if (!text) return;
 
@@ -287,7 +317,7 @@ async function setInputValue(el, text) {
         clipboardData: dt,
       })
     );
-    await sleep(160);
+    await sleep(80);
     if ((el.textContent || "").trim().length > 0) {
       pasteAccepted = true;
     }
@@ -295,7 +325,7 @@ async function setInputValue(el, text) {
 
   if (!pasteAccepted) {
     document.execCommand("insertText", false, text);
-    await sleep(80);
+    await sleep(50);
   }
 }
 
@@ -473,8 +503,8 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
 
     const composer = document.querySelector('#main footer div[contenteditable="true"], #main footer [role="textbox"]');
     const elapsed = Date.now() - start;
-    if (!modal && composer && isVisible(composer) && (sawModal || elapsed > 8500 || (groupName && titleMatches(getActiveChatTitle(), groupName)))) {
-      await sleep(350);
+    if (!modal && composer && isVisible(composer) && (sawModal || elapsed > 1800 || (groupName && titleMatches(getActiveChatTitle(), groupName)))) {
+      await sleep(200);
       const title = getActiveChatTitle();
       if (!title) {
         await sleep(300);
@@ -753,7 +783,7 @@ async function attachImagesToWhatsApp(images) {
   const attachBtn = findAttachButton();
   if (attachBtn) {
     attachBtn.click();
-    await sleep(550);
+    await sleep(280);
   }
 
   const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
@@ -765,7 +795,7 @@ async function attachImagesToWhatsApp(images) {
     if (opened) return true;
     // Close attach menu cleanly if it stayed open
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-    await sleep(250);
+    await sleep(150);
   }
 
   // Way 2: Native ClipboardEvent image paste into composer
@@ -843,7 +873,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
-      await sleep(350);
+      await sleep(120);
 
       const capBox = await waitForFn(findMediaCaptionBox, 2500);
       if (!capBox) {
@@ -856,23 +886,24 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
 
       if (message) {
         await setInputValue(capBox, message);
-        await sleep(250);
+        await sleep(80);
       }
 
-      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 4500);
       const titleAfter = resolvedTitle || getActiveChatTitle();
       if (code && titleAfter) saveInviteTitle(code, titleAfter);
 
       if (action === "stage") {
+        const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 800);
         return {
           ok: true,
           staged: true,
           has_media: images.length,
           send_button_found: !!sendMediaBtn,
           resolved_title: titleAfter,
-          ui_report: !sendMediaBtn ? analyseWhatsAppUI() : null,
         };
       }
+
+      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), 4500);
 
       if (!sendMediaBtn) {
         return {
@@ -889,7 +920,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     // Text-only message: paste ONCE into #main footer composer
     if (message) {
       await setInputValue(msgBox, message);
-      await sleep(250);
+      await sleep(80);
     }
 
     const titleAfter = resolvedTitle || getActiveChatTitle();

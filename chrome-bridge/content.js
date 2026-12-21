@@ -2,14 +2,28 @@
 if (!window.__cautioBridgeContentInstalled) {
   window.__cautioBridgeContentInstalled = true;
 
+  const BRIDGE_EPOCH = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    if (document.documentElement) {
+      document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
+    }
+  } catch {}
+
   const announceReady = () => {
-    window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: "1.6.2" }, "*");
+    window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: "1.7.5" }, "*");
   };
 
   announceReady();
 
-  window.addEventListener("message", (event) => {
+  const onWindowMessage = (event) => {
     if (event.source !== window || !event.data) return;
+
+    // If a newer reinjected content script claimed the DOM epoch, retire this stale listener silently
+    const curEpoch = document.documentElement?.dataset?.cautioBridgeEpoch;
+    if (curEpoch && curEpoch !== BRIDGE_EPOCH) {
+      window.removeEventListener("message", onWindowMessage);
+      return;
+    }
 
     if (event.data.type === "CAUTIO_BRIDGE_PING") {
       announceReady();
@@ -19,6 +33,7 @@ if (!window.__cautioBridgeContentInstalled) {
     const forward = (runtimeMsg) => {
       const { id } = event.data;
       if (!chrome?.runtime?.id) {
+        window.removeEventListener("message", onWindowMessage);
         window.postMessage({
           type: "CAUTIO_BRIDGE_RES",
           id,
@@ -34,6 +49,12 @@ if (!window.__cautioBridgeContentInstalled) {
           if (chrome.runtime.lastError) {
             const errMsg = chrome.runtime.lastError.message || "Extension communication error";
             const invalidated = /Extension context invalidated/i.test(errMsg);
+            if (invalidated) {
+              window.removeEventListener("message", onWindowMessage);
+              if (document.documentElement?.dataset?.cautioBridgeEpoch && document.documentElement.dataset.cautioBridgeEpoch !== BRIDGE_EPOCH) {
+                return;
+              }
+            }
             window.postMessage({
               type: "CAUTIO_BRIDGE_RES",
               id,
@@ -51,6 +72,12 @@ if (!window.__cautioBridgeContentInstalled) {
       } catch (err) {
         const errMsg = err?.message || String(err);
         const invalidated = /Extension context invalidated/i.test(errMsg);
+        if (invalidated) {
+          window.removeEventListener("message", onWindowMessage);
+          if (document.documentElement?.dataset?.cautioBridgeEpoch && document.documentElement.dataset.cautioBridgeEpoch !== BRIDGE_EPOCH) {
+            return;
+          }
+        }
         window.postMessage({
           type: "CAUTIO_BRIDGE_RES",
           id,
@@ -81,5 +108,7 @@ if (!window.__cautioBridgeContentInstalled) {
     } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {
       forward({ type: "FETCH_IMAGE_DATA_URL", url: event.data.url });
     }
-  });
+  };
+
+  window.addEventListener("message", onWindowMessage);
 }

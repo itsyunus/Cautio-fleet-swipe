@@ -211,11 +211,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            crm_st = crm.status()
-            if not crm_st.get("connected"):
-                hub_crm = bridge_hub.peer_status("crm")
-                if hub_crm.get("connected"):
-                    crm_st = hub_crm
+            hub_crm = bridge_hub.peer_status("crm")
+            crm_st = hub_crm if hub_crm.get("connected") else crm.status()
             return self._send_json({
                 "ok": True,
                 "settings": ConfigStore.get_settings(),

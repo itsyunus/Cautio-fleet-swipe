@@ -19,7 +19,7 @@ function beginSwKeepalive() {
   if (!swKeepaliveTimer) {
     swKeepaliveTimer = setInterval(() => {
       try { chrome.runtime.getPlatformInfo(() => {}); } catch {}
-    }, 10000);
+    }, 4000);
   }
   return () => {
     swActiveOps = Math.max(0, swActiveOps - 1);
@@ -752,7 +752,7 @@ async function proxyToLocalBackend(path, method = "GET", body = null) {
   const ctrl = new AbortController();
   const cleanPath = String(path || "");
   const timeoutMs = cleanPath === "/api/health"
-    ? 2000
+    ? 5000
     : (cleanPath.startsWith("/api/client/snapshots") && !cleanPath.includes("/status"))
       ? 180000
       : 60000;

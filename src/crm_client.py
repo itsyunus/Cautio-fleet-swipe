@@ -34,6 +34,7 @@ class CrmClient:
         self.user = None
         self.current_slot = None
         self.save_permits: dict[str, dict] = {}
+        self._status_cache = {"checked_at": 0.0, "res": None}
         self._load_cookies()
 
     def _load_cookies(self):
@@ -54,13 +55,24 @@ class CrmClient:
 
     def status(self) -> dict:
         """Checks current session via /api/auth/me without triggering a second login."""
+        if not self.session.cookies.get("cautio_token"):
+            self.user = None
+            return {"connected": False, "user": None, "reason": "no_token"}
+        import time as _t
+        now = _t.monotonic()
+        cached = self._status_cache
+        if cached["res"] and (now - cached["checked_at"]) < 20.0:
+            return cached["res"]
         try:
-            r = self.session.get(f"{self.base_url}/api/auth/me", timeout=10)
+            r = self.session.get(f"{self.base_url}/api/auth/me", timeout=4)
             data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
             if r.ok and data.get("user"):
                 self.user = data["user"]
-                return {"connected": True, "user": self.user}
-            return {"connected": False, "user": None, "reason": data.get("reason") or f"HTTP {r.status_code}"}
+                res = {"connected": True, "user": self.user}
+            else:
+                res = {"connected": False, "user": None, "reason": data.get("reason") or f"HTTP {r.status_code}"}
+            self._status_cache = {"checked_at": now, "res": res}
+            return res
         except Exception as exc:
             return {"connected": False, "user": None, "error": str(exc)}
 
@@ -81,6 +93,7 @@ class CrmClient:
             if not r.ok:
                 return {"ok": False, "error": data.get("error") or f"Login failed ({r.status_code})"}
             self.user = data.get("user")
+            self._status_cache = {"checked_at": 0.0, "res": None}
             self._save_cookies()
             log.info(f"CRM logged in as {self.user}")
             return {"ok": True, "user": self.user}
@@ -96,6 +109,7 @@ class CrmClient:
         if os.path.exists(CRM_COOKIE_FILE):
             os.remove(CRM_COOKIE_FILE)
         self.user = None
+        self._status_cache = {"checked_at": 0.0, "res": None}
         return {"ok": True}
 
     def set_token(self, token: str) -> dict:
@@ -111,6 +125,7 @@ class CrmClient:
             domain="cautio-crm-workforce.vercel.app",
             path="/",
         )
+        self._status_cache = {"checked_at": 0.0, "res": None}
         st = self.status()
         if not st.get("connected"):
             return {"ok": False, "error": st.get("reason") or st.get("error") or "Token invalid or expired."}

@@ -376,13 +376,16 @@ async function fetchImageAsDataUrl(url) {
   }
 }
 
-async function reportWaTelemetry(payload) {
+function reportWaTelemetry(payload) {
   try {
-    await fetch(withApiBase("/api/whatsapp/ui-report"), {
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (ac) setTimeout(() => ac.abort(), 3000);
+    fetch(withApiBase("/api/whatsapp/ui-report"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {}),
-    });
+      ...(ac ? { signal: ac.signal } : {}),
+    }).catch(() => {});
   } catch {}
 }
 
@@ -413,7 +416,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       payload: { action, group_name: groupName, group_link: groupLink, expected_title, message, images: dataUrls },
     }, 95000);
     if (res.ui_report || !res.ok) {
-      await reportWaTelemetry({
+      reportWaTelemetry({
         ...(res.ui_report || {}),
         error: res.error || null,
         action,
@@ -451,6 +454,7 @@ function shouldStageBeforeSend() {
 
 function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("modal-misalign").classList.add("hidden");
+  $("modal-prompts")?.classList.add("hidden");
   state.pendingWaConfirm = { postParams, stageRes, onCompleted };
   const targetName = stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client;
   const statusEl = $("wa-confirm-status");
@@ -475,12 +479,23 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("modal-wa-confirm").classList.remove("hidden");
 }
 
+let _waStagingInFlight = false;
+
 async function executeWithConfirmFlow(postParams, onCompleted) {
   if (shouldStageBeforeSend()) {
-    toast("Opening group, pasting caption & attaching image in WhatsApp...");
-    const stageRes = await dispatchWhatsAppPost({ ...postParams, action: "stage" });
-    openWaConfirmModal(postParams, stageRes, onCompleted);
-    return { staged: true };
+    if (_waStagingInFlight) {
+      toast("Already staging a WhatsApp message — please wait a second...", "warn");
+      return { busy: true };
+    }
+    _waStagingInFlight = true;
+    try {
+      toast("Opening group, pasting caption & attaching image in WhatsApp...");
+      const stageRes = await dispatchWhatsAppPost({ ...postParams, action: "stage" });
+      openWaConfirmModal(postParams, stageRes, onCompleted);
+      return { staged: true };
+    } finally {
+      _waStagingInFlight = false;
+    }
   }
   const res = await dispatchWhatsAppPost({ ...postParams, action: "send" });
   await onCompleted(res);
@@ -543,7 +558,7 @@ async function api(url, opts = {}) {
   if (!fetchSignal && url === "/api/health" && typeof AbortController !== "undefined") {
     const ac = new AbortController();
     fetchSignal = ac.signal;
-    localTimer = setTimeout(() => ac.abort(), 2200);
+    localTimer = setTimeout(() => ac.abort(), 5000);
   }
   try {
     res = await fetch(withApiBase(url), {

@@ -288,12 +288,24 @@ class PlaywrightWorker:
         except Exception:
             pass
 
-    def get_cautio_page(self) -> Page:
+    def get_cautio_page(self, lightweight: bool = False) -> Page:
         self._ensure_context()
         if self._cautio_page is None or self._cautio_page.is_closed():
             self._cautio_page = self._context.new_page()
-            self._cautio_page.goto(f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking", wait_until="domcontentloaded")
+            dest = f"{ConfigStore.MONITORING_URL}/api/auth/session" if lightweight else f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking"
+            self._cautio_page.goto(dest, wait_until="domcontentloaded")
         return self._cautio_page
+
+    def _park_cautio_idle(self, page: Page):
+        """Navigates away from heavy Google Maps / WebRTC views so headless Chromium uses ~0% CPU when idle."""
+        try:
+            url = page.url or ""
+            if "/login" in url or "auth.cautio.ai" in url:
+                return
+            if "/api/auth/session" not in url:
+                page.goto(f"{ConfigStore.MONITORING_URL}/api/auth/session", wait_until="domcontentloaded")
+        except Exception:
+            pass
 
     def get_wa_page(self) -> Page:
         self._ensure_context()
@@ -311,10 +323,12 @@ class PlaywrightWorker:
         if not self._context:
             return {"connected": False, "state": "browser_not_started"}
         try:
-            page = self.get_cautio_page()
+            page = self.get_cautio_page(lightweight=True)
             url = page.url
             if "/login" in url or "auth.cautio.ai" in url:
                 return {"connected": False, "state": "login_required", "url": url}
+            if ConfigStore.MONITORING_URL not in url:
+                page.goto(f"{ConfigStore.MONITORING_URL}/api/auth/session", wait_until="domcontentloaded")
             res = page.evaluate("""async () => {
                 try {
                     const r = await fetch('/api/auth/session');
@@ -374,10 +388,10 @@ class PlaywrightWorker:
         """Executes a batch of Cautio API calls in parallel using batched DPoP proof signing."""
         if not calls:
             return []
-        page = self.get_cautio_page()
+        page = self.get_cautio_page(lightweight=True)
         if "ind-1.cautio.ai" not in page.url or "/login" in page.url:
-            page.goto(f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking", wait_until="domcontentloaded")
-            time.sleep(1.0)
+            page.goto(f"{ConfigStore.MONITORING_URL}/api/auth/session", wait_until="domcontentloaded")
+            time.sleep(0.3)
             if "/login" in page.url or "auth.cautio.ai" in page.url:
                 return [{"ok": False, "status": 401, "error": "Cautio AI login required — click Connect Cautio AI first."} for _ in calls]
 
@@ -527,13 +541,16 @@ class PlaywrightWorker:
         page = self.get_cautio_page()
         clean_id = org_id.split(":")[0]
         target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
-        page.goto(target, wait_until="domcontentloaded")
         try:
-            page.wait_for_selector("text=Vehicle Status", timeout=20000)
-        except Exception:
-            return {}
-        info = self._wait_and_read_panel(page, timeout_ticks=25)
-        return info.get("counts") or {}
+            page.goto(target, wait_until="domcontentloaded")
+            try:
+                page.wait_for_selector("text=Vehicle Status", timeout=20000)
+            except Exception:
+                return {}
+            info = self._wait_and_read_panel(page, timeout_ticks=25)
+            return info.get("counts") or {}
+        finally:
+            self._park_cautio_idle(page)
 
     @staticmethod
     def _update_job(job: dict | None, **patch):
@@ -1449,14 +1466,15 @@ class PlaywrightWorker:
                 page.set_viewport_size({"width": 1440, "height": 900})
             except Exception:
                 pass
+            self._park_cautio_idle(page)
 
     # ---- WhatsApp Web Integration ----
 
     def wa_status(self) -> dict:
-        if not self._context:
+        if not self._context or self._wa_page is None or self._wa_page.is_closed():
             return {"connected": False, "state": "browser_not_started"}
         try:
-            page = self.get_wa_page()
+            page = self._wa_page
             info = page.evaluate("""() => {
                 const chatList = document.querySelector('[aria-label="Chat list"], #pane-side');
                 const qr = document.querySelector('canvas[aria-label*="Scan"], [data-ref]');

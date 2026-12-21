@@ -421,6 +421,7 @@ kbd {
   position: fixed; inset: 0; background: rgba(0,0,0,0.72); backdrop-filter: blur(4px);
   display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 20px;
 }
+#modal-wa-confirm { z-index: 1050; }
 .modal {
   background: var(--surface); border: 1px solid var(--border-light); border-radius: 16px;
   width: 100%; max-width: 640px; max-height: 90vh; overflow-y: auto;
