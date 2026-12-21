@@ -112,13 +112,89 @@ class CautioClient:
         items = (res.get("data") or {}).get("data", {}).get("items") or (res.get("data") or {}).get("items") or []
         return {"ok": True, "items": items}
 
-    def get_org_live_status(self, org_id: str) -> dict:
-        """
-        Fetches exact linked vehicle counts (Running, Idle, Stopped, Offline, Low network)
-        from Cautio's /vehicles?is_linked=true endpoint so counts match Live Tracking UI pills.
-        """
-        clean_id = _clean_org_id(org_id)
-        org_filter = _org_filter_param(org_id)
+    def _vehicles_request_call(self, clean_id: str, org_filter: str, entity_type: int, page: int = 1) -> dict:
+        return {
+            "method": "GET",
+            "path": f"/v2/organisations/{clean_id}/vehicles",
+            "params": {
+                "entity_type": entity_type,
+                "limit": 1000,
+                "page": page,
+                "is_linked": "true",
+                "organisations": org_filter,
+            },
+        }
+
+    def _alerts_request_call(
+        self,
+        clean_id: str,
+        org_filter: str,
+        past_hours: int | None = 2,
+        has_media: bool = True,
+        alert_types: list[int] | None = None,
+        unacknowledged_only: bool = False,
+    ) -> tuple[dict, list[int]]:
+        params = {
+            "limit": 100,
+            "page": 1,
+            "organisations": org_filter,
+            "alert_validity": "true",
+        }
+        if past_hours is not None and past_hours > 0:
+            params["last_n_hours"] = past_hours
+        if has_media:
+            params["has_media"] = "true"
+        wanted_types = [int(x) for x in alert_types] if alert_types else []
+        if wanted_types:
+            # Cautio API uses repeated query keys (alert_types=4&alert_types=5), NOT comma-joined strings
+            params["alert_types"] = wanted_types
+        if unacknowledged_only:
+            # Cautio AI Web uses acknowledgement_filter=3 for unacknowledged alerts
+            params["acknowledgement_filter"] = 3
+        return (
+            {"method": "GET", "path": f"/v2/organisations/{clean_id}/alerts", "params": params},
+            wanted_types,
+        )
+
+    def _fetch_remaining_vehicle_pages(
+        self,
+        clean_id: str,
+        org_filter: str,
+        entity_type: int,
+        initial_res: dict | None = None,
+    ) -> tuple[bool, list, dict]:
+        collected = []
+        last_res = initial_res or {}
+        start_page = 1
+        if initial_res is not None:
+            if not initial_res.get("ok"):
+                return (False, [], last_res)
+            payload = (initial_res.get("data") or {}).get("data") or {}
+            items = payload.get("items") or []
+            collected.extend(items)
+            pag = payload.get("pagination") or {}
+            if not pag.get("has_next") or not items:
+                return (True, collected, last_res)
+            start_page = 2
+
+        for page_num in range(start_page, 11):
+            call = self._vehicles_request_call(clean_id, org_filter, entity_type, page_num)
+            res = worker.submit(
+                lambda w, c=call: w.cautio_api(c["method"], c["path"], params=c["params"]),
+                timeout=30.0,
+            )
+            last_res = res or {}
+            if not res.get("ok"):
+                return (len(collected) > 0, collected, last_res)
+            payload = (res.get("data") or {}).get("data") or {}
+            items = payload.get("items") or []
+            collected.extend(items)
+            pag = payload.get("pagination") or {}
+            if not pag.get("has_next") or not items:
+                break
+        return (True, collected, last_res)
+
+    def _finalize_live_status(self, clean_id: str, vehicles_raw: list) -> dict:
         state_map = {
             0: "offline",
             1: "running",
@@ -126,45 +202,6 @@ class CautioClient:
             3: "stopped",
             4: "low_network",
         }
-
-        def _fetch_linked_vehicles(entity_type: int) -> tuple[bool, list, dict]:
-            collected = []
-            last_res = {}
-            for page_num in range(1, 11):
-                res = worker.submit(
-                    lambda w: w.cautio_api(
-                        "GET",
-                        f"/v2/organisations/{clean_id}/vehicles",
-                        params={
-                            "entity_type": entity_type,
-                            "limit": 1000,
-                            "page": page_num,
-                            "is_linked": "true",
-                            "organisations": org_filter,
-                        },
-                    ),
-                    timeout=30.0,
-                )
-                last_res = res or {}
-                if not res.get("ok"):
-                    return (len(collected) > 0, collected, last_res)
-                payload = (res.get("data") or {}).get("data") or {}
-                items = payload.get("items") or []
-                collected.extend(items)
-                pag = payload.get("pagination") or {}
-                if not pag.get("has_next") or not items:
-                    break
-            return (True, collected, last_res)
-
-        ok, vehicles_raw, last_res = _fetch_linked_vehicles(0)
-        if not ok:
-            ok1, items1, res1 = _fetch_linked_vehicles(1)
-            if ok1:
-                ok, vehicles_raw, last_res = True, items1, res1
-
-        if not ok:
-            return {"ok": False, "error": last_res.get("error") or "Failed querying Cautio vehicles"}
-
         counts = {"running": 0, "idle": 0, "stopped": 0, "offline": 0, "low_network": 0}
         for v in vehicles_raw:
             state_val = v.get("state")
@@ -226,27 +263,7 @@ class CautioClient:
             "vehicles": parsed_vehicles,
         }
 
-    def get_org_alerts(self, org_id: str, past_hours: int | None = 2, has_media: bool = True, alert_types: list[int] | None = None, unacknowledged_only: bool = False) -> dict:
-        clean_id = _clean_org_id(org_id)
-        params = {
-            "limit": 100,
-            "page": 1,
-            "organisations": _org_filter_param(org_id),
-            "alert_validity": "true",
-        }
-        if past_hours is not None and past_hours > 0:
-            params["last_n_hours"] = past_hours
-        if has_media:
-            params["has_media"] = "true"
-        wanted_types = [int(x) for x in alert_types] if alert_types else []
-        if wanted_types:
-            # Cautio API uses repeated query keys (alert_types=4&alert_types=5), NOT comma-joined strings
-            params["alert_types"] = wanted_types
-        if unacknowledged_only:
-            # Cautio AI Web uses acknowledgement_filter=3 for unacknowledged alerts
-            params["acknowledgement_filter"] = 3
-
-        res = worker.submit(lambda w: w.cautio_api("GET", f"/v2/organisations/{clean_id}/alerts", params=params), timeout=30.0)
+    def _hydrate_alerts(self, clean_id: str, res: dict, wanted_types: list[int]) -> dict:
         if not res.get("ok"):
             log.warning(f"alerts fetch failed ({res.get('status')}): {res.get('data')}")
             return res
@@ -302,6 +319,65 @@ class CautioClient:
             })
 
         return {"ok": True, "items": hydrated}
+
+    def get_org_live_status(self, org_id: str) -> dict:
+        """
+        Fetches exact linked vehicle counts (Running, Idle, Stopped, Offline, Low network)
+        from Cautio's /vehicles?is_linked=true endpoint so counts match Live Tracking UI pills.
+        """
+        clean_id = _clean_org_id(org_id)
+        org_filter = _org_filter_param(org_id)
+        ok, vehicles_raw, last_res = self._fetch_remaining_vehicle_pages(clean_id, org_filter, 0)
+        if not ok:
+            ok1, items1, res1 = self._fetch_remaining_vehicle_pages(clean_id, org_filter, 1)
+            if ok1:
+                ok, vehicles_raw, last_res = True, items1, res1
+        if not ok:
+            return {"ok": False, "error": last_res.get("error") or "Failed querying Cautio vehicles"}
+        return self._finalize_live_status(clean_id, vehicles_raw)
+
+    def get_org_alerts(self, org_id: str, past_hours: int | None = 2, has_media: bool = True, alert_types: list[int] | None = None, unacknowledged_only: bool = False) -> dict:
+        clean_id = _clean_org_id(org_id)
+        org_filter = _org_filter_param(org_id)
+        al_call, wanted_types = self._alerts_request_call(
+            clean_id, org_filter, past_hours, has_media, alert_types, unacknowledged_only
+        )
+        res = worker.submit(lambda w: w.cautio_api(al_call["method"], al_call["path"], params=al_call["params"]), timeout=30.0)
+        return self._hydrate_alerts(clean_id, res, wanted_types)
+
+    def get_org_overview_bundle(
+        self,
+        org_id: str,
+        past_hours: int | None = 2,
+        has_media: bool = True,
+        alert_types: list[int] | None = None,
+        unacknowledged_only: bool = False,
+    ) -> tuple[dict, dict]:
+        """Fetches vehicles and alert summary concurrently in a single browser DPoP batch."""
+        clean_id = _clean_org_id(org_id)
+        org_filter = _org_filter_param(org_id)
+        veh_call = self._vehicles_request_call(clean_id, org_filter, 0, 1)
+        al_call, wanted_types = self._alerts_request_call(
+            clean_id, org_filter, past_hours, has_media, alert_types, unacknowledged_only
+        )
+        batch_res = worker.submit(lambda w: w.cautio_api_batch([veh_call, al_call]), timeout=30.0)
+        veh0_res = batch_res[0] if len(batch_res) > 0 else {}
+        al_res = batch_res[1] if len(batch_res) > 1 else {}
+
+        ok, vehicles_raw, last_res = self._fetch_remaining_vehicle_pages(
+            clean_id, org_filter, 0, initial_res=veh0_res
+        )
+        if not ok:
+            ok1, items1, res1 = self._fetch_remaining_vehicle_pages(clean_id, org_filter, 1)
+            if ok1:
+                ok, vehicles_raw, last_res = True, items1, res1
+        if not ok:
+            return ({"ok": False, "error": last_res.get("error") or "Failed querying Cautio vehicles"}, {"ok": True, "items": []})
+
+        status = self._finalize_live_status(clean_id, vehicles_raw)
+        if status.get("all_offline"):
+            return (status, {"ok": True, "items": []})
+        return (status, self._hydrate_alerts(clean_id, al_res, wanted_types))
 
     def capture_vehicle_snapshots(self, org_id: str, vehicles: list[dict], channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
         """Captures one composite Snapshot View (or offline Vehicle Status) screenshot cleanly in headless backend."""

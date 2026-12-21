@@ -302,7 +302,7 @@ async function setInputValue(el, text) {
     document.execCommand("selectAll", false, null);
     document.execCommand("delete", false, null);
   } catch {}
-  await sleep(40);
+  await sleep(15);
 
   if (!text) return;
 
@@ -317,7 +317,10 @@ async function setInputValue(el, text) {
         clipboardData: dt,
       })
     );
-    await sleep(80);
+    await sleep(20);
+    if ((el.textContent || "").trim().length === 0) {
+      await sleep(45);
+    }
     if ((el.textContent || "").trim().length > 0) {
       pasteAccepted = true;
     }
@@ -325,7 +328,7 @@ async function setInputValue(el, text) {
 
   if (!pasteAccepted) {
     document.execCommand("insertText", false, text);
-    await sleep(50);
+    await sleep(25);
   }
 }
 
@@ -435,11 +438,11 @@ async function clickChatSpan(span, expectedName = "") {
       return cur || null;
     }, 900);
     if (expectedName && switched) {
-      await sleep(250);
+      await sleep(60);
       return switched;
     }
   }
-  await sleep(500);
+  await sleep(120);
   return getActiveChatTitle();
 }
 
@@ -583,16 +586,16 @@ async function openGroupChat(groupName) {
   )).filter(isVisible);
   if (clearButtons.length && (searchBox.value || searchBox.textContent || "").trim()) {
     clearButtons[0].click();
-    await sleep(300);
+    await waitForFn(() => !((findSearchBox()?.value || findSearchBox()?.textContent || "").trim()) ? true : null, 450);
     searchBox = findSearchBox() || searchBox;
   }
   if ((searchBox.value || searchBox.textContent || "").trim()) {
     await setInputValue(searchBox, "");
-    await sleep(250);
+    await sleep(40);
   }
 
   searchBox.click();
-  await sleep(150);
+  await sleep(30);
   if (
     document.activeElement &&
     (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
@@ -601,7 +604,7 @@ async function openGroupChat(groupName) {
     searchBox = document.activeElement;
   }
   await setInputValue(searchBox, groupName);
-  await sleep(900);
+  await sleep(120);
 
   let match = await waitForFn(() => findVisibleChatSpan(groupName), 4500);
   if (!match) {
@@ -783,7 +786,7 @@ async function attachImagesToWhatsApp(images) {
   const attachBtn = findAttachButton();
   if (attachBtn) {
     attachBtn.click();
-    await sleep(280);
+    await sleep(40);
   }
 
   const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
@@ -873,8 +876,6 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
-      await sleep(120);
-
       const capBox = await waitForFn(findMediaCaptionBox, 2500);
       if (!capBox) {
         return {
@@ -886,7 +887,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
 
       if (message) {
         await setInputValue(capBox, message);
-        await sleep(80);
+        await sleep(25);
       }
 
       const titleAfter = resolvedTitle || getActiveChatTitle();
@@ -920,7 +921,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     // Text-only message: paste ONCE into #main footer composer
     if (message) {
       await setInputValue(msgBox, message);
-      await sleep(80);
+      await sleep(25);
     }
 
     const titleAfter = resolvedTitle || getActiveChatTitle();
@@ -981,7 +982,10 @@ async function confirmStagedSend(opts = {}) {
 
     if (sendBtn) {
       sendBtn.click();
-      await sleep(900);
+      await sleep(120);
+      if (previewOpen) {
+        await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 1000);
+      }
       return { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title };
     }
 
@@ -990,7 +994,7 @@ async function confirmStagedSend(opts = {}) {
       if (capBox) {
         capBox.focus();
         capBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-        await sleep(800);
+        await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 900);
         if (!isMediaPreviewOpen()) {
           return { ok: true, sent_with_media: 1, resolved_title: title };
         }
@@ -1006,7 +1010,7 @@ async function confirmStagedSend(opts = {}) {
     if (composer && (composer.textContent || "").trim()) {
       composer.focus();
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-      await sleep(700);
+      await sleep(180);
       return { ok: true, sent_with_media: 0, resolved_title: title };
     }
 

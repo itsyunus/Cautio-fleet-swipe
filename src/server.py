@@ -510,19 +510,18 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 alerts = [a for a in alerts if not a.get("acknowledged")]
             source = "demo"
         else:
-            status = cautio.get_org_live_status(org_id)
+            status, al_res = cautio.get_org_overview_bundle(
+                org_id,
+                past_hours=active_past_hours,
+                has_media=active_has_media,
+                alert_types=active_alert_types or None,
+                unacknowledged_only=active_unack,
+            )
             if not status.get("ok"):
                 return self._send_json(status, 400)
             if status.get("all_offline"):
                 alerts = []
             else:
-                al_res = cautio.get_org_alerts(
-                    org_id,
-                    past_hours=active_past_hours,
-                    has_media=active_has_media,
-                    alert_types=active_alert_types or None,
-                    unacknowledged_only=active_unack,
-                )
                 if not al_res.get("ok"):
                     return self._send_json(al_res, 400)
                 alerts = al_res["items"]

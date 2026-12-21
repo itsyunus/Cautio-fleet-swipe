@@ -622,10 +622,28 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const unackRaw = url.searchParams.get("unacknowledged");
     const unack = unackRaw !== null ? unackRaw === "true" : !!settings.unacknowledged_only;
 
-    const fetchLinkedVehicles = async (entityType) => {
+    const aParams = { limit: 100, page: 1, organisations: orgFilter, alert_validity: "true" };
+    if (pastHours > 0) aParams.last_n_hours = pastHours;
+    if (hasMedia) aParams.has_media = "true";
+    if (activeAlertTypes.length) aParams.alert_types = activeAlertTypes;
+    if (unack) aParams.acknowledgement_filter = 3;
+    const alertsCall = { method: "GET", path: `/v2/organisations/${cleanId}/alerts`, params: aParams };
+
+    const fetchLinkedVehicles = async (entityType, preloadedPage1 = null) => {
       const collected = [];
-      let lastRes = null;
-      for (let page = 1; page <= 10; page++) {
+      let lastRes = preloadedPage1 || null;
+      let startPage = 1;
+      if (preloadedPage1) {
+        if (!preloadedPage1.ok) return { ok: false, items: collected, lastRes };
+        const payload = preloadedPage1.data?.data || {};
+        const items = payload.items || [];
+        collected.push(...items);
+        if (!payload.pagination?.has_next || !items.length) {
+          return { ok: true, items: collected, lastRes };
+        }
+        startPage = 2;
+      }
+      for (let page = startPage; page <= 10; page++) {
         const [vRes] = await helpers.cautioBatch([
           {
             method: "GET",
@@ -645,7 +663,16 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       return { ok: true, items: collected, lastRes };
     };
 
-    let vehFetch = await fetchLinkedVehicles(0);
+    const [vehPage1Res, prefetchedAlRes] = await helpers.cautioBatch([
+      {
+        method: "GET",
+        path: `/v2/organisations/${cleanId}/vehicles`,
+        params: { entity_type: 0, limit: 1000, page: 1, is_linked: "true", organisations: orgFilter },
+      },
+      alertsCall,
+    ]);
+
+    let vehFetch = await fetchLinkedVehicles(0, vehPage1Res);
     if (!vehFetch.ok) {
       const vehRetry = await fetchLinkedVehicles(1);
       if (vehRetry.ok) vehFetch = vehRetry;
@@ -700,15 +727,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
 
     let alerts = [];
     if (!allOffline) {
-      const aParams = { limit: 100, page: 1, organisations: orgFilter, alert_validity: "true" };
-      if (pastHours > 0) aParams.last_n_hours = pastHours;
-      if (hasMedia) aParams.has_media = "true";
-      if (activeAlertTypes.length) aParams.alert_types = activeAlertTypes;
-      if (unack) aParams.acknowledgement_filter = 3;
-
-      const [alRes] = await helpers.cautioBatch([
-        { method: "GET", path: `/v2/organisations/${cleanId}/alerts`, params: aParams },
-      ]);
+      const alRes = prefetchedAlRes;
       if (!alRes?.ok) return { ok: false, error: alRes?.error || "Failed fetching Cautio alerts" };
 
       let items = alRes.data?.data?.items || [];

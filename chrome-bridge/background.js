@@ -121,6 +121,22 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
   return { tab: curTab, ping };
 }
 
+async function fastTabAction(rawTab, pingMsg, scriptFile, actionMsg, allowWakeCheck = true) {
+  if (!rawTab || !rawTab.id) return { tab: null, res: null, woke: false };
+  if (allowWakeCheck && !rawTab.discarded && rawTab.status === "complete") {
+    const direct = await sendTabMessage(rawTab.id, actionMsg);
+    if (direct && !direct._commError) {
+      return { tab: rawTab, res: direct, woke: false };
+    }
+  }
+  const ready = await wakeAndEnsureTabContent(rawTab, pingMsg, scriptFile);
+  if (!ready.ping || ready.ping._commError) {
+    return { tab: ready.tab || rawTab, ping: ready.ping, res: null, woke: true };
+  }
+  const res = await sendTabMessage((ready.tab || rawTab).id, actionMsg);
+  return { tab: ready.tab || rawTab, ping: ready.ping, res, woke: true };
+}
+
 async function findBestTab(urlPattern, scorer) {
   const tabs = await chrome.tabs.query({ url: urlPattern }).catch(() => []);
   if (!tabs || !tabs.length) return null;
@@ -243,19 +259,22 @@ async function sendWaViaTab(payload) {
     const rawTab = await findWhatsAppTab();
     if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
 
+    const action = payload?.action || "send";
+    if (action === "confirm") {
+      const fast = await fastTabAction(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js", {
+        type: "WA_CONFIRM_SEND",
+        payload: payload || {},
+      });
+      if (!fast.res || fast.res._commError) {
+        return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      }
+      return fast.res;
+    }
+
     const readyTab = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
     const tab = readyTab.tab || rawTab;
     if (!readyTab.ping || readyTab.ping._commError) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
-    }
-
-    const action = payload?.action || "send";
-    if (action === "confirm") {
-      const res = await sendTabMessage(tab.id, { type: "WA_CONFIRM_SEND", payload: payload || {} });
-      if (!res || res._commError) {
-        return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
-      }
-      return res;
     }
 
     const inviteCode = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
@@ -549,14 +568,17 @@ async function cautioBatch(calls) {
   if ((tab.url || "").includes("/login") || (tab.url || "").includes("auth.cautio.ai")) {
     return calls.map(() => ({ ok: false, status: 401, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome." }));
   }
-  const { tab: readyTab, ping } = await wakeAndEnsureTabContent(tab, { type: "CAUTIO_CHECK_STATUS" }, "cautio_content.js");
-  if (!ping || ping._commError) {
+  const fast = await fastTabAction(tab, { type: "CAUTIO_CHECK_STATUS" }, "cautio_content.js", {
+    type: "CAUTIO_API_BATCH",
+    calls,
+  });
+  if (fast.woke && (!fast.ping || fast.ping._commError)) {
     return calls.map(() => ({ ok: false, status: 500, error: "Reload your ind-1.cautio.ai tab once." }));
   }
-  if (!ping.connected) {
-    return calls.map(() => ({ ok: false, status: 401, error: ping.error || "Cautio AI login required — log into ind-1.cautio.ai tab." }));
+  if (fast.woke && fast.ping && !fast.ping.connected) {
+    return calls.map(() => ({ ok: false, status: 401, error: fast.ping.error || "Cautio AI login required — log into ind-1.cautio.ai tab." }));
   }
-  const res = await sendTabMessage(readyTab.id, { type: "CAUTIO_API_BATCH", calls });
+  const res = fast.res;
   if (!res || res._commError) {
     return calls.map(() => ({ ok: false, status: 500, error: "Reload your ind-1.cautio.ai tab once." }));
   }

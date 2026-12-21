@@ -61,6 +61,10 @@ const state = {
   overviewAbort: null,
   snapshotSeq: 0,
   offlineSnapshotSeq: 0,
+  imageDataUrlCache: new Map(),
+  imageDataUrlInflight: new Map(),
+  optimisticSavedClients: new Map(),
+  crmSaving: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -353,27 +357,61 @@ function bridgeFetch(path, method = "GET", body = null, timeoutMs = 30000) {
   return bridgeCall("CAUTIO_BRIDGE_REQ", { path, method, body }, timeoutMs);
 }
 
+function cacheImageDataUrl(key, dataUrl) {
+  if (!key || !dataUrl) return;
+  if (state.imageDataUrlCache.has(key)) state.imageDataUrlCache.delete(key);
+  state.imageDataUrlCache.set(key, dataUrl);
+  while (state.imageDataUrlCache.size > 30) {
+    const oldest = state.imageDataUrlCache.keys().next().value;
+    state.imageDataUrlCache.delete(oldest);
+  }
+}
+
 async function fetchImageAsDataUrl(url) {
   if (!url) return "";
   if (url.startsWith("data:")) return url;
   const resolved = withApiBase(url);
-  try {
-    const resp = await fetch(resolved);
-    if (!resp.ok) throw new Error(`Failed loading image ${resolved}`);
-    const blob = await resp.blob();
-    return await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result);
-      reader.onerror = () => reject(new Error("Image encode error"));
-      reader.readAsDataURL(blob);
-    });
-  } catch (err) {
-    if (state.bridgeAvailable && (resolved.startsWith("http://") || resolved.startsWith("https://"))) {
-      const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url: resolved }, 20000);
-      if (br && br.ok && br.dataUrl) return br.dataUrl;
-    }
-    throw err;
+  if (state.imageDataUrlCache.has(resolved)) {
+    return state.imageDataUrlCache.get(resolved);
   }
+  if (state.imageDataUrlInflight.has(resolved)) {
+    return state.imageDataUrlInflight.get(resolved);
+  }
+  const job = (async () => {
+    try {
+      const resp = await fetch(resolved);
+      if (!resp.ok) throw new Error(`Failed loading image ${resolved}`);
+      const blob = await resp.blob();
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Image encode error"));
+        reader.readAsDataURL(blob);
+      });
+      cacheImageDataUrl(resolved, dataUrl);
+      return dataUrl;
+    } catch (err) {
+      if (state.bridgeAvailable && (resolved.startsWith("http://") || resolved.startsWith("https://"))) {
+        const br = await bridgeCall("CAUTIO_BRIDGE_FETCH_IMAGE", { url: resolved }, 20000);
+        if (br && br.ok && br.dataUrl) {
+          cacheImageDataUrl(resolved, br.dataUrl);
+          return br.dataUrl;
+        }
+      }
+      throw err;
+    } finally {
+      state.imageDataUrlInflight.delete(resolved);
+    }
+  })();
+  state.imageDataUrlInflight.set(resolved, job);
+  return job;
+}
+
+function prefetchImageDataUrl(url) {
+  if (!url || url.startsWith("data:")) return;
+  const resolved = withApiBase(url);
+  if (state.imageDataUrlCache.has(resolved) || state.imageDataUrlInflight.has(resolved)) return;
+  fetchImageAsDataUrl(url).catch(() => {});
 }
 
 function reportWaTelemetry(payload) {
@@ -427,7 +465,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
     if (action === "stage") {
       return { ok: true, staged: true, ...res };
     }
-    await api("/api/outbox/record", {
+    api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
         kind,
@@ -438,8 +476,10 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         images,
         result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
       }),
-    });
-    return { ok: true, dry_run: false, ...res };
+    })
+      .then(() => refreshOutboxCount())
+      .catch(() => {});
+    return { ok: true, dry_run: false, outboxQueued: true, ...res };
   }
 
   return api("/api/whatsapp/send", {
@@ -468,7 +508,8 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   const imgEl = $("wa-confirm-img");
   if (postParams.images && postParams.images.length) {
     imgWrap.classList.remove("hidden");
-    imgEl.src = withApiBase(postParams.images[0]);
+    const resolved = withApiBase(postParams.images[0]);
+    imgEl.src = state.imageDataUrlCache.get(resolved) || resolved;
   } else {
     imgWrap.classList.add("hidden");
     imgEl.removeAttribute("src");
@@ -736,7 +777,7 @@ function updatePostButtonLabel() {
 
 // ---- CLIENTS SIDEBAR ----
 
-async function refreshClients() {
+async function refreshClients({ silent = false } = {}) {
   try {
     let data;
     if (state.settings.data_source === "live" && state.connections.crm?.via === "chrome-bridge") {
@@ -755,11 +796,26 @@ async function refreshClients() {
     } else {
       data = await api("/api/clients");
     }
-    state.clients = data.clients || [];
+    const now = Date.now();
+    state.clients = (data.clients || []).map((c) => {
+      const opt = state.optimisticSavedClients.get(c.client);
+      if (opt) {
+        if (c.status || now - opt.savedAt > 15000) {
+          state.optimisticSavedClients.delete(c.client);
+        } else {
+          return { ...c, ...opt.patch };
+        }
+      }
+      return c;
+    });
     state.slot = data.slot;
     $("slot-label").textContent = formatSlot(data.slot);
     renderClientList();
   } catch (e) {
+    if (silent) {
+      console.warn("Background client refresh skipped:", e);
+      return;
+    }
     $("client-list").innerHTML = `<div class="panel muted text-sm">${escapeHtml(e.message)}<br/><br/><button id="btn-sidebar-reconnect" class="btn btn-primary btn-sm">Open Connections</button></div>`;
     $("btn-sidebar-reconnect").onclick = () => $("btn-connections").click();
   }
@@ -1888,6 +1944,9 @@ function renderTinderDeck() {
   mainVid.classList.add("hidden");
   mainImg.classList.remove("hidden");
   mainImg.src = withApiBase(imgs[0] || "");
+  if (imgs[0]) prefetchImageDataUrl(imgs[0]);
+  const nextAl = alerts[state.deckIndex + 1];
+  if (nextAl?.image_urls?.[0]) prefetchImageDataUrl(nextAl.image_urls[0]);
 
   const thumbs = $("card-thumbs");
   thumbs.innerHTML = "";
@@ -1897,6 +1956,7 @@ function renderTinderDeck() {
     t.innerHTML = `<img src="${escapeAttr(withApiBase(url))}" />`;
     t.onclick = () => {
       state.selectedThumbIdx = idx;
+      prefetchImageDataUrl(url);
       mainVid.pause();
       mainVid.classList.add("hidden");
       mainImg.classList.remove("hidden");
@@ -1929,7 +1989,7 @@ function animateSwipe(dir, cb) {
   setTimeout(() => {
     card.classList.remove("anim-left", "anim-right");
     cb();
-  }, 220);
+  }, 95);
 }
 
 function handleSkip() {
@@ -2001,6 +2061,13 @@ async function handlePost() {
   }
 
   // Instant Send / Stage & Confirm
+  const swipeBtn = $("btn-swipe-right");
+  const swipeLbl = $("label-post-btn");
+  const willStage = shouldStageBeforeSend();
+  if (willStage && !_waStagingInFlight) {
+    if (swipeBtn) swipeBtn.disabled = true;
+    if (swipeLbl) swipeLbl.textContent = "Staging in WA...";
+  }
   try {
     await executeWithConfirmFlow(
       {
@@ -2013,7 +2080,7 @@ async function handlePost() {
       async (res) => {
         recordMisalignIfNeeded();
         toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Sent to WhatsApp for ${al.vehicle_number}`);
-        await refreshOutboxCount();
+        if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
         animateSwipe("right", () => {
           state.postedCount++;
           if (usedFatigue) state.fatiguePostedCount++;
@@ -2025,6 +2092,9 @@ async function handlePost() {
     );
   } catch (e) {
     toast(e.message, "err");
+  } finally {
+    if (swipeBtn) swipeBtn.disabled = false;
+    updatePostButtonLabel();
   }
 }
 
@@ -2269,6 +2339,15 @@ function openCrmReviewModal() {
 }
 
 async function submitCrmSave() {
+  if (state.crmSaving) return;
+  const savedClient = state.activeClient;
+  const btn = $("btn-crm-confirm-save");
+  const prevBtnText = btn?.textContent || "";
+  state.crmSaving = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = state.settings.dry_run ? "Simulating..." : "Saving CRM...";
+  }
   try {
     if (state.queue.length > 0) {
       await flushWhatsAppQueue(state.queue);
@@ -2286,59 +2365,93 @@ async function submitCrmSave() {
       notes: $("crm-inp-notes").value,
     };
 
+    const isLiveBridgeCrm =
+      state.settings.data_source === "live" && !state.settings.dry_run && state.connections.crm?.via === "chrome-bridge";
+
     let res;
-    if (state.settings.data_source === "live" && !state.settings.dry_run && state.connections.crm?.via === "chrome-bridge") {
-      const permit = state.crmSavePermits[`${state.slot}|${state.activeClient}`];
-      const crmBody = {
-        client: state.activeClient,
+    let liveCrmUpdatedAt = null;
+    let liveCrmBody = null;
+    if (isLiveBridgeCrm) {
+      const permit = state.crmSavePermits[`${state.slot}|${savedClient}`];
+      liveCrmBody = {
+        client: savedClient,
         slot: state.slot,
         ...form,
         ...(permit ? { requestId: crypto.randomUUID(), saveToken: permit.token, recordVersion: permit.recordVersion } : {}),
       };
-      const br = await bridgeFetch("/api/crm/update", "POST", crmBody);
+      const br = await bridgeFetch("/api/crm/update", "POST", liveCrmBody);
       if (!br.ok || !br.data?.success) {
         throw new Error(br.data?.error || br.error || `CRM update failed (${br.status})`);
       }
       if (br.data.savePermit && state.slot !== null && state.slot !== undefined) {
-        state.crmSavePermits[`${state.slot}|${state.activeClient}`] = br.data.savePermit;
+        state.crmSavePermits[`${state.slot}|${savedClient}`] = br.data.savePermit;
       }
-      await api("/api/outbox/record", {
-        method: "POST",
-        body: JSON.stringify({
-          kind: "crm_update",
-          dry_run: false,
-          target: state.activeClient,
-          payload: crmBody,
-          result: `Saved live via Chrome Bridge (${br.data.updatedAt || "now"})`,
-        }),
-      });
+      liveCrmUpdatedAt = br.data.updatedAt || "now";
       res = { ok: true, dry_run: false };
     } else {
       res = await api("/api/crm/save", {
         method: "POST",
         body: JSON.stringify({
-          client: state.activeClient,
+          client: savedClient,
           slot: state.slot,
           form,
         }),
       });
     }
 
-    $("modal-crm-review").classList.add("hidden");
-    toast(res.dry_run ? `[DRY RUN] Simulated CRM save for ${state.activeClient}` : `Saved ${state.activeClient} live to CRM!`);
-    await refreshOutboxCount();
-    await refreshClients();
+    // Optimistically mark client done so next pending client opens with zero waterfall wait
+    const optimisticPatch = {
+      status: form.status,
+      liveVehicles: form.liveVehicles,
+      alertCount: form.alertCount,
+      misalignVehicles: form.misalignVehicles,
+      fatigue: form.fatigue,
+      fatigueCount: form.fatigueCount,
+      notes: form.notes,
+      lastUpdated: "Just now",
+    };
+    state.optimisticSavedClients.set(savedClient, { patch: optimisticPatch, savedAt: Date.now() });
+    state.clients = state.clients.map((c) => (c.client === savedClient ? { ...c, ...optimisticPatch } : c));
 
-    // Auto-select next pending client
-    const nextPending = state.clients.find((c) => !c.status && c.client !== state.activeClient);
+    $("modal-crm-review").classList.add("hidden");
+    toast(res.dry_run ? `[DRY RUN] Simulated CRM save for ${savedClient}` : `Saved ${savedClient} live to CRM!`);
+
+    // Background outbox record + sidebar/permit sync (do not block advancing to the next client)
+    if (isLiveBridgeCrm && liveCrmBody) {
+      api("/api/outbox/record", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "crm_update",
+          dry_run: false,
+          target: savedClient,
+          payload: liveCrmBody,
+          result: `Saved live via Chrome Bridge (${liveCrmUpdatedAt})`,
+        }),
+      })
+        .then(() => refreshOutboxCount())
+        .catch(() => {});
+    } else {
+      refreshOutboxCount().catch(() => {});
+    }
+
+    // Immediately auto-select next pending client while refreshing CRM state in background
+    const nextPending = state.clients.find((c) => !c.status && c.client !== savedClient);
     if (nextPending) {
       selectClient(nextPending.client);
     } else {
+      renderClientList();
       $("stage-active").classList.add("hidden");
       $("stage-empty").classList.remove("hidden");
     }
+    refreshClients({ silent: true }).catch(() => {});
   } catch (e) {
     toast(e.message, "err");
+  } finally {
+    state.crmSaving = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevBtnText || "Confirm & Save Live to CRM";
+    }
   }
 }
 
@@ -2784,7 +2897,7 @@ function bindUI() {
         },
         async (res) => {
           toast(res.dry_run ? "[DRY RUN] Logged offline WA message" : "Sent offline message to WA!");
-          await refreshOutboxCount();
+          if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
           openCrmReviewModal();
         },
       );
@@ -2874,7 +2987,7 @@ function bindUI() {
         },
         async (res) => {
           toast(res.dry_run ? "[DRY RUN] Logged Snapshot View post" : "Sent Snapshot View to WA!");
-          await refreshOutboxCount();
+          if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
           if (!hasAlerts) {
             openCrmReviewModal();
           }
@@ -3242,7 +3355,8 @@ function bindUI() {
     const pending = state.pendingWaConfirm;
     if (!pending) return;
     const { postParams, stageRes, onCompleted } = pending;
-    await api("/api/outbox/record", {
+    closeWaConfirm();
+    api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
         kind: postParams.kind || "whatsapp_alert",
@@ -3253,9 +3367,10 @@ function bindUI() {
         images: postParams.images || [],
         result: "Staged by Bridge, confirmed & sent manually in WhatsApp",
       }),
-    });
-    closeWaConfirm();
-    await onCompleted({ ok: true, dry_run: false, manual: true });
+    })
+      .then(() => refreshOutboxCount())
+      .catch(() => {});
+    await onCompleted({ ok: true, dry_run: false, manual: true, outboxQueued: true });
   };
 
   // Mappings / Templates / Outbox buttons
