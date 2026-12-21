@@ -266,13 +266,43 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
   return { ok: false, error: "Timed out waiting for WhatsApp Web tab to load group link." };
 }
 
+let waSendInFlight = false;
+const recentWaSentMap = new Map();
+const consumedStageIds = new Set();
+
+function waSendFingerprint(payload) {
+  const target = String(payload?.expected_title || payload?.group_name || payload?.group_link || "").trim().toLowerCase();
+  const msg = String(payload?.message || "").replace(/\s+/g, " ").trim();
+  const alertId = String(payload?.alert_id || "").trim();
+  const mediaSig = String(payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0]?.slice(0, 64) : "") || "");
+  return `${target}||${alertId}||${msg}||${mediaSig}`;
+}
+
 async function sendWaViaTab(payload) {
+  if (waSendInFlight) {
+    return { ok: false, busy: true, error: "WhatsApp send already in progress — please wait a moment." };
+  }
+  const action = payload?.action || "send";
+  const stageId = String(payload?.stage_id || "").trim();
+  const fp = waSendFingerprint(payload);
+  const now = Date.now();
+
+  if (action === "confirm" || action === "send") {
+    if (stageId && consumedStageIds.has(stageId)) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp confirm for already-sent stage." };
+    }
+    const prevAt = recentWaSentMap.get(fp);
+    if (prevAt && now - prevAt < 30000) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp message (already sent seconds ago)." };
+    }
+  }
+
+  waSendInFlight = true;
   const doneKeepalive = beginSwKeepalive();
   try {
     const rawTab = await findWhatsAppTab();
     if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
 
-    const action = payload?.action || "send";
     if (action === "confirm") {
       const fast = await fastTabAction(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js", {
         type: "WA_CONFIRM_SEND",
@@ -280,6 +310,10 @@ async function sendWaViaTab(payload) {
       });
       if (!fast.res || fast.res._commError) {
         return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      }
+      if (fast.res.ok) {
+        if (stageId) consumedStageIds.add(stageId);
+        recentWaSentMap.set(fp, Date.now());
       }
       return fast.res;
     }
@@ -331,8 +365,12 @@ async function sendWaViaTab(payload) {
     if (res.ok && inviteCode && res.resolved_title) {
       inviteTitleCache[inviteCode] = res.resolved_title;
     }
+    if (res.ok && action === "send") {
+      recentWaSentMap.set(fp, Date.now());
+    }
     return res;
   } finally {
+    waSendInFlight = false;
     doneKeepalive();
   }
 }

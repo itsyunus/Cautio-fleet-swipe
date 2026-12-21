@@ -67,6 +67,10 @@ const state = {
   imageDataUrlInflight: new Map(),
   optimisticSavedClients: new Map(),
   crmSaving: false,
+  sentAlertKeys: new Set(),
+  recentWaSendMap: new Map(),
+  postActionInFlight: false,
+  waConfirmInFlight: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -287,7 +291,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.0";
+const REQUIRED_BRIDGE_VERSION = "1.8.1";
 const _bridgePending = new Map();
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
@@ -492,7 +496,43 @@ async function shouldUseChromeWaBridge() {
   return false;
 }
 
-async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "" }) {
+function getSendDedupeKeys(postParams) {
+  const modePrefix = state.settings.dry_run ? "dry" : "live";
+  const client = String(postParams?.client || "").trim();
+  const alertId = postParams?.alert_id ? String(postParams.alert_id).trim() : "";
+  const msgNorm = String(postParams?.message || "").replace(/\s+/g, " ").trim();
+  const media = String((postParams?.images || [])[0] || "").trim();
+  return {
+    alertKey: alertId ? `${modePrefix}|${client}|${alertId}` : "",
+    fpKey: `${modePrefix}|${client}|${msgNorm}|${media}`,
+  };
+}
+
+function wasRecentlySentDuplicate(postParams, windowMs = 60000) {
+  const { alertKey, fpKey } = getSendDedupeKeys(postParams);
+  if (alertKey && state.sentAlertKeys.has(alertKey)) {
+    return "This exact alert was already sent in this session.";
+  }
+  const prevAt = state.recentWaSendMap.get(fpKey);
+  if (prevAt && Date.now() - prevAt < windowMs) {
+    return "Identical message & media was already sent just seconds ago.";
+  }
+  return "";
+}
+
+function markPostSent(postParams) {
+  const { alertKey, fpKey } = getSendDedupeKeys(postParams);
+  if (alertKey) state.sentAlertKeys.add(alertKey);
+  const now = Date.now();
+  state.recentWaSendMap.set(fpKey, now);
+  if (state.recentWaSendMap.size > 150) {
+    for (const [k, t] of state.recentWaSendMap.entries()) {
+      if (now - t > 300000) state.recentWaSendMap.delete(k);
+    }
+  }
+}
+
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "" }) {
   const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const groupName = state.overview?.mapping?.whatsapp_group || "";
@@ -504,7 +544,17 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       }
     }
     const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
-      payload: { action, group_name: groupName, group_link: groupLink, expected_title, message, images: dataUrls },
+      payload: {
+        action,
+        alert_id,
+        stage_id,
+        media_sig: media_sig || String((images || [])[0] || ""),
+        group_name: groupName,
+        group_link: groupLink,
+        expected_title,
+        message,
+        images: dataUrls,
+      },
     }, 95000);
     if (res.ui_report || !res.ok) {
       reportWaTelemetry({
@@ -597,9 +647,14 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
 let _waStagingInFlight = false;
 
 async function executeWithConfirmFlow(postParams, onCompleted) {
+  const dupReason = wasRecentlySentDuplicate(postParams);
+  if (dupReason) {
+    toast(`Guardrail blocked double send: ${dupReason}`, "warn");
+    return { duplicateBlocked: true };
+  }
   if (shouldStageBeforeSend()) {
-    if (_waStagingInFlight) {
-      toast("Already staging a WhatsApp message — please wait a second...", "warn");
+    if (_waStagingInFlight || state.waConfirmInFlight) {
+      toast("Already staging or sending a WhatsApp message — please wait a second...", "warn");
       return { busy: true };
     }
     _waStagingInFlight = true;
@@ -615,9 +670,19 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
       _waStagingInFlight = false;
     }
   }
-  const res = await dispatchWhatsAppPost({ ...postParams, action: "send" });
-  await onCompleted(res);
-  return res;
+  if (state.waConfirmInFlight) {
+    toast("WhatsApp send already in progress — please wait a second...", "warn");
+    return { busy: true };
+  }
+  state.waConfirmInFlight = true;
+  try {
+    const res = await dispatchWhatsAppPost({ ...postParams, action: "send" });
+    if (res && res.ok) markPostSent(postParams);
+    await onCompleted(res);
+    return res;
+  } finally {
+    state.waConfirmInFlight = false;
+  }
 }
 
 async function flushWhatsAppQueue(items) {
@@ -2125,16 +2190,20 @@ function animateSwipe(dir, cb) {
 }
 
 function handleSkip() {
+  if (state.postActionInFlight) return;
   const alerts = getFilteredAlerts();
   if (state.deckIndex >= alerts.length) return;
+  state.postActionInFlight = true;
+  state.skippedCount++;
+  state.deckIndex++;
   animateSwipe("left", () => {
-    state.skippedCount++;
-    state.deckIndex++;
+    state.postActionInFlight = false;
     renderTinderDeck();
   });
 }
 
 async function handlePost() {
+  if (state.postActionInFlight || _waStagingInFlight || state.waConfirmInFlight) return;
   const alerts = getFilteredAlerts();
   if (state.deckIndex >= alerts.length) return;
   const al = alerts[state.deckIndex];
@@ -2148,28 +2217,56 @@ async function handlePost() {
   const postKind = isMis
     ? (misMeta.type === "blurred" ? "camera_blurred" : misMeta.type === "blocked" ? "camera_blocked" : "camera_misalignment")
     : "whatsapp_alert";
+  const postParams = {
+    client: state.activeClient,
+    alert_id: al.id,
+    message: caption,
+    images,
+    media_kind: selMedia.kind,
+    kind: postKind,
+  };
   const recordMisalignIfNeeded = () => {
     if (isMis) {
       state.misalignedVehicles.add(al.vehicle_number);
       state.misalignDetails.set(al.vehicle_number, misMeta);
     }
   };
-
-  if (state.settings.whatsapp_mode === "manual") {
-    await copyToClipboard(caption);
-    toast(`Copied message for ${al.vehicle_number}!`);
-    recordMisalignIfNeeded();
+  const advanceAfterDeckPost = (countAsPosted = true) => {
+    state.postActionInFlight = true;
+    if (countAsPosted) state.postedCount++;
+    if (usedFatigue) state.fatiguePostedCount++;
+    state.deckIndex++;
+    updateDonePill();
     animateSwipe("right", () => {
-      state.postedCount++;
-      if (usedFatigue) state.fatiguePostedCount++;
-      state.deckIndex++;
-      updateDonePill();
+      state.postActionInFlight = false;
       renderTinderDeck();
     });
+  };
+
+  const dupReason = wasRecentlySentDuplicate(postParams);
+  if (dupReason) {
+    toast(`Guardrail blocked double send (${al.vehicle_number}): ${dupReason}`, "warn");
+    advanceAfterDeckPost(false);
+    return;
+  }
+
+  if (state.settings.whatsapp_mode === "manual") {
+    state.postActionInFlight = true;
+    try {
+      await copyToClipboard(caption);
+      toast(`Copied message for ${al.vehicle_number}!`);
+      markPostSent(postParams);
+      recordMisalignIfNeeded();
+      advanceAfterDeckPost(true);
+    } catch (e) {
+      state.postActionInFlight = false;
+      throw e;
+    }
     return;
   }
 
   if (state.settings.post_mode === "queue") {
+    markPostSent(postParams);
     recordMisalignIfNeeded();
     state.queue.push({
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2182,12 +2279,7 @@ async function handlePost() {
       images,
       kind: postKind,
     });
-    if (usedFatigue) state.fatiguePostedCount++;
-    animateSwipe("right", () => {
-      state.deckIndex++;
-      updateDonePill();
-      renderTinderDeck();
-    });
+    advanceAfterDeckPost(false);
     toast(`Queued ${al.vehicle_number} (${usedLabel})`);
     return;
   }
@@ -2196,34 +2288,25 @@ async function handlePost() {
   const swipeBtn = $("btn-swipe-right");
   const swipeLbl = $("label-post-btn");
   const willStage = shouldStageBeforeSend();
-  if (willStage && !_waStagingInFlight) {
-    if (swipeBtn) swipeBtn.disabled = true;
-    if (swipeLbl) swipeLbl.textContent = "Staging in WA...";
-  }
+  state.postActionInFlight = true;
+  if (swipeBtn) swipeBtn.disabled = true;
+  if (willStage && swipeLbl) swipeLbl.textContent = "Staging in WA...";
   try {
-    await executeWithConfirmFlow(
-      {
-        client: state.activeClient,
-        alert_id: al.id,
-        message: caption,
-        images,
-        media_kind: selMedia.kind,
-        kind: postKind,
-      },
+    const flowRes = await executeWithConfirmFlow(
+      postParams,
       async (res) => {
+        markPostSent(postParams);
         recordMisalignIfNeeded();
         toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Sent to WhatsApp for ${al.vehicle_number}`);
         if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
-        animateSwipe("right", () => {
-          state.postedCount++;
-          if (usedFatigue) state.fatiguePostedCount++;
-          state.deckIndex++;
-          updateDonePill();
-          renderTinderDeck();
-        });
+        advanceAfterDeckPost(true);
       },
     );
+    if (flowRes?.staged || flowRes?.duplicateBlocked || flowRes?.busy) {
+      state.postActionInFlight = false;
+    }
   } catch (e) {
+    state.postActionInFlight = false;
     toast(e.message, "err");
   } finally {
     if (swipeBtn) swipeBtn.disabled = false;
@@ -3471,7 +3554,15 @@ function bindUI() {
   $("btn-wa-confirm-cancel").onclick = closeWaConfirm;
   $("btn-wa-confirm-send").onclick = async () => {
     const pending = state.pendingWaConfirm;
-    if (!pending) return;
+    if (!pending || state.waConfirmInFlight) return;
+    const dupReason = wasRecentlySentDuplicate(pending.postParams);
+    if (dupReason) {
+      closeWaConfirm();
+      toast(`Guardrail blocked double send: ${dupReason}`, "warn");
+      return;
+    }
+    state.waConfirmInFlight = true;
+    state.pendingWaConfirm = null;
     const btn = $("btn-wa-confirm-send");
     btn.disabled = true;
     btn.textContent = "Sending...";
@@ -3479,20 +3570,33 @@ function bindUI() {
       const res = await dispatchWhatsAppPost({
         ...pending.postParams,
         action: "confirm",
+        stage_id: pending.stageRes?.stage_id || "",
         expected_title: pending.stageRes?.resolved_title || "",
       });
+      markPostSent(pending.postParams);
       closeWaConfirm();
       await pending.onCompleted(res);
     } catch (e) {
-      btn.disabled = false;
-      btn.textContent = "🚀 Confirm & Send Now";
-      toast(e.message, "err");
+      const msg = String(e?.message || e || "");
+      const wasDup = /duplicate|already sent/i.test(msg);
+      if (wasDup) {
+        closeWaConfirm();
+        toast(msg, "warn");
+      } else {
+        state.pendingWaConfirm = pending;
+        btn.disabled = false;
+        btn.textContent = "🚀 Confirm & Send Now";
+        toast(msg, "err");
+      }
+    } finally {
+      state.waConfirmInFlight = false;
     }
   };
   $("btn-wa-confirm-manual").onclick = async () => {
     const pending = state.pendingWaConfirm;
-    if (!pending) return;
+    if (!pending || state.waConfirmInFlight) return;
     const { postParams, stageRes, onCompleted } = pending;
+    markPostSent(postParams);
     closeWaConfirm();
     api("/api/outbox/record", {
       method: "POST",
@@ -3572,8 +3676,9 @@ function bindUI() {
 
   // Keyboard shortcuts for modals & Tinder deck
   document.addEventListener("keydown", (e) => {
+    if (e.repeat) return;
     if (!$("modal-wa-confirm").classList.contains("hidden")) {
-      if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled) {
+      if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled && !state.waConfirmInFlight) {
         e.preventDefault();
         $("btn-wa-confirm-send").click();
       } else if (e.key === "Escape") {

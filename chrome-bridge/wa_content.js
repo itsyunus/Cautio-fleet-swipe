@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.0";
+const WA_CONTENT_VERSION = "1.8.1";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -942,16 +942,22 @@ async function attachImagesToWhatsApp(images) {
   const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
   if (fileInput) {
     fileInput.files = dt.files;
-    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    // Dispatch 'change' first; only synthesize 'input' if preview did not open (never trigger dual upload)
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 14000 : 5000);
+    let opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 2200);
+    if (!opened) {
+      fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+      opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 8000 : 3000);
+    }
     if (opened) return true;
     // Close attach menu cleanly if it stayed open
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
     await sleep(150);
   }
 
-  // Way 2: Native ClipboardEvent paste into composer
+  if (findMediaCaptionBox() || isMediaPreviewOpen()) return true;
+
+  // Way 2: Native ClipboardEvent paste into composer (only if Way 1 did not open preview)
   const composer = findFooterComposer();
   if (composer) {
     composer.focus();
@@ -963,10 +969,12 @@ async function attachImagesToWhatsApp(images) {
           clipboardData: dt,
         })
       );
-      const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 6000 : 2200);
+      const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 2200);
       if (opened) return true;
     } catch {}
   }
+
+  if (findMediaCaptionBox() || isMediaPreviewOpen()) return true;
 
   // Way 3: Drag & Drop onto #main
   const dropTarget = document.querySelector("#main") || document.body;
@@ -981,7 +989,57 @@ async function attachImagesToWhatsApp(images) {
   return isMediaPreviewOpen();
 }
 
-async function execSend({ group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, action = "send" }) {
+function makeWaSendKey(chatTitle, message, mediaSig = "") {
+  const c = normalizeName(chatTitle);
+  const m = normalizeName(message);
+  return `${c}||${m}||${String(mediaSig || "").slice(0, 64)}`;
+}
+
+function getLastOutgoingTexts(limit = 3) {
+  const outs = Array.from(document.querySelectorAll('#main .message-out'));
+  return outs
+    .slice(-limit)
+    .map((el) => normalizeName(el.textContent || ""))
+    .filter(Boolean);
+}
+
+function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig = "") {
+  const map = window.__waRecentSent || (window.__waRecentSent = new Map());
+  const key = makeWaSendKey(chatTitle, message, mediaSig);
+  const now = Date.now();
+  const prev = map.get(key);
+  if (prev && now - prev < 25000) {
+    return { blocked: true, reason: "Guardrail: identical message already sent in this WhatsApp chat seconds ago." };
+  }
+  const msgNorm = normalizeName(message);
+  if (msgNorm.length >= 12) {
+    const bareKey = makeWaSendKey(chatTitle, message, "");
+    const barePrev = map.get(bareKey);
+    const recentOuts = getLastOutgoingTexts(2);
+    if (barePrev && now - barePrev < 20000 && recentOuts.some((txt) => txt.includes(msgNorm))) {
+      return { blocked: true, reason: "Guardrail: matching outgoing bubble is already present in this WhatsApp chat." };
+    }
+  }
+  return { blocked: false, key };
+}
+
+function commitOutgoingGuardRecord(chatTitle, message, mediaSig = "") {
+  const map = window.__waRecentSent || (window.__waRecentSent = new Map());
+  const now = Date.now();
+  map.set(makeWaSendKey(chatTitle, message, mediaSig), now);
+  map.set(makeWaSendKey(chatTitle, message, ""), now);
+  if (map.size > 100) {
+    for (const [k, t] of map.entries()) {
+      if (now - t > 180000) map.delete(k);
+    }
+  }
+}
+
+async function execSend({ group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, media_sig = "", action = "send" }) {
+  if (window.__waExecBusy) {
+    return { ok: false, busy: true, error: "WhatsApp tab is busy with another send — please wait a second." };
+  }
+  window.__waExecBusy = true;
   try {
     const st = getStatus();
     if (!st.connected) {
@@ -1016,6 +1074,8 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       return { ok: false, error: "WhatsApp message compose box not found", ui_report: analyseWhatsAppUI() };
     }
 
+    const effSig = media_sig || (images && images[0] ? String(images[0]).slice(0, 64) : "");
+
     if (images && images.length > 0) {
       const hasVideo = images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
       // Attach media FIRST (do not put text in #main footer text bar, paste straight into Media Caption!)
@@ -1046,13 +1106,21 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
 
       if (action === "stage") {
         const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 3500 : 800);
+        const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: effSig, consumed: false, at: Date.now() };
         return {
           ok: true,
           staged: true,
+          stage_id: stageId,
           has_media: images.length,
           send_button_found: !!sendMediaBtn,
           resolved_title: titleAfter,
         };
+      }
+
+      const dupCheck = checkAndRecordOutgoingGuard(titleAfter, message, effSig);
+      if (dupCheck.blocked) {
+        return { ok: false, duplicateBlocked: true, error: dupCheck.reason };
       }
 
       const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 12000 : 4500);
@@ -1064,6 +1132,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: analyseWhatsAppUI(),
         };
       }
+      commitOutgoingGuardRecord(titleAfter, message, effSig);
       sendMediaBtn.click();
       await sleep(1000);
       return { ok: true, sent_with_media: images.length, resolved_title: titleAfter };
@@ -1080,14 +1149,23 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     const sendBtn = findAnySendButton({ preferOutsideFooter: false });
 
     if (action === "stage") {
+      const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: "", consumed: false, at: Date.now() };
       return {
         ok: true,
         staged: true,
+        stage_id: stageId,
         has_media: 0,
         send_button_found: !!sendBtn,
         resolved_title: titleAfter,
       };
     }
+
+    const dupTextCheck = checkAndRecordOutgoingGuard(titleAfter, message, "");
+    if (dupTextCheck.blocked) {
+      return { ok: false, duplicateBlocked: true, error: dupTextCheck.reason };
+    }
+    commitOutgoingGuardRecord(titleAfter, message, "");
 
     if (sendBtn) {
       sendBtn.click();
@@ -1102,15 +1180,27 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       error: err?.message || String(err),
       ui_report: analyseWhatsAppUI(),
     };
+  } finally {
+    window.__waExecBusy = false;
   }
 }
 
 async function confirmStagedSend(opts = {}) {
+  if (window.__waExecBusy) {
+    return { ok: false, busy: true, error: "WhatsApp tab is busy confirming a send — please wait a moment." };
+  }
+  window.__waExecBusy = true;
   try {
     const st = getStatus();
     if (!st.connected) {
       return { ok: false, error: `WhatsApp Web not logged in (${st.state})` };
     }
+    const lastStage = window.__waLastStage;
+    const reqStageId = String(opts.stage_id || "").trim();
+    if (lastStage && lastStage.consumed && (!reqStageId || reqStageId === lastStage.id) && Date.now() - lastStage.at < 45000) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate confirm on already-sent staged alert." };
+    }
+
     const previewOpen = isMediaPreviewOpen();
     const sendBtn = findAnySendButton({ preferOutsideFooter: previewOpen });
     const title = getActiveChatTitle();
@@ -1131,7 +1221,16 @@ async function confirmStagedSend(opts = {}) {
       };
     }
 
+    const effMsg = String(opts.message || lastStage?.msg || "");
+    const effSig = String(opts.media_sig || lastStage?.mediaSig || "");
+    const dupCheck = checkAndRecordOutgoingGuard(title, effMsg, effSig);
+    if (dupCheck.blocked) {
+      return { ok: false, duplicateBlocked: true, error: dupCheck.reason };
+    }
+
     if (sendBtn) {
+      if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+      commitOutgoingGuardRecord(title, effMsg, effSig);
       sendBtn.click();
       await sleep(120);
       if (previewOpen) {
@@ -1143,6 +1242,8 @@ async function confirmStagedSend(opts = {}) {
     if (previewOpen) {
       const capBox = findMediaCaptionBox();
       if (capBox) {
+        if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+        commitOutgoingGuardRecord(title, effMsg, effSig);
         capBox.focus();
         capBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
         await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 900);
@@ -1159,6 +1260,8 @@ async function confirmStagedSend(opts = {}) {
 
     const composer = findFooterComposer();
     if (composer && (composer.textContent || "").trim()) {
+      if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+      commitOutgoingGuardRecord(title, effMsg, effSig);
       composer.focus();
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
       await sleep(180);
@@ -1176,6 +1279,8 @@ async function confirmStagedSend(opts = {}) {
       error: err?.message || String(err),
       ui_report: analyseWhatsAppUI(),
     };
+  } finally {
+    window.__waExecBusy = false;
   }
 }
 
