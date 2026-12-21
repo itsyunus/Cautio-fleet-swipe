@@ -36,6 +36,11 @@
         <span id="label-dryrun">DRY RUN: ON</span>
       </button>
 
+      <button id="btn-quick-prompts" class="btn btn-ghost btn-sm"
+        title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
+        📋 Prompts
+      </button>
+
       <button id="btn-connections" class="btn btn-ghost btn-sm">
         Connections
         <span class="conn-dots">
@@ -212,6 +217,17 @@
               style="max-width:380px;width:100%;max-height:460px;object-fit:contain;border-radius:8px;display:block;margin:0 auto;background:#fff;" />
           </div>
           <div class="field">
+            <div class="prompt-toolbar">
+              <div class="chip-row" id="offline-prompt-pills">
+                <button type="button" class="tmpl-chip active" data-offkey="all_offline">All Vehicles Offline</button>
+                <button type="button" class="tmpl-chip" data-offkey="offline_call_not_responding">📞 Tried Calling (Not Responding)</button>
+              </div>
+              <div id="offline-veh-picker-wrap" class="hidden" style="display:flex;align-items:center;gap:6px;">
+                <span class="eyebrow">VEHICLE:</span>
+                <input id="offline-veh-input" class="input input-sm" list="client-vehicle-datalist"
+                  placeholder="Vehicle no." style="width:170px;" />
+              </div>
+            </div>
             <label>WhatsApp Offline Message</label>
             <textarea id="offline-message-input" class="input textarea" rows="3"></textarea>
           </div>
@@ -284,6 +300,15 @@
 
           <div class="snapshot-footer">
             <div class="field" style="flex:1">
+              <div class="prompt-toolbar" style="margin-bottom:4px;">
+                <span class="eyebrow">PRESET:</span>
+                <div class="chip-row" id="snap-prompt-pills">
+                  <button type="button" class="tmpl-chip active" data-snapkey="auto">Fleet Summary / All Clear</button>
+                  <button type="button" class="tmpl-chip" data-snapkey="vehicle_active_aligned">Vehicle Active &amp; Aligned</button>
+                  <button type="button" class="tmpl-chip" data-snapkey="vehicle_online_position">Online &amp; Proper Position</button>
+                  <button type="button" class="tmpl-chip" data-snapkey="offline_call_not_responding">📞 Tried Calling Offline</button>
+                </div>
+              </div>
               <label>WhatsApp Fleet Snapshot Message</label>
               <textarea id="allclear-message-input" class="input textarea" rows="2"></textarea>
             </div>
@@ -390,23 +415,27 @@
                     </div>
                   </div>
                   <div id="card-template-pills" class="template-switch-row"
-                    title="Wrong alert tag? Click to switch message text (e.g. Fatigue photo showing Phone Call)">
+                    title="Wrong alert tag? Switch message text, 3 misalignment types, or combination prompts">
                     <span class="eyebrow">TEXT AS:</span>
-                    <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone
-                      Call</button>
+                    <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone Call</button>
                     <button type="button" class="tmpl-chip" data-tkey="smoking" data-label="Smoking">Smoking</button>
-                    <button type="button" class="tmpl-chip" data-tkey="fatigue"
-                      data-label="Fatigued Driving">Fatigue</button>
-                    <button type="button" class="tmpl-chip" data-tkey="distracted"
-                      data-label="Distracted Driving">Distracted</button>
-                    <button type="button" class="tmpl-chip" data-tkey="seatbelt"
-                      data-label="No Seatbelt">Seatbelt</button>
-                    <button type="button" class="tmpl-chip" data-tkey="overspeeding"
-                      data-label="Overspeeding">Overspeed</button>
-                    <button type="button" class="tmpl-chip" data-tkey="camera_misalignment"
-                      data-label="Misaligned">Misaligned</button>
+                    <button type="button" class="tmpl-chip" data-tkey="fatigue" data-label="Fatigued Driving">Fatigue</button>
+                    <button type="button" class="tmpl-chip" data-tkey="distracted" data-label="Distracted Driving">Distracted</button>
+                    <button type="button" class="tmpl-chip" data-tkey="seatbelt" data-label="No Seatbelt">Seatbelt</button>
+                    <button type="button" class="tmpl-chip" data-tkey="overspeeding" data-label="Overspeeding">Overspeed</button>
+                    <button type="button" class="tmpl-chip" data-tkey="driver_missing" data-label="Driver Not Detected">No Driver</button>
+                    <button type="button" class="tmpl-chip" data-tkey="fog_low_visibility" data-label="Fog Low Visibility">🌫 Fog</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_misalignment" data-label="Camera Misaligned">📐 Misaligned</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_blurred_driver" data-label="Camera Blurred">💧 Blurred</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-misalign" data-tkey="camera_blocked_driver" data-label="Camera Blocked">🚫 Blocked</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_seatbelt_phone" data-label="Seatbelt + Phone Call">Seatbelt+Call</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_distracted_phone" data-label="Distracted + Phone Call">Distracted+Call</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_distracted_seatbelt" data-label="Distracted + Seatbelt">Distracted+Belt</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="combo_fatigue_phone" data-label="Fatigue + Phone Call">Fatigue+Call</button>
+                    <button type="button" class="tmpl-chip tmpl-chip-combo" data-tkey="camera_blocked_driver_phone" data-label="Blocked Cam + Phone">Blocked+Call</button>
                     <button type="button" class="tmpl-chip" data-tkey="generic" data-label="Alert">Generic</button>
                   </div>
+                  <div id="card-variant-row" class="variant-switch-row hidden"></div>
                   <textarea id="card-caption" class="input textarea" rows="3"></textarea>
                 </div>
 
@@ -417,9 +446,10 @@
                     <span>Skip <kbd>←</kbd></span>
                   </button>
 
-                  <button id="btn-flag-misaligned" class="swipe-btn swipe-misalign" title="Shortcut: M">
+                  <button id="btn-flag-misaligned" class="swipe-btn swipe-misalign"
+                    title="Flag Misaligned / Blurred / Blocked Camera (Shortcut: M)">
                     <span class="swipe-icon">⚠</span>
-                    <span>Flag Misaligned <kbd>M</kbd></span>
+                    <span>Camera Issue <kbd>M</kbd></span>
                   </button>
 
                   <button id="btn-copy-alert" class="swipe-btn swipe-copy" title="Shortcut: C">
@@ -510,6 +540,18 @@
           <code>{alert_count}</code></p>
       </div>
       <button id="btn-save-templates" class="btn btn-primary">💾 Save All Templates</button>
+    </div>
+    <div class="templates-filter-bar">
+      <input id="templates-search" class="input input-sm" type="text" placeholder="Search templates by key or prompt text..." style="max-width:340px;" />
+      <div id="templates-cat-pills" class="chip-row">
+        <button type="button" class="chip active" data-tcat="all">All</button>
+        <button type="button" class="chip" data-tcat="misaligned">📐 Misaligned</button>
+        <button type="button" class="chip" data-tcat="blurred">💧 Blurred</button>
+        <button type="button" class="chip" data-tcat="blocked">🚫 Blocked</button>
+        <button type="button" class="chip" data-tcat="alerts">Alerts</button>
+        <button type="button" class="chip" data-tcat="combos">Combos &amp; Calls</button>
+        <button type="button" class="chip" data-tcat="status">Status</button>
+      </div>
     </div>
     <div id="templates-form" class="templates-grid"></div>
   </section>
@@ -652,6 +694,7 @@
           <div class="field">
             <label>Misaligned Vehicles (comma separated)</label>
             <input id="crm-inp-misaligned" class="input" type="text" placeholder="e.g. BR06PH3949, MH31FC5706" />
+            <div id="crm-misalign-breakdown" class="muted text-xs hidden" style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
           </div>
           <div class="field">
             <label>Fatigue</label>
@@ -678,27 +721,101 @@
     </div>
   </div>
 
-  <!-- MODAL: MISALIGNMENT CONFIRMATION -->
+  <!-- MODAL: CAMERA ISSUE (MISALIGNED / BLURRED / BLOCKED) -->
   <div id="modal-misalign" class="modal-backdrop hidden">
-    <div class="modal modal-sm">
+    <div class="modal" style="max-width:590px;">
       <div class="modal-head">
-        <h3>⚠️ Flag Misaligned Camera</h3>
+        <div>
+          <div class="eyebrow">3-TYPE CAMERA ISSUE REPORTING</div>
+          <h3>⚠️ Flag Camera Issue</h3>
+        </div>
         <button class="btn btn-icon close-modal" data-close="modal-misalign">✕</button>
       </div>
-      <div class="modal-body">
-        <p class="muted text-sm">Vehicle <strong id="misalign-veh-label">—</strong> will be added to CRM
-          <code>Misaligned Vehicles</code>.</p>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <p class="muted text-sm">Vehicle <strong id="misalign-veh-label" class="plate-text">—</strong> will be added to CRM
+          <code>Misaligned Vehicles</code> <span id="misalign-type-summary" class="tag tag-amber" style="margin-left:6px;">Misaligned · Driver</span>.</p>
+
         <div class="field">
-          <label>Misalignment WhatsApp Message</label>
+          <label>1. Misalignment Type</label>
+          <div id="misalign-type-pills" class="issue-type-grid">
+            <button type="button" class="issue-type-btn active" data-mtype="misaligned">📐 Camera Misaligned</button>
+            <button type="button" class="issue-type-btn" data-mtype="blurred">💧 Camera Blurred</button>
+            <button type="button" class="issue-type-btn" data-mtype="blocked">🚫 Camera Blocked</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>2. Camera View</label>
+          <div id="misalign-cam-pills" class="chip-row">
+            <button type="button" class="chip active" data-mcam="driver">Driver (DMS)</button>
+            <button type="button" class="chip" data-mcam="front">Front Road (ADAS)</button>
+            <button type="button" class="chip" data-mcam="passenger">Passenger</button>
+            <button type="button" class="chip" data-mcam="rear">Rear</button>
+            <button type="button" class="chip" data-mcam="combo">Multi-Cam (Both)</button>
+          </div>
+        </div>
+
+        <div id="misalign-variant-wrap" class="field">
+          <label>3. Prompt Variant (from Prompts Sheet)</label>
+          <div id="misalign-variant-pills" class="template-switch-row"></div>
+        </div>
+
+        <div class="field">
+          <div class="label-row">
+            <label>WhatsApp Message (Editable)</label>
+            <button type="button" id="btn-misalign-copy" class="link-btn">📋 Copy text</button>
+          </div>
           <textarea id="misalign-msg-input" class="input textarea" rows="3"></textarea>
         </div>
       </div>
       <div class="modal-foot">
         <button id="btn-misalign-flag-only" class="btn btn-ghost">Flag Only (No WA)</button>
-        <button id="btn-misalign-post" class="btn btn-amber">Flag & Post/Queue to WA</button>
+        <button id="btn-misalign-post" class="btn btn-amber">Flag &amp; Post/Queue to WA</button>
       </div>
     </div>
   </div>
+
+  <!-- MODAL: QUICK CLIENT PROMPTS LIBRARY -->
+  <div id="modal-prompts" class="modal-backdrop hidden">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">READY-TO-PASTE CLIENT PROMPTS</div>
+          <h3>📋 Sheet Prompts Library</h3>
+        </div>
+        <button class="btn btn-icon close-modal" data-close="modal-prompts">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="prompts-controls-grid">
+          <div class="field">
+            <label>Search Prompts</label>
+            <input id="prompts-search" class="input input-sm" type="text" placeholder="Search blurred, garland, film, blocked, seatbelt, fog, customer..." />
+          </div>
+          <div class="field">
+            <label>Vehicle Number (auto-fills {vehicle})</label>
+            <input id="prompts-vehicle" class="input input-sm" list="client-vehicle-datalist" type="text" placeholder="e.g. MH31FC5706" />
+          </div>
+          <div class="field">
+            <label>@Mention Tag</label>
+            <input id="prompts-mention" class="input input-sm" type="text" value="@Team" />
+          </div>
+        </div>
+        <div id="prompts-cat-pills" class="chip-row">
+          <button type="button" class="chip active" data-pcat="all">All</button>
+          <button type="button" class="chip" data-pcat="misaligned">📐 Misaligned</button>
+          <button type="button" class="chip" data-pcat="blurred">💧 Blurred</button>
+          <button type="button" class="chip" data-pcat="blocked">🚫 Blocked</button>
+          <button type="button" class="chip" data-pcat="dms">DMS Alerts</button>
+          <button type="button" class="chip" data-pcat="adas">ADAS &amp; Fog</button>
+          <button type="button" class="chip" data-pcat="combos">Combos</button>
+          <button type="button" class="chip" data-pcat="calls">Calls &amp; Customer</button>
+        </div>
+        <div id="prompts-library-list" class="prompts-library-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <datalist id="client-vehicle-datalist"></datalist>
 
   <!-- MODAL: WHATSAPP CONFIRMATION -->
   <div id="modal-wa-confirm" class="modal-backdrop hidden">

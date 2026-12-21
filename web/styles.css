@@ -277,12 +277,55 @@ kbd {
 .template-switch-row {
   display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
 }
+.variant-switch-row {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border);
+}
+.prompt-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
 .tmpl-chip {
   background: var(--bg); border: 1px solid var(--border); color: var(--muted);
   padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: all 0.12s;
 }
 .tmpl-chip:hover { color: var(--text); border-color: var(--border-light); }
 .tmpl-chip.active { background: var(--amber-dim); border-color: rgba(245,158,11,0.55); color: #fcd34d; }
+.tmpl-chip-misalign { border-color: rgba(168,85,247,0.35); color: #d8b4fe; }
+.tmpl-chip-misalign.active { background: var(--purple-dim); border-color: var(--purple); color: #f3e8ff; }
+.tmpl-chip-combo { border-color: rgba(59,130,246,0.35); color: #bfdbfe; }
+.tmpl-chip-combo.active { background: rgba(59,130,246,0.18); border-color: var(--blue); color: #dbeafe; }
+
+.issue-type-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.issue-type-btn {
+  padding: 10px 8px; border-radius: 10px; border: 1px solid var(--border-light);
+  background: var(--surface-2); color: var(--muted); font-weight: 700; font-size: 12.5px;
+  cursor: pointer; transition: all 0.12s; text-align: center;
+}
+.issue-type-btn:hover { color: var(--text); background: var(--surface-3); }
+.issue-type-btn.active[data-mtype="misaligned"] { background: var(--purple-dim); border-color: var(--purple); color: #f3e8ff; }
+.issue-type-btn.active[data-mtype="blurred"] { background: rgba(59,130,246,0.18); border-color: var(--blue); color: #dbeafe; }
+.issue-type-btn.active[data-mtype="blocked"] { background: var(--red-dim); border-color: var(--red); color: #fecaca; }
+
+.templates-filter-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 14px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+}
+
+.prompts-controls-grid { display: grid; grid-template-columns: 1.4fr 1fr 0.7fr; gap: 10px; }
+.prompts-library-list {
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+  max-height: 54vh; overflow-y: auto; padding-right: 4px;
+}
+.prompt-item-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+  padding: 11px 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+}
+.prompt-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.prompt-item-preview { font-size: 12.5px; color: #dbe3ee; line-height: 1.45; white-space: pre-wrap; }
+.prompt-item-actions { display: flex; gap: 6px; justify-content: flex-end; }
+@media (max-width: 780px) {
+  .prompts-controls-grid, .prompts-library-list, .issue-type-grid { grid-template-columns: 1fr; }
+}
 .chip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .chip {
   background: var(--bg); border: 1px solid var(--border); color: var(--muted);

@@ -42,12 +42,30 @@ def _prune_snapshot_jobs():
             _snapshot_jobs.pop(jid, None)
 
 
+def _misalign_key_for_channel(channel: str | None) -> str:
+    ch = (channel or "").strip().lower()
+    if "adas" in ch or "front" in ch or "road" in ch:
+        return "camera_misaligned_front"
+    if "pass" in ch:
+        return "camera_misaligned_passenger"
+    if "rear" in ch or "back" in ch:
+        return "camera_misaligned_rear"
+    return "camera_misalignment"
+
+
+def _misalign_key_for_alert(alert_type) -> str:
+    if alert_type in (0, 1, 2, 3, 11):
+        return "camera_misaligned_front"
+    return "camera_misalignment"
+
+
 def _format_snapshot_response(res: dict, mention: str) -> dict:
     enriched = []
     for s in res.get("items", []):
+        mkey = _misalign_key_for_channel(s.get("channel"))
         enriched.append({
             **s,
-            "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
+            "misalign_caption": ConfigStore.render_message("alert_messages", mkey, {
                 "mention": mention,
                 "vehicle": s.get("vehicle_number", ""),
             }),
@@ -524,7 +542,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 "time": al.get("incident_time", ""),
                 "alert_label": al.get("alert_label", "Alert"),
             })
-            misalign_caption = ConfigStore.render_message("alert_messages", "camera_misalignment", {
+            misalign_key = _misalign_key_for_alert(al.get("alert_type"))
+            misalign_caption = ConfigStore.render_message("alert_messages", misalign_key, {
                 "mention": mention,
                 "vehicle": al.get("vehicle_number", ""),
             })
@@ -590,9 +609,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             snaps = demo["snapshots_by_org"].get(org_id) or demo["snapshots_by_org"]["demo-org-vaishali"]
             enriched = []
             for s in snaps:
+                mkey = _misalign_key_for_channel(s.get("channel"))
                 enriched.append({
                     **s,
-                    "misalign_caption": ConfigStore.render_message("alert_messages", "camera_misalignment", {
+                    "misalign_caption": ConfigStore.render_message("alert_messages", mkey, {
                         "mention": mention,
                         "vehicle": s["vehicle_number"],
                     }),

@@ -283,6 +283,7 @@ def build_demo_dataset():
             {"vehicle_number": "MH12CD9012", "channel": "ADAS (Ch 1)", "image_url": img_snap_adas, "captured_at": "21:35:06"},
             {"vehicle_number": "MH12CD9012", "channel": "DMS (Ch 2)", "image_url": img_snap_dms, "captured_at": "21:35:07"},
             {"vehicle_number": "MH12CD9012", "channel": "Passenger (Ch 3)", "image_url": img_snap_pass, "captured_at": "21:35:09"},
+            {"vehicle_number": "MH12CD9012", "channel": "Rear (Ch 4)", "image_url": img_snap_adas, "captured_at": "21:35:10"},
         ]
     }
 

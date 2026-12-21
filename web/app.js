@@ -46,7 +46,13 @@ const state = {
   offlineSnapshotError: null,
   selectedThumbIdx: 0,
   misalignPendingItem: null,
+  misalignDetails: new Map(),
   pendingWaConfirm: null,
+  templatesCache: null,
+  templatesFilterCat: "all",
+  templatesFilterQuery: "",
+  promptsModalCat: "all",
+  promptsModalQuery: "",
   bridgeAvailable: false,
   chromeOnly: false,
   preferBridgeProxy: false,
@@ -58,6 +64,202 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+const PROMPT_CATALOG = [
+  // ---- CAMERA MISALIGNED ----
+  { key: "camera_misalignment", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "driver", shortLabel: "Driver Standard", label: "Misaligned — Driver View (DMS)" },
+  { key: "camera_misaligned_driver_angle", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "driver", shortLabel: "Driver Off-Angle", label: "Misaligned — Driver Off-Angle" },
+  { key: "camera_misaligned_driver_check", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "driver", shortLabel: "Angle Not Right", label: "Misaligned — Driver Angle Not Right" },
+  { key: "camera_misaligned_driver_not_set", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "driver", shortLabel: "Not Set Correctly", label: "Misaligned — Driver Camera Not Set" },
+  { key: "tried_call_misalign_dms", cat: "alert_messages", pcat: "calls", group: "camera_misalignment", misType: "misaligned", cam: "driver", shortLabel: "Tried Call (DMS)", label: "Tried Calling — Driver View Misaligned" },
+
+  { key: "camera_misaligned_front", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "front", shortLabel: "Front Road Standard", label: "Misaligned — Front Road View (ADAS)" },
+  { key: "camera_misaligned_front_alert", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "front", shortLabel: "Front Alert", label: "Misaligned — Front Camera Alert" },
+  { key: "camera_misaligned_front_realign", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "front", shortLabel: "Needs Realignment", label: "Misaligned — Front Needs Realignment" },
+  { key: "tried_call_misalign_front", cat: "alert_messages", pcat: "calls", group: "camera_misalignment", misType: "misaligned", cam: "front", shortLabel: "Tried Call (Front)", label: "Tried Calling — Front Road Misaligned" },
+
+  { key: "camera_misaligned_passenger", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "passenger", shortLabel: "Passenger Standard", label: "Misaligned — Passenger View" },
+  { key: "camera_misaligned_passenger_alert", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "passenger", shortLabel: "Passenger Alert", label: "Misaligned — Passenger Alert" },
+  { key: "tried_call_misalign_passenger", cat: "alert_messages", pcat: "calls", group: "camera_misalignment", misType: "misaligned", cam: "passenger", shortLabel: "Tried Call (Pass)", label: "Tried Calling — Passenger Misaligned" },
+
+  { key: "camera_misaligned_rear", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "rear", shortLabel: "Rear Standard", label: "Misaligned — Rear View" },
+  { key: "camera_misaligned_rear_asap", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "rear", shortLabel: "Rear ASAP", label: "Misaligned — Rear Road ASAP" },
+  { key: "tried_call_misalign_adas", cat: "alert_messages", pcat: "calls", group: "camera_misalignment", misType: "misaligned", cam: "rear", shortLabel: "Tried Call (Rear)", label: "Tried Calling — Rear Road Misaligned" },
+
+  { key: "camera_misaligned_both_dms_front", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "combo", shortLabel: "Both DMS + Front", label: "Misaligned — Both DMS & Front Road" },
+  { key: "camera_misaligned_both_dms_rear", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "combo", shortLabel: "Both DMS + Rear", label: "Misaligned — Both DMS & Rear Road" },
+  { key: "camera_misaligned_both_dms_passenger", cat: "alert_messages", pcat: "misaligned", group: "camera_misalignment", misType: "misaligned", cam: "combo", shortLabel: "Both DMS + Passenger", label: "Misaligned — Both DMS & Passenger" },
+
+  // ---- CAMERA BLURRED ----
+  { key: "camera_blurred_driver", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "driver", shortLabel: "Driver Blurred Lens", label: "Blurred — Driver Lens Clean" },
+  { key: "camera_blurred_driver_wipe", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "driver", shortLabel: "Wipe Driver Cam", label: "Blurred — Wipe Driver Camera" },
+  { key: "camera_blurred_driver_film", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "driver", shortLabel: "Plastic Film (DMS)", label: "Blurred — Remove Plastic Film (Driver)" },
+  { key: "camera_blurred_driver_garland", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "driver", shortLabel: "Garland (DMS)", label: "Blurred — Remove Garland (Driver)" },
+
+  { key: "camera_blurred_front", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "front", shortLabel: "Front Blurred Lens", label: "Blurred — Front Road Lens Clean" },
+  { key: "camera_blurred_front_wipe", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "front", shortLabel: "Wipe Front Cam", label: "Blurred — Wipe Front Road Camera" },
+  { key: "camera_blurred_front_film", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "front", shortLabel: "Plastic Film (Front)", label: "Blurred — Remove Plastic Film (Front)" },
+  { key: "camera_blurred_front_garland", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "front", shortLabel: "Garland (Front)", label: "Blurred — Remove Garland (Front)" },
+
+  { key: "camera_blurred_passenger", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "passenger", shortLabel: "Pass Blurred Lens", label: "Blurred — Passenger Lens Clean" },
+  { key: "camera_blurred_passenger_wipe", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "passenger", shortLabel: "Wipe Pass Cam", label: "Blurred — Wipe Passenger Camera" },
+  { key: "camera_blurred_passenger_film", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "passenger", shortLabel: "Plastic Film (Pass)", label: "Blurred — Remove Plastic Film (Pass)" },
+  { key: "camera_blurred_passenger_garland", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "passenger", shortLabel: "Garland (Pass)", label: "Blurred — Remove Garland (Pass)" },
+
+  { key: "camera_blurred_rear", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "rear", shortLabel: "Rear Blurred Lens", label: "Blurred — Rear Lens Clean" },
+  { key: "camera_blurred_rear_wipe", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "rear", shortLabel: "Wipe Rear Cam", label: "Blurred — Wipe Rear Camera" },
+  { key: "camera_blurred_rear_film", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "rear", shortLabel: "Plastic Film (Rear)", label: "Blurred — Remove Plastic Film (Rear)" },
+  { key: "camera_blurred_rear_garland", cat: "alert_messages", pcat: "blurred", group: "camera_blurred_driver", misType: "blurred", cam: "rear", shortLabel: "Garland (Rear)", label: "Blurred — Remove Garland (Rear)" },
+
+  // ---- CAMERA BLOCKED ----
+  { key: "camera_blocked_driver", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "driver", shortLabel: "Blocked Driver View", label: "Blocked — Driver Camera View" },
+  { key: "camera_blocked_driver_fix", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "driver", shortLabel: "Driver Fix ASAP", label: "Blocked — Driver Camera Fix" },
+  { key: "camera_blocked_driver_phone", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "driver", shortLabel: "Blocked + Phone", label: "Blocked — Driver Cam + Mobile Phone" },
+  { key: "camera_blocked_front", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "front", shortLabel: "Blocked Front View", label: "Blocked — Front Road View" },
+  { key: "camera_blocked_passenger", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "passenger", shortLabel: "Blocked Pass View", label: "Blocked — Passenger View" },
+  { key: "camera_blocked_rear", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "rear", shortLabel: "Blocked Rear View", label: "Blocked — Rear View" },
+
+  // ---- DMS ALERTS ----
+  { key: "phone_call", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Default", label: "Phone Call — Immediate Address" },
+  { key: "phone_call_gentle", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Gentle Reminder", label: "Phone Call — Gentle Reminder" },
+  { key: "phone_call_activity", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Phone Activity", label: "Phone Call — Avoid Calls" },
+  { key: "phone_call_caution", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Caution Mobile", label: "Phone Call — Caution Mobile Usage" },
+
+  { key: "smoking", cat: "alert_messages", pcat: "dms", group: "smoking", shortLabel: "Default", label: "Smoking — Detected While Driving" },
+  { key: "smoking_inside", cat: "alert_messages", pcat: "dms", group: "smoking", shortLabel: "Inside Vehicle", label: "Smoking — Inside Vehicle" },
+
+  { key: "fatigue", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "Default", label: "Fatigue — Short Break" },
+  { key: "fatigue_hp_drowsy", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "🚨 HP Drowsiness", label: "Fatigue — 🚨 High Priority Drowsiness" },
+  { key: "fatigue_hp_signs", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "🚨 HP Fatigue Signs", label: "Fatigue — 🚨 High Priority Signs" },
+  { key: "fatigue_hp_sleepy", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "🚨 HP Sleepy", label: "Fatigue — 🚨 High Priority Sleepy" },
+  { key: "fatigue_hp_fit", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "🚨 HP Fit to Drive", label: "Fatigue — 🚨 Check Fit to Drive" },
+  { key: "fatigue_hp_alertness", cat: "alert_messages", pcat: "dms", group: "fatigue", shortLabel: "🚨 HP Alertness", label: "Fatigue — 🚨 Reach Out Alertness" },
+
+  { key: "distracted", cat: "alert_messages", pcat: "dms", group: "distracted", shortLabel: "Default", label: "Distracted — Near Location" },
+  { key: "distracted_alert", cat: "alert_messages", pcat: "dms", group: "distracted", shortLabel: "Alert Distraction", label: "Distracted — Address Same" },
+  { key: "distracted_not_focused", cat: "alert_messages", pcat: "dms", group: "distracted", shortLabel: "Not Focused", label: "Distracted — Not Focused on Road" },
+  { key: "distracted_appears", cat: "alert_messages", pcat: "dms", group: "distracted", shortLabel: "Appears Distracted", label: "Distracted — Appears Distracted" },
+
+  { key: "seatbelt", cat: "alert_messages", pcat: "dms", group: "seatbelt", shortLabel: "Default", label: "Seatbelt — Remind to Fasten" },
+  { key: "seatbelt_safety", cat: "alert_messages", pcat: "dms", group: "seatbelt", shortLabel: "Safety Alert", label: "Seatbelt — Secured for Safety" },
+  { key: "seatbelt_fasten", cat: "alert_messages", pcat: "dms", group: "seatbelt", shortLabel: "Ask to Fasten", label: "Seatbelt — Ask Driver to Fasten" },
+
+  { key: "driver_missing", cat: "alert_messages", pcat: "dms", group: "driver_missing", shortLabel: "Default", label: "Driver Not Detected" },
+
+  // ---- ADAS & FOG ----
+  { key: "overspeeding", cat: "alert_messages", pcat: "adas", group: "overspeeding", shortLabel: "Default", label: "Overspeeding — Standard" },
+  { key: "overspeeding_hp_speeding", cat: "alert_messages", pcat: "adas", group: "overspeeding", shortLabel: "🚨 HP Speeding", label: "Overspeeding — 🚨 High Priority Speeding" },
+  { key: "overspeeding_hp_detected", cat: "alert_messages", pcat: "adas", group: "overspeeding", shortLabel: "🚨 HP Detected", label: "Overspeeding — 🚨 Alert Speed Detected" },
+  { key: "overspeeding_hp_limit", cat: "alert_messages", pcat: "adas", group: "overspeeding", shortLabel: "🚨 HP Above Limit", label: "Overspeeding — 🚨 Above Limit" },
+  { key: "fog_low_visibility", cat: "alert_messages", pcat: "adas", group: "fog_low_visibility", shortLabel: "🌫 Fog Alert", label: "🚨 High Priority — Low Visibility (Fog)" },
+  { key: "generic", cat: "alert_messages", pcat: "adas", group: "generic", shortLabel: "Generic", label: "Generic Alert Template" },
+
+  // ---- COMBINATIONS ----
+  { key: "combo_seatbelt_phone", cat: "alert_messages", pcat: "combos", group: "combo_seatbelt_phone", shortLabel: "Seatbelt + Call", label: "Combo — Seatbelt & Phone Call" },
+  { key: "combo_distracted_phone", cat: "alert_messages", pcat: "combos", group: "combo_distracted_phone", shortLabel: "Distracted + Call", label: "Combo — Distracted & Phone Call" },
+  { key: "combo_distracted_seatbelt", cat: "alert_messages", pcat: "combos", group: "combo_distracted_seatbelt", shortLabel: "Distracted + Belt", label: "Combo — Distracted & Seatbelt" },
+  { key: "combo_fatigue_phone", cat: "alert_messages", pcat: "combos", group: "combo_fatigue_phone", shortLabel: "Fatigue + Call", label: "Combo — Fatigue & Phone Usage" },
+
+  // ---- CALLS, STATUS & CUSTOMER ----
+  { key: "offline_call_not_responding", cat: "status_messages", pcat: "calls", group: "status", label: "📞 Tried Calling — Device Offline (Not Responding)" },
+  { key: "customer_query_clarification", cat: "status_messages", pcat: "calls", group: "status", label: "💬 Customer Footage Request Clarification" },
+  { key: "vehicle_active_aligned", cat: "status_messages", pcat: "calls", group: "status", label: "✅ Vehicle Active & Camera Functioning" },
+  { key: "vehicle_online_position", cat: "status_messages", pcat: "calls", group: "status", label: "✅ Vehicle Online & Proper Position" },
+  { key: "all_clear", cat: "status_messages", pcat: "calls", group: "status", label: "✅ Fleet Update — Active & Aligned" },
+  { key: "alerts_summary", cat: "status_messages", pcat: "calls", group: "status", label: "✅ Fleet Update — Snapshot Summary" },
+  { key: "all_offline", cat: "status_messages", pcat: "calls", group: "status", label: "🔴 Fleet Update — All Offline" },
+];
+
+const PROMPT_META_BY_KEY = new Map(PROMPT_CATALOG.map((p) => [p.key, p]));
+
+const MISALIGN_CAM_LABELS = {
+  driver: "Driver (DMS)",
+  front: "Front Road (ADAS)",
+  passenger: "Passenger",
+  rear: "Rear",
+  combo: "Multi-Cam",
+};
+
+const MISALIGN_TYPE_LABELS = {
+  misaligned: "Misaligned",
+  blurred: "Blurred",
+  blocked: "Blocked",
+};
+
+function isMisalignTemplateKey(key) {
+  if (!key) return false;
+  return (
+    key === "camera_misalignment" ||
+    key.startsWith("camera_misaligned_") ||
+    key.startsWith("camera_blurred_") ||
+    key.startsWith("camera_blocked_") ||
+    key.startsWith("tried_call_misalign_")
+  );
+}
+
+function misalignMetaFromKey(key) {
+  const entry = PROMPT_META_BY_KEY.get(key);
+  if (entry && entry.misType) {
+    return { type: entry.misType, camera: entry.cam || "driver", templateKey: key };
+  }
+  if (String(key || "").includes("blurred")) return { type: "blurred", camera: "driver", templateKey: key };
+  if (String(key || "").includes("blocked")) return { type: "blocked", camera: "driver", templateKey: key };
+  return { type: "misaligned", camera: "driver", templateKey: key || "camera_misalignment" };
+}
+
+function inferMisalignCameraFromChannel(channel) {
+  const ch = String(channel || "").toLowerCase();
+  if (/adas|front|road/.test(ch)) return "front";
+  if (/pass/.test(ch)) return "passenger";
+  if (/rear|back/.test(ch)) return "rear";
+  return "driver";
+}
+
+function inferMisalignCameraFromAlert(alertType) {
+  return [0, 1, 2, 3, 11].includes(Number(alertType)) ? "front" : "driver";
+}
+
+function getTemplatePool() {
+  return {
+    alert_messages: state.overview?.alert_templates || state.templatesCache?.alert_messages || {},
+    status_messages: state.overview?.status_templates || state.templatesCache?.status_messages || {},
+  };
+}
+
+function renderTemplateEntry(category, key, extraVars = {}) {
+  const pools = getTemplatePool();
+  const pool = pools[category] || {};
+  const tpl = pool[key] || (category === "alert_messages" ? pool.generic : "") || "";
+  const st = state.overview?.live_status || {};
+  const mention = extraVars.mention !== undefined ? extraVars.mention : (state.overview?.mapping?.mention || "@Team");
+  const nowDt = new Date();
+  const rawVeh = extraVars.vehicle !== undefined ? extraVars.vehicle : (extraVars.vehicle_number || "");
+  const vars = {
+    mention,
+    vehicle: rawVeh,
+    vehicle_number: rawVeh,
+    location: extraVars.location ?? "",
+    speed: extraVars.speed ?? "",
+    time: extraVars.time ?? nowClockTime(),
+    alert_label: extraVars.alert_label ?? "Alert",
+    running: st.running ?? 0,
+    idle: st.idle ?? 0,
+    stopped: st.stopped ?? 0,
+    offline: st.offline ?? 0,
+    live: st.live ?? 0,
+    total: st.total ?? 0,
+    alert_count: (state.overview?.alerts || []).length,
+    date: nowDt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }),
+  };
+  let out = String(tpl)
+    .replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m))
+    .replace(/\b(km\/hr?)\s+\1\b/gi, "$1")
+    .trim();
+  if (category === "status_messages") {
+    out = out.replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active");
+  }
+  return out;
+}
 
 function getApiBase() {
   const qsApi = new URLSearchParams(window.location.search).get("api");
@@ -625,6 +827,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.skippedCount = 0;
     state.fatiguePostedCount = 0;
     state.misalignedVehicles = new Set();
+    state.misalignDetails = new Map();
     state.queue = [];
     if (state.snapshotJobId) {
       api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: state.snapshotJobId, cancel: true }) }).catch(() => {});
@@ -667,6 +870,11 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     const data = await api(`/api/client/overview?${qs.toString()}`, { signal: ac.signal });
     if (seq !== state.overviewSeq) return;
     state.overview = data;
+    state.templatesCache = {
+      alert_messages: data.alert_templates || {},
+      status_messages: data.status_templates || {},
+    };
+    populateVehicleDatalist(data);
 
     if (data.needs_mapping) {
       renderUnmappedPanel(data);
@@ -837,11 +1045,48 @@ function renderUnmappedPanel(data) {
   $("map-mention").value = data.mapping?.mention || "@Team";
 }
 
+function populateVehicleDatalist(data) {
+  const dl = $("client-vehicle-datalist");
+  if (!dl) return;
+  const plates = new Set();
+  (data?.live_status?.vehicles || []).forEach((v) => {
+    if (v?.plate_number) plates.add(v.plate_number);
+  });
+  (data?.alerts || []).forEach((a) => {
+    if (a?.vehicle_number) plates.add(a.vehicle_number);
+  });
+  dl.innerHTML = "";
+  Array.from(plates).sort().forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p;
+    dl.appendChild(opt);
+  });
+}
+
 // ---- PANEL B: ALL OFFLINE ----
+
+function updateOfflineMessagePreset(key) {
+  document.querySelectorAll("#offline-prompt-pills .tmpl-chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.offkey === key);
+  });
+  const vehWrap = $("offline-veh-picker-wrap");
+  if (key === "offline_call_not_responding") {
+    vehWrap?.classList.remove("hidden");
+    const firstVeh = state.overview?.live_status?.vehicles?.[0]?.plate_number || "";
+    const vehInp = $("offline-veh-input");
+    if (vehInp && !vehInp.value.trim() && firstVeh) vehInp.value = firstVeh;
+    const veh = vehInp?.value.trim() || "[Vehicle no.]";
+    $("offline-message-input").value = renderTemplateEntry("status_messages", "offline_call_not_responding", { vehicle: veh });
+  } else {
+    vehWrap?.classList.add("hidden");
+    $("offline-message-input").value = state.overview?.templates_rendered?.all_offline || renderTemplateEntry("status_messages", "all_offline");
+  }
+}
 
 function renderOfflinePanel(data) {
   $("panel-offline").classList.remove("hidden");
-  $("offline-message-input").value = data.templates_rendered?.all_offline || "";
+  if ($("offline-veh-input")) $("offline-veh-input").value = "";
+  updateOfflineMessagePreset("all_offline");
   renderOfflineSnapshotBox();
   if (state.settings.data_source === "live" && !state.offlineSnapshot && !state.offlineSnapshotLoading) {
     captureOfflineStatusScreenshot();
@@ -942,6 +1187,9 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
     : "All Clear Check — Active Fleet Snapshot View";
 
   const key = alertCount > 0 ? "alerts_summary" : "all_clear";
+  document.querySelectorAll("#snap-prompt-pills .tmpl-chip").forEach((b) => {
+    b.classList.toggle("active", b.dataset.snapkey === "auto");
+  });
   const defaultMsg = renderStatusTemplateText(key, data.live_status)
     || (alertCount > 0
       ? (data.templates_rendered?.alerts_summary || data.templates_rendered?.all_clear || "")
@@ -1389,6 +1637,10 @@ function renderSnapshotGrid() {
 
   state.snapshots.forEach((s, idx) => {
     const isMis = state.misalignedVehicles.has(s.vehicle_number);
+    const misMeta = state.misalignDetails.get(s.vehicle_number);
+    const flagTxt = isMis
+      ? `⚠ ${MISALIGN_TYPE_LABELS[misMeta?.type] || "Flagged"}${misMeta?.camera ? ` · ${MISALIGN_CAM_LABELS[misMeta.camera] || misMeta.camera}` : ""}`
+      : "⚠ Camera Issue?";
     const card = document.createElement("div");
     card.className = `snap-card ${isMis ? "misaligned" : ""}`;
     card.innerHTML = `
@@ -1399,12 +1651,17 @@ function renderSnapshotGrid() {
           <div class="muted text-xs">${escapeHtml(s.channel)} · ${escapeHtml(s.captured_at)}</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
-          <button class="btn btn-sm btn-misalign ${isMis ? "btn-amber" : "btn-ghost"}">${isMis ? "⚠ Flagged" : "⚠ Misaligned?"}</button>
+          <button class="btn btn-sm btn-misalign ${isMis ? "btn-amber" : "btn-ghost"}">${escapeHtml(flagTxt)}</button>
           <button class="btn btn-sm btn-danger btn-remove-feed" title="Remove this feed from the final composite screenshot">✕ Remove</button>
         </div>
       </div>
     `;
-    card.querySelector(".btn-misalign").onclick = () => openMisalignModal(s.vehicle_number, s.misalign_caption, [s.image_url]);
+    card.querySelector(".btn-misalign").onclick = () => openMisalignModal(s.vehicle_number, {
+      channel: s.channel,
+      caption: s.misalign_caption,
+      type: misMeta?.type || "misaligned",
+      templateKey: misMeta?.templateKey || null,
+    }, [s.image_url]);
     card.querySelector(".btn-remove-feed").onclick = () => removeSnapshotFeed(idx);
     grid.appendChild(card);
   });
@@ -1465,28 +1722,52 @@ function getFilteredAlerts() {
 }
 
 function renderClientTemplate(templateKey, alertObj) {
-  const pool = state.overview?.alert_templates || {};
-  const tpl = pool[templateKey] || pool.generic || alertObj.default_caption || "";
-  const mention = state.overview?.mapping?.mention || "@Team";
-  const vars = {
-    mention,
-    vehicle: alertObj.vehicle_number || "",
-    vehicle_number: alertObj.vehicle_number || "",
-    location: alertObj.location || "",
-    speed: alertObj.speed || "",
-    time: alertObj.incident_time || "",
-    alert_label: alertObj.alert_label || "Alert",
-  };
-  return tpl.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m)).trim();
+  return renderTemplateEntry("alert_messages", templateKey, {
+    vehicle: alertObj?.vehicle_number || "",
+    location: alertObj?.location || "",
+    speed: alertObj?.speed || "",
+    time: alertObj?.incident_time || "",
+    alert_label: alertObj?.alert_label || "Alert",
+  }) || alertObj?.default_caption || "";
+}
+
+function renderCardVariants(activeKey, al) {
+  const row = $("card-variant-row");
+  if (!row) return;
+  const meta = PROMPT_META_BY_KEY.get(activeKey);
+  const groupKey = meta?.group || activeKey;
+  const variants = PROMPT_CATALOG.filter((p) => p.group === groupKey && p.shortLabel);
+  if (variants.length <= 1) {
+    row.classList.add("hidden");
+    row.innerHTML = "";
+    return;
+  }
+  row.classList.remove("hidden");
+  row.innerHTML = `<span class="eyebrow">VARIANT:</span>`;
+  variants.forEach((v) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `tmpl-chip ${v.key === activeKey ? "active" : ""}`;
+    b.textContent = v.shortLabel;
+    b.title = v.label;
+    b.onclick = () => {
+      applyCardTemplateSelection(v.key, al, v.label);
+      toast(`Applied: ${v.shortLabel}`);
+    };
+    row.appendChild(b);
+  });
 }
 
 function applyCardTemplateSelection(templateKey, al, labelOverride = null) {
+  const meta = PROMPT_META_BY_KEY.get(templateKey);
+  const groupKey = meta?.group || templateKey;
   state.currentTemplateKey = templateKey;
-  state.currentIsFatigue = templateKey === "fatigue";
-  state.currentAlertLabel = labelOverride || al.alert_label;
+  state.currentIsFatigue = groupKey === "fatigue";
+  state.currentAlertLabel = labelOverride || meta?.label || al.alert_label;
   document.querySelectorAll("#card-template-pills .tmpl-chip").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tkey === templateKey);
+    b.classList.toggle("active", b.dataset.tkey === templateKey || b.dataset.tkey === groupKey);
   });
+  renderCardVariants(templateKey, al);
   $("card-caption").value = renderClientTemplate(templateKey, al);
 }
 
@@ -1573,12 +1854,14 @@ function renderTinderDeck() {
 
   // Highlight initial template chip & populate caption
   const initKey = al.template_key || "generic";
+  const initGroup = PROMPT_META_BY_KEY.get(initKey)?.group || initKey;
   state.currentTemplateKey = initKey;
   state.currentIsFatigue = !!al.is_fatigue;
   state.currentAlertLabel = al.alert_label;
   document.querySelectorAll("#card-template-pills .tmpl-chip").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tkey === initKey);
+    b.classList.toggle("active", b.dataset.tkey === initKey || b.dataset.tkey === initGroup);
   });
+  renderCardVariants(initKey, al);
   $("card-caption").value = al.default_caption || "";
 
   const imgs = al.image_urls || [];
@@ -1653,14 +1936,22 @@ async function handlePost() {
   const images = chosenImg ? [chosenImg] : [];
   const usedFatigue = state.currentTemplateKey ? !!state.currentIsFatigue : !!al.is_fatigue;
   const usedLabel = state.currentAlertLabel || al.alert_label;
-  const postKind = state.currentTemplateKey === "camera_misalignment" ? "camera_misalignment" : "whatsapp_alert";
-  if (postKind === "camera_misalignment") {
-    state.misalignedVehicles.add(al.vehicle_number);
-  }
+  const isMis = isMisalignTemplateKey(state.currentTemplateKey);
+  const misMeta = isMis ? misalignMetaFromKey(state.currentTemplateKey) : null;
+  const postKind = isMis
+    ? (misMeta.type === "blurred" ? "camera_blurred" : misMeta.type === "blocked" ? "camera_blocked" : "camera_misalignment")
+    : "whatsapp_alert";
+  const recordMisalignIfNeeded = () => {
+    if (isMis) {
+      state.misalignedVehicles.add(al.vehicle_number);
+      state.misalignDetails.set(al.vehicle_number, misMeta);
+    }
+  };
 
   if (state.settings.whatsapp_mode === "manual") {
     await copyToClipboard(caption);
     toast(`Copied message for ${al.vehicle_number}!`);
+    recordMisalignIfNeeded();
     animateSwipe("right", () => {
       state.postedCount++;
       if (usedFatigue) state.fatiguePostedCount++;
@@ -1672,6 +1963,7 @@ async function handlePost() {
   }
 
   if (state.settings.post_mode === "queue") {
+    recordMisalignIfNeeded();
     state.queue.push({
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       client: state.activeClient,
@@ -1704,6 +1996,7 @@ async function handlePost() {
         kind: postKind,
       },
       async (res) => {
+        recordMisalignIfNeeded();
         toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Sent to WhatsApp for ${al.vehicle_number}`);
         await refreshOutboxCount();
         animateSwipe("right", () => {
@@ -1750,12 +2043,82 @@ function renderQueueDrawer() {
   });
 }
 
-// ---- MISALIGNMENT MODAL ----
+// ---- MISALIGNMENT MODAL (3 TYPES: MISALIGNED / BLURRED / BLOCKED) ----
 
-function openMisalignModal(vehicleNumber, caption, images) {
-  state.misalignPendingItem = { vehicleNumber, images: images || [] };
+function renderMisalignModalControls({ resetMessage = true } = {}) {
+  const info = state.misalignPendingItem;
+  if (!info) return;
+  const variants = PROMPT_CATALOG.filter((p) => p.misType === info.type && p.cam === info.camera);
+
+  document.querySelectorAll("#misalign-type-pills .issue-type-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mtype === info.type);
+  });
+  document.querySelectorAll("#misalign-cam-pills .chip").forEach((b) => {
+    const cam = b.dataset.mcam;
+    const hasVariants = PROMPT_CATALOG.some((p) => p.misType === info.type && p.cam === cam);
+    b.classList.toggle("hidden", !hasVariants);
+    b.classList.toggle("active", cam === info.camera);
+  });
+
+  if (!variants.length) {
+    const fallback = PROMPT_CATALOG.find((p) => p.misType === info.type) || PROMPT_CATALOG[0];
+    info.camera = fallback.cam;
+    info.templateKey = fallback.key;
+    return renderMisalignModalControls({ resetMessage });
+  }
+
+  if (!variants.some((v) => v.key === info.templateKey)) {
+    info.templateKey = variants[0].key;
+  }
+
+  const varWrap = $("misalign-variant-pills");
+  if (varWrap) {
+    varWrap.innerHTML = "";
+    variants.forEach((v) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `tmpl-chip ${v.key === info.templateKey ? "active" : ""}`;
+      b.textContent = v.shortLabel || v.label;
+      b.onclick = () => {
+        info.templateKey = v.key;
+        renderMisalignModalControls({ resetMessage: true });
+      };
+      varWrap.appendChild(b);
+    });
+  }
+
+  const sumEl = $("misalign-type-summary");
+  if (sumEl) {
+    sumEl.textContent = `${MISALIGN_TYPE_LABELS[info.type] || info.type} · ${MISALIGN_CAM_LABELS[info.camera] || info.camera}`;
+    sumEl.className = `tag ${info.type === "blocked" ? "tag-amber" : info.type === "blurred" ? "tag-green" : "tag-amber"}`;
+  }
+
+  if (resetMessage) {
+    const rendered = renderTemplateEntry("alert_messages", info.templateKey, { vehicle: info.vehicleNumber });
+    $("misalign-msg-input").value = rendered || info.fallbackCaption || "";
+  }
+}
+
+function openMisalignModal(vehicleNumber, captionOrOpts, images) {
+  const opts = typeof captionOrOpts === "string"
+    ? { caption: captionOrOpts }
+    : (captionOrOpts || {});
+  const initialCam = opts.camera
+    || (opts.channel ? inferMisalignCameraFromChannel(opts.channel) : null)
+    || (opts.alertType !== undefined ? inferMisalignCameraFromAlert(opts.alertType) : null)
+    || "driver";
+  const initialMeta = opts.templateKey ? misalignMetaFromKey(opts.templateKey) : null;
+
+  state.misalignPendingItem = {
+    vehicleNumber,
+    images: images || [],
+    type: opts.type || initialMeta?.type || "misaligned",
+    camera: initialMeta?.camera || initialCam,
+    templateKey: opts.templateKey || null,
+    fallbackCaption: opts.caption || "",
+  };
   $("misalign-veh-label").textContent = vehicleNumber;
-  $("misalign-msg-input").value = caption || "";
+  renderMisalignModalControls({ resetMessage: true });
   $("modal-misalign").classList.remove("hidden");
 }
 
@@ -1763,21 +2126,33 @@ async function confirmMisalign(sendWa) {
   const info = state.misalignPendingItem;
   if (!info) return;
   state.misalignedVehicles.add(info.vehicleNumber);
+  state.misalignDetails.set(info.vehicleNumber, {
+    type: info.type,
+    camera: info.camera,
+    templateKey: info.templateKey,
+  });
+
+  const typeLabel = MISALIGN_TYPE_LABELS[info.type] || "Misaligned";
+  const postKind = info.type === "blurred" ? "camera_blurred" : info.type === "blocked" ? "camera_blocked" : "camera_misalignment";
 
   if (sendWa) {
     const msg = $("misalign-msg-input").value.trim();
-    if (state.settings.post_mode === "queue") {
+    if (state.settings.whatsapp_mode === "manual") {
+      await copyToClipboard(msg);
+      state.postedCount++;
+      toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & copied WA message!`);
+    } else if (state.settings.post_mode === "queue") {
       state.queue.push({
         id: `q_mis_${Date.now()}`,
         client: state.activeClient,
         vehicle_number: info.vehicleNumber,
-        alert_label: "Misaligned",
+        alert_label: `${typeLabel} (${MISALIGN_CAM_LABELS[info.camera] || info.camera})`,
         is_fatigue: false,
         message: msg,
         images: info.images,
-        kind: "camera_misalignment",
+        kind: postKind,
       });
-      toast(`Flagged ${info.vehicleNumber} & queued WA alert`);
+      toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & queued WA alert`);
     } else {
       try {
         await executeWithConfirmFlow(
@@ -1785,11 +2160,13 @@ async function confirmMisalign(sendWa) {
             client: state.activeClient,
             message: msg,
             images: info.images,
-            kind: "camera_misalignment",
+            kind: postKind,
           },
           async (res) => {
             state.postedCount++;
-            toast(res.dry_run ? `[DRY RUN] Flagged & logged WA misalignment for ${info.vehicleNumber}` : `Sent misalignment alert for ${info.vehicleNumber}`);
+            toast(res.dry_run
+              ? `[DRY RUN] Flagged & logged WA ${typeLabel.toLowerCase()} for ${info.vehicleNumber}`
+              : `Sent ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
             await refreshOutboxCount();
             updateDonePill();
             if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
@@ -1800,7 +2177,7 @@ async function confirmMisalign(sendWa) {
       }
     }
   } else {
-    toast(`Flagged ${info.vehicleNumber} as misaligned`);
+    toast(`Flagged ${info.vehicleNumber} as ${typeLabel}`);
   }
 
   $("modal-misalign").classList.add("hidden");
@@ -1835,6 +2212,31 @@ function openCrmReviewModal() {
   $("crm-inp-fatigue-count").value = hasFatigue ? state.fatiguePostedCount : "";
   $("crm-inp-fatigue-count").disabled = !hasFatigue;
   $("crm-inp-notes").value = "";
+
+  const bdEl = $("crm-misalign-breakdown");
+  if (bdEl) {
+    const parts = misList.map((plate) => {
+      const m = state.misalignDetails.get(plate);
+      if (!m) return `${plate} (Misaligned)`;
+      return `${plate} (${MISALIGN_TYPE_LABELS[m.type] || m.type} · ${MISALIGN_CAM_LABELS[m.camera] || m.camera})`;
+    });
+    if (parts.length) {
+      bdEl.classList.remove("hidden");
+      bdEl.innerHTML = `<span>Breakdown: ${escapeHtml(parts.join(", "))}</span> <button type="button" id="btn-crm-append-breakdown" class="link-btn">+ Add to Notes</button>`;
+      const addBtn = $("btn-crm-append-breakdown");
+      if (addBtn) {
+        addBtn.onclick = () => {
+          const cur = $("crm-inp-notes").value.trim();
+          const line = `Camera issues: ${parts.join("; ")}`;
+          $("crm-inp-notes").value = cur ? `${cur}\n${line}` : line;
+          toast("Added breakdown to CRM notes");
+        };
+      }
+    } else {
+      bdEl.classList.add("hidden");
+      bdEl.innerHTML = "";
+    }
+  }
 
   const warn = $("crm-queue-warning");
   if (state.queue.length > 0) {
@@ -1974,28 +2376,61 @@ async function loadMappingsTab() {
   });
 }
 
+function applyTemplatesTabFilter() {
+  const q = (state.templatesFilterQuery || "").trim().toLowerCase();
+  const cat = state.templatesFilterCat || "all";
+  document.querySelectorAll("#templates-form .template-card").forEach((card) => {
+    const cCat = card.dataset.tcat || "alerts";
+    const matchCat = cat === "all" || cCat === cat;
+    const text = `${card.dataset.search || ""} ${card.querySelector("textarea")?.value || ""}`.toLowerCase();
+    const matchQ = !q || text.includes(q);
+    card.classList.toggle("hidden", !(matchCat && matchQ));
+  });
+}
+
+function resolveTemplateFilterBucket(key, category) {
+  if (category === "status_messages") {
+    return (key.includes("offline_call") || key.includes("customer_query")) ? "combos" : "status";
+  }
+  const meta = PROMPT_META_BY_KEY.get(key);
+  if (meta?.misType) return meta.misType;
+  if (meta?.pcat === "combos" || meta?.pcat === "calls" || key.startsWith("tried_call_")) return "combos";
+  return "alerts";
+}
+
 async function loadTemplatesTab() {
   const data = await api("/api/templates");
   const t = data.templates || {};
+  state.templatesCache = t;
   const form = $("templates-form");
   form.innerHTML = "";
 
   const addGroup = (title, obj, category) => {
     Object.entries(obj || {}).forEach(([key, val]) => {
+      const meta = PROMPT_META_BY_KEY.get(key);
+      const bucket = resolveTemplateFilterBucket(key, category);
       const card = document.createElement("div");
       card.className = "template-card";
+      card.dataset.tcat = bucket;
+      card.dataset.search = `${key} ${meta?.label || ""} ${title}`;
       card.innerHTML = `
         <div class="label-row">
-          <strong>${escapeHtml(title)}: <code>${escapeHtml(key)}</code></strong>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>${escapeHtml(meta?.label || title)}</strong>
+            <code>${escapeHtml(key)}</code>
+          </div>
+          <button type="button" class="link-btn btn-copy-raw">📋 Copy</button>
         </div>
         <textarea class="input textarea tmpl-input" data-cat="${category}" data-key="${key}" rows="3">${escapeHtml(val)}</textarea>
       `;
+      card.querySelector(".btn-copy-raw").onclick = () => copyToClipboard(card.querySelector("textarea").value);
       form.appendChild(card);
     });
   };
 
   addGroup("Alert Message", t.alert_messages, "alert_messages");
   addGroup("Status Message", t.status_messages, "status_messages");
+  applyTemplatesTabFilter();
 }
 
 async function saveTemplatesTab() {
@@ -2003,8 +2438,141 @@ async function saveTemplatesTab() {
   document.querySelectorAll(".tmpl-input").forEach((el) => {
     payload[el.dataset.cat][el.dataset.key] = el.value;
   });
-  await api("/api/templates", { method: "POST", body: JSON.stringify(payload) });
+  const res = await api("/api/templates", { method: "POST", body: JSON.stringify(payload) });
+  const saved = res.templates || payload;
+  state.templatesCache = saved;
+  if (state.overview) {
+    state.overview.alert_templates = saved.alert_messages || {};
+    state.overview.status_templates = saved.status_messages || {};
+  }
   toast("Universal message templates saved!");
+}
+
+// ---- QUICK SHEET PROMPTS LIBRARY MODAL ----
+
+async function openPromptsModal() {
+  if (!state.templatesCache) {
+    try {
+      const data = await api("/api/templates");
+      state.templatesCache = data.templates || {};
+    } catch {}
+  }
+  const activeAlert = !($("panel-tinder")?.classList.contains("hidden")) ? getFilteredAlerts()[state.deckIndex] : null;
+  const defaultVeh = activeAlert?.vehicle_number || state.overview?.live_status?.vehicles?.[0]?.plate_number || "";
+  if ($("prompts-vehicle") && !$("prompts-vehicle").value.trim() && defaultVeh) {
+    $("prompts-vehicle").value = defaultVeh;
+  }
+  if ($("prompts-mention")) {
+    $("prompts-mention").value = state.overview?.mapping?.mention || state.templatesCache?.default_mention || "@Team";
+  }
+  renderPromptsLibrary();
+  $("modal-prompts").classList.remove("hidden");
+}
+
+function renderPromptsLibrary() {
+  const list = $("prompts-library-list");
+  if (!list) return;
+  const cat = state.promptsModalCat || "all";
+  const q = (state.promptsModalQuery || "").trim().toLowerCase();
+  const rawVeh = ($("prompts-vehicle")?.value || "").trim();
+  const mention = ($("prompts-mention")?.value || "").trim() || "@Team";
+  const activeAlert = !($("panel-tinder")?.classList.contains("hidden")) ? getFilteredAlerts()[state.deckIndex] : null;
+
+  const items = PROMPT_CATALOG.filter((p) => {
+    if (cat !== "all" && p.pcat !== cat) return false;
+    if (!q) return true;
+    const rawPreview = renderTemplateEntry(p.cat, p.key, {
+      mention,
+      vehicle: rawVeh || "[Vehicle no.]",
+      speed: activeAlert?.speed || "__ km/h",
+      location: activeAlert?.location || "location",
+    });
+    return `${p.label} ${p.key} ${p.pcat} ${rawPreview}`.toLowerCase().includes(q);
+  });
+
+  list.innerHTML = "";
+  if (!items.length) {
+    list.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:18px;text-align:center;">No matching prompts found.</div>`;
+    return;
+  }
+
+  const canSendWa = Boolean(state.activeClient && state.overview && !state.overview.needs_mapping);
+
+  items.forEach((p) => {
+    const rendered = renderTemplateEntry(p.cat, p.key, {
+      mention,
+      vehicle: rawVeh || "[Vehicle no.]",
+      speed: activeAlert?.speed || "__ km/h",
+      location: activeAlert?.location || "highway",
+      time: activeAlert?.incident_time || nowClockTime(),
+    });
+    const badgeCls = p.pcat === "blocked" ? "tag-amber" : p.pcat === "blurred" ? "tag-green" : p.pcat === "misaligned" ? "tag-amber" : "tag-muted";
+    const card = document.createElement("div");
+    card.className = "prompt-item-card";
+    card.innerHTML = `
+      <div>
+        <div class="prompt-item-top" style="margin-bottom:6px;">
+          <strong class="text-sm">${escapeHtml(p.label)}</strong>
+          <span class="tag ${badgeCls}">${escapeHtml(p.pcat.toUpperCase())}</span>
+        </div>
+        <div class="prompt-item-preview">${escapeHtml(rendered)}</div>
+      </div>
+      <div class="prompt-item-actions">
+        <button type="button" class="btn btn-ghost btn-sm btn-prompt-copy">📋 Copy</button>
+        <button type="button" class="btn btn-primary btn-sm btn-prompt-send" ${canSendWa ? "" : "disabled title='Select a mapped client first'"}>🚀 ${state.settings.whatsapp_mode === "manual" ? "Copy" : state.settings.post_mode === "queue" ? "Queue WA" : "Stage / Send WA"}</button>
+      </div>
+    `;
+    card.querySelector(".btn-prompt-copy").onclick = () => copyToClipboard(rendered);
+    card.querySelector(".btn-prompt-send").onclick = async () => {
+      if (!canSendWa) return;
+      const flagIfMisalign = () => {
+        if (isMisalignTemplateKey(p.key) && rawVeh) {
+          state.misalignedVehicles.add(rawVeh);
+          state.misalignDetails.set(rawVeh, misalignMetaFromKey(p.key));
+        }
+      };
+      const postKind = p.misType === "blurred" ? "camera_blurred" : p.misType === "blocked" ? "camera_blocked" : isMisalignTemplateKey(p.key) ? "camera_misalignment" : "whatsapp_alert";
+      if (state.settings.whatsapp_mode === "manual") {
+        await copyToClipboard(rendered);
+        flagIfMisalign();
+        state.postedCount++;
+        updateDonePill();
+        return;
+      }
+      if (state.settings.post_mode === "queue") {
+        flagIfMisalign();
+        state.queue.push({
+          id: `q_pr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          client: state.activeClient,
+          vehicle_number: rawVeh || state.activeClient,
+          alert_label: p.label,
+          is_fatigue: p.group === "fatigue",
+          message: rendered,
+          images: [],
+          kind: postKind,
+        });
+        updateDonePill();
+        toast(`Queued prompt for ${state.activeClient}`);
+        return;
+      }
+      try {
+        $("modal-prompts").classList.add("hidden");
+        await executeWithConfirmFlow(
+          { client: state.activeClient, message: rendered, images: [], kind: postKind },
+          async (res) => {
+            flagIfMisalign();
+            state.postedCount++;
+            toast(res.dry_run ? `[DRY RUN] Logged prompt to ${state.activeClient}` : `Sent prompt to ${state.activeClient}`);
+            await refreshOutboxCount();
+            updateDonePill();
+          },
+        );
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+    list.appendChild(card);
+  });
 }
 
 async function refreshOutboxCount() {
@@ -2170,7 +2738,16 @@ function bindUI() {
     };
   }
 
-  // Offline panel buttons
+  // Offline panel buttons & preset switcher
+  document.querySelectorAll("#offline-prompt-pills .tmpl-chip").forEach((btn) => {
+    btn.onclick = () => updateOfflineMessagePreset(btn.dataset.offkey);
+  });
+  if ($("offline-veh-input")) {
+    $("offline-veh-input").oninput = () => {
+      const activeOff = document.querySelector("#offline-prompt-pills .tmpl-chip.active")?.dataset?.offkey;
+      if (activeOff === "offline_call_not_responding") updateOfflineMessagePreset(activeOff);
+    };
+  }
   $("btn-offline-copy").onclick = () => copyToClipboard($("offline-message-input").value);
   if ($("btn-capture-offline-snap")) {
     $("btn-capture-offline-snap").onclick = captureOfflineStatusScreenshot;
@@ -2249,6 +2826,20 @@ function bindUI() {
     $("btn-capture-offline-list").onclick = () => captureLiveSnapshotView("offline_list");
   }
   $("btn-allclear-copy").onclick = () => copyToClipboard($("allclear-message-input").value);
+  document.querySelectorAll("#snap-prompt-pills .tmpl-chip").forEach((btn) => {
+    btn.onclick = () => {
+      const skey = btn.dataset.snapkey;
+      document.querySelectorAll("#snap-prompt-pills .tmpl-chip").forEach((b) => b.classList.toggle("active", b === btn));
+      if (skey === "auto") {
+        const alertCount = (state.overview?.alerts || []).length;
+        const key = alertCount > 0 ? "alerts_summary" : "all_clear";
+        $("allclear-message-input").value = renderStatusTemplateText(key, state.overview?.live_status);
+      } else {
+        const firstVeh = state.snapshots?.[0]?.vehicle_number || state.overview?.live_status?.vehicles?.[0]?.plate_number || "[Vehicle no.]";
+        $("allclear-message-input").value = renderTemplateEntry("status_messages", skey, { vehicle: firstVeh });
+      }
+    };
+  });
   $("btn-allclear-send").onclick = async () => {
     if (!canPostSnapshotView()) {
       toast("Cannot post while cameras are Connecting or unloaded — wait for Snapshot View to complete!", "err");
@@ -2382,7 +2973,15 @@ function bindUI() {
     const al = getFilteredAlerts()[state.deckIndex];
     if (!al) return;
     const img = (al.image_urls && al.image_urls[state.selectedThumbIdx]) || (al.image_urls && al.image_urls[0]) || "";
-    openMisalignModal(al.vehicle_number, al.misalign_caption, img ? [img] : []);
+    const isCurMis = isMisalignTemplateKey(state.currentTemplateKey);
+    const curMeta = isCurMis ? misalignMetaFromKey(state.currentTemplateKey) : null;
+    openMisalignModal(al.vehicle_number, {
+      caption: al.misalign_caption,
+      alertType: al.alert_type,
+      type: curMeta?.type || "misaligned",
+      camera: curMeta?.camera || inferMisalignCameraFromAlert(al.alert_type),
+      templateKey: isCurMis ? state.currentTemplateKey : null,
+    }, img ? [img] : []);
   };
   $("btn-reopen-deck").onclick = () => { state.deckIndex = 0; renderTinderDeck(); };
   if ($("btn-reset-filters-inline")) {
@@ -2422,9 +3021,61 @@ function bindUI() {
     } catch (e) { toast(e.message, "err"); }
   };
 
-  // Misalignment modal
+  // Misalignment modal (3-type selector + camera + variants)
+  document.querySelectorAll("#misalign-type-pills .issue-type-btn").forEach((btn) => {
+    btn.onclick = () => {
+      if (!state.misalignPendingItem) return;
+      state.misalignPendingItem.type = btn.dataset.mtype;
+      state.misalignPendingItem.templateKey = null;
+      renderMisalignModalControls({ resetMessage: true });
+    };
+  });
+  document.querySelectorAll("#misalign-cam-pills .chip").forEach((btn) => {
+    btn.onclick = () => {
+      if (!state.misalignPendingItem) return;
+      state.misalignPendingItem.camera = btn.dataset.mcam;
+      state.misalignPendingItem.templateKey = null;
+      renderMisalignModalControls({ resetMessage: true });
+    };
+  });
+  if ($("btn-misalign-copy")) {
+    $("btn-misalign-copy").onclick = () => copyToClipboard($("misalign-msg-input").value);
+  }
   $("btn-misalign-flag-only").onclick = () => confirmMisalign(false);
   $("btn-misalign-post").onclick = () => confirmMisalign(true);
+
+  // Quick Sheet Prompts Library modal & Templates search/filter
+  if ($("btn-quick-prompts")) {
+    $("btn-quick-prompts").onclick = () => openPromptsModal();
+  }
+  if ($("prompts-search")) {
+    $("prompts-search").oninput = (e) => {
+      state.promptsModalQuery = e.target.value;
+      renderPromptsLibrary();
+    };
+  }
+  if ($("prompts-vehicle")) $("prompts-vehicle").oninput = renderPromptsLibrary;
+  if ($("prompts-mention")) $("prompts-mention").oninput = renderPromptsLibrary;
+  document.querySelectorAll("#prompts-cat-pills .chip").forEach((btn) => {
+    btn.onclick = () => {
+      state.promptsModalCat = btn.dataset.pcat || "all";
+      document.querySelectorAll("#prompts-cat-pills .chip").forEach((b) => b.classList.toggle("active", b === btn));
+      renderPromptsLibrary();
+    };
+  });
+  if ($("templates-search")) {
+    $("templates-search").oninput = (e) => {
+      state.templatesFilterQuery = e.target.value;
+      applyTemplatesTabFilter();
+    };
+  }
+  document.querySelectorAll("#templates-cat-pills .chip").forEach((btn) => {
+    btn.onclick = () => {
+      state.templatesFilterCat = btn.dataset.tcat || "all";
+      document.querySelectorAll("#templates-cat-pills .chip").forEach((b) => b.classList.toggle("active", b === btn));
+      applyTemplatesTabFilter();
+    };
+  });
 
   // CRM review modal
   $("crm-inp-fatigue").onchange = (e) => {
@@ -2651,7 +3302,7 @@ function bindUI() {
     } catch (e) { toast(e.message, "err"); }
   };
 
-  // Keyboard shortcuts for Tinder deck
+  // Keyboard shortcuts for modals & Tinder deck
   document.addEventListener("keydown", (e) => {
     if (!$("modal-wa-confirm").classList.contains("hidden")) {
       if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled) {
@@ -2662,9 +3313,23 @@ function bindUI() {
       }
       return;
     }
+    if (e.key === "Escape") {
+      if (!$("modal-prompts").classList.contains("hidden")) {
+        $("modal-prompts").classList.add("hidden");
+        return;
+      }
+      if (!$("modal-misalign").classList.contains("hidden")) {
+        $("modal-misalign").classList.add("hidden");
+        return;
+      }
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
     if ($("panel-tinder").classList.contains("hidden")) return;
-    if (!$("modal-crm-review").classList.contains("hidden") || !$("modal-misalign").classList.contains("hidden")) return;
+    if (
+      !$("modal-crm-review").classList.contains("hidden")
+      || !$("modal-misalign").classList.contains("hidden")
+      || !$("modal-prompts").classList.contains("hidden")
+    ) return;
 
     if (e.key === "ArrowLeft") { e.preventDefault(); handleSkip(); }
     else if (e.key === "ArrowRight") { e.preventDefault(); handlePost(); }

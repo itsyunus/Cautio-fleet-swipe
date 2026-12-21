@@ -24,7 +24,7 @@ ALERT_TYPE_LABELS = {
     6: ("Smoking", "smoking", False),
     7: ("Distracted Driving", "distracted", False),
     8: ("No Seatbelt", "seatbelt", False),
-    9: ("Driver Not Detected", "generic", False),
+    9: ("Driver Not Detected", "driver_missing", False),
     10: ("Automatic Capture", "generic", False),
     11: ("Overspeeding", "overspeeding", False),
     12: ("Refuelling Detected", "generic", False),
