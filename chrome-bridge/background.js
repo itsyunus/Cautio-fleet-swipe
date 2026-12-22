@@ -278,27 +278,45 @@ function waSendFingerprint(payload) {
   return `${target}||${alertId}||${msg}||${mediaSig}`;
 }
 
-async function sendWaViaTab(payload) {
+function waMediaFingerprint(payload) {
+  const target = String(payload?.expected_title || payload?.group_name || payload?.group_link || "").trim().toLowerCase();
+  const mediaSig = String(payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0]?.slice(0, 96) : "") || "");
+  return mediaSig ? `${target}||MEDIA||${mediaSig}` : "";
+}
+
+function isWaSwitchFailure(res) {
+  const err = String(res?.error || "");
+  return /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(err);
+}
+
+async function sendWaViaTab(payload, callerTabId = null) {
   if (waSendInFlight) {
     return { ok: false, busy: true, error: "WhatsApp send already in progress — please wait a moment." };
   }
   const action = payload?.action || "send";
   const stageId = String(payload?.stage_id || "").trim();
   const fp = waSendFingerprint(payload);
+  const mediaFp = waMediaFingerprint(payload);
   const now = Date.now();
 
-  if (action === "confirm" || action === "send") {
+  if (action === "confirm" || action === "send" || action === "stage") {
     if (stageId && consumedStageIds.has(stageId)) {
       return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp confirm for already-sent stage." };
     }
     const prevAt = recentWaSentMap.get(fp);
-    if (prevAt && now - prevAt < 30000) {
+    if (prevAt && now - prevAt < 90000) {
       return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp message (already sent seconds ago)." };
+    }
+    const prevMediaAt = mediaFp ? recentWaSentMap.get(mediaFp) : null;
+    if (prevMediaAt && now - prevMediaAt < 60000) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp image/video (already sent seconds ago)." };
     }
   }
 
   waSendInFlight = true;
   const doneKeepalive = beginSwKeepalive();
+  let focusedPrevTab = null;
+  let tab = null;
   try {
     const rawTab = await findWhatsAppTab();
     if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
@@ -314,12 +332,13 @@ async function sendWaViaTab(payload) {
       if (fast.res.ok) {
         if (stageId) consumedStageIds.add(stageId);
         recentWaSentMap.set(fp, Date.now());
+        if (mediaFp) recentWaSentMap.set(mediaFp, Date.now());
       }
       return fast.res;
     }
 
     const readyTab = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
-    const tab = readyTab.tab || rawTab;
+    tab = readyTab.tab || rawTab;
     if (!readyTab.ping || readyTab.ping._commError) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
@@ -349,27 +368,53 @@ async function sendWaViaTab(payload) {
       }
     }
 
-    const res = await sendTabMessage(tab.id, {
+    const execPayload = {
+      ...(payload || {}),
+      action,
+      invite_code: inviteCode,
+      skip_group_open: skipGroupOpen,
+      via_invite_url: viaInviteUrl,
+    };
+    let res = await sendTabMessage(tab.id, {
       type: "WA_EXEC_SEND",
-      payload: {
-        ...(payload || {}),
-        action,
-        invite_code: inviteCode,
-        skip_group_open: skipGroupOpen,
-        via_invite_url: viaInviteUrl,
-      },
+      payload: execPayload,
     });
     if (!res || res._commError) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
+
+    // If background tab React/Blink throttling blocked search or chat switch, briefly focus WA tab once, retry, then restore caller tab
+    if (!res.ok && isWaSwitchFailure(res) && !viaInviteUrl && !skipGroupOpen && !tab.active) {
+      if (callerTabId) {
+        focusedPrevTab = await chrome.tabs.get(callerTabId).catch(() => null);
+      }
+      if (!focusedPrevTab) {
+        const [activeInWin] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+        if (activeInWin && activeInWin.id !== tab.id) focusedPrevTab = activeInWin;
+      }
+      await focusWindowAndTab(tab.id);
+      await sleep(240);
+      const retryRes = await sendTabMessage(tab.id, {
+        type: "WA_EXEC_SEND",
+        payload: execPayload,
+      });
+      if (retryRes && !retryRes._commError) {
+        res = retryRes;
+      }
+    }
+
     if (res.ok && inviteCode && res.resolved_title) {
       inviteTitleCache[inviteCode] = res.resolved_title;
     }
     if (res.ok && action === "send") {
       recentWaSentMap.set(fp, Date.now());
+      if (mediaFp) recentWaSentMap.set(mediaFp, Date.now());
     }
     return res;
   } finally {
+    if (focusedPrevTab) {
+      await restoreCallerTab(focusedPrevTab, tab).catch(() => {});
+    }
     waSendInFlight = false;
     doneKeepalive();
   }
@@ -1285,7 +1330,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         getSnapshotJobStatus,
         stopSnapshotJob,
         checkWaStatus,
-        sendWaViaTab,
+        sendWaViaTab: (p) => sendWaViaTab(p, senderTabId),
         analyseWaTab,
       });
     })()
@@ -1329,7 +1374,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "WA_SEND") {
-    sendWaViaTab(msg.payload).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    sendWaViaTab(msg.payload, sender?.tab?.id || null).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg.type === "WA_DISCARD") {
+    findWhatsAppTab()
+      .then((tab) => (tab?.id ? sendTabMessage(tab.id, { type: "WA_DISCARD_STAGE" }) : { ok: true }))
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (msg.type === "WA_MAIN_CLEAR_EDITABLE" && sender?.tab?.id && chrome.scripting?.executeScript) {
+    const targetKind = String(msg.targetKind || "caption");
+    chrome.scripting
+      .executeScript({
+        target: { tabId: sender.tab.id },
+        world: "MAIN",
+        args: [targetKind],
+        func: (kind) => {
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          let el = null;
+          if (kind === "footer") {
+            el = Array.from(document.querySelectorAll('#main footer div[contenteditable="true"], #main footer [role="textbox"]')).find(isVis);
+          } else {
+            const spec = Array.from(document.querySelectorAll('[aria-label*="caption" i], [aria-placeholder*="caption" i], [data-placeholder*="caption" i]'))
+              .filter((n) => isVis(n) && !n.closest("#side"));
+            el = spec.find((n) => n.isContentEditable) || spec[0]?.querySelector('div[contenteditable="true"], [role="textbox"]') ||
+              Array.from(document.querySelectorAll('div[contenteditable="true"], [role="textbox"]')).filter((n) => isVis(n) && !n.closest("#side") && !n.closest("#main footer")).pop();
+          }
+          if (!el) return { ok: false };
+          el.focus();
+          try {
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            document.execCommand("selectAll", false, null);
+            document.execCommand("delete", false, null);
+          } catch {}
+          if ((el.textContent || "").trim().length > 0) {
+            try {
+              el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteContentBackward", data: null }));
+            } catch {}
+          }
+          return { ok: (el.textContent || "").trim().length === 0 };
+        },
+      })
+      .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (msg.type === "WA_MAIN_SET_SEARCH" && sender?.tab?.id && chrome.scripting?.executeScript) {
@@ -1340,48 +1439,339 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         world: "MAIN",
         args: [searchText],
         func: (val) => {
-          const els = Array.from(
-            document.querySelectorAll('#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), #side [contenteditable="true"], #side [role="textbox"]')
-          );
-          const el = els.find((n) => {
+          const isVis = (n) => {
+            if (!n) return false;
             const r = n.getBoundingClientRect();
             return r.width > 0 && r.height > 0 && r.right > 4 && r.bottom > 4 && r.top < window.innerHeight && r.left < window.innerWidth * 0.6 && !n.closest('[aria-hidden="true"]');
-          });
+          };
+          const els = Array.from(
+            document.querySelectorAll('#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), #side [contenteditable="true"], #side [role="textbox"], [aria-label*="Search" i] input, [aria-label*="Search" i][contenteditable="true"]')
+          );
+          const el = els.find(isVis);
           if (!el) return { ok: false, error: "no_search_el" };
+
+          try { el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window, detail: 1 })); } catch {}
+          try { el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window, detail: 1 })); } catch {}
+          try { el.click?.(); } catch {}
           el.focus();
-          try { el.select?.(); } catch {}
+          try { el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); } catch {}
+
+          const makeSynth = (type) => ({
+            type,
+            target: el,
+            currentTarget: el,
+            bubbles: true,
+            cancelable: true,
+            defaultPrevented: false,
+            timeStamp: Date.now(),
+            nativeEvent: new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }),
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() {},
+            isDefaultPrevented() { return this.defaultPrevented; },
+            isPropagationStopped() { return false; },
+            persist() {},
+          });
+
+          const invokeReactInput = () => {
+            let cur = el;
+            for (let depth = 0; depth < 4 && cur; depth++) {
+              const rk = Object.keys(cur).find((k) => k.startsWith("__reactProps$"));
+              if (rk && cur[rk]) {
+                if (typeof cur[rk].onChange === "function") {
+                  try { cur[rk].onChange(makeSynth("change")); } catch {}
+                }
+                if (typeof cur[rk].onInput === "function") {
+                  try { cur[rk].onInput(makeSynth("input")); } catch {}
+                }
+              }
+              const fk = Object.keys(cur).find((k) => k.startsWith("__reactFiber$"));
+              let fib = fk ? cur[fk] : null;
+              for (let f = 0; f < 4 && fib; f++) {
+                const mp = fib.memoizedProps;
+                if (mp) {
+                  if (typeof mp.onChange === "function") {
+                    try { mp.onChange(makeSynth("change")); } catch {}
+                  }
+                  if (typeof mp.onInput === "function") {
+                    try { mp.onInput(makeSynth("input")); } catch {}
+                  }
+                }
+                fib = fib.return;
+              }
+              cur = cur.parentElement;
+            }
+          };
+
+          if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+            const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+            const tracker = el._valueTracker;
+
+            if (val && (el.value || "") !== "") {
+              if (setter) setter.call(el, "");
+              else el.value = "";
+              if (tracker) {
+                try { tracker.setValue("__cautio_clear__"); } catch {}
+              }
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward", data: null }));
+            }
+
+            if (setter) setter.call(el, val);
+            else el.value = val;
+
+            // Force React's _valueTracker to always see a change vs `val`
+            if (tracker) {
+              try { tracker.setValue(val === "" ? "__cautio_force_empty__" : "__cautio_force_prev__"); } catch {}
+            }
+            el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
+            el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            if (val) {
+              const ch = val.slice(-1);
+              try {
+                el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+                el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+              } catch {}
+            }
+            invokeReactInput();
+            return { ok: true, mode: "input", valueLen: (el.value || "").length, hasTracker: !!tracker };
+          }
+
+          // ContentEditable / Lexical search input
           try {
+            const sel = window.getSelection();
+            if (sel) {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
             document.execCommand("selectAll", false, null);
             document.execCommand("delete", false, null);
           } catch {}
-          let okExec = false;
-          try {
-            okExec = document.execCommand("insertText", false, val);
-          } catch {}
-          if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
-            if (!okExec || el.value !== val) {
-              const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-              const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-              const prev = el.value;
-              if (setter) setter.call(el, val);
-              else el.value = val;
-              try {
-                if (el._valueTracker) el._valueTracker.setValue(prev === val ? "__reset__" : prev);
-              } catch {}
-              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
-              el.dispatchEvent(new Event("change", { bubbles: true }));
-            }
+          if (val) {
+            let pasted = false;
             try {
+              const dt = new DataTransfer();
+              dt.setData("text/plain", val);
+              el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+              pasted = (el.textContent || "").trim().length > 0;
+            } catch {}
+            if (!pasted) {
+              try { document.execCommand("insertText", false, val); } catch {}
+            }
+            if ((el.textContent || "").trim().length === 0) {
+              el.textContent = val;
+              el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertText", data: val }));
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: val }));
+            }
+          }
+          return { ok: true, mode: "editable", valueLen: (el.textContent || "").length };
+        },
+      })
+      .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg.type === "WA_MAIN_CLICK_CHAT" && sender?.tab?.id && chrome.scripting?.executeScript) {
+    const targetName = String(msg.groupName || "");
+    const strategyIdx = Number(msg.strategyIdx || 0);
+    chrome.scripting
+      .executeScript({
+        target: { tabId: sender.tab.id },
+        world: "MAIN",
+        args: [targetName, strategyIdx],
+        func: (groupName, sIdx) => {
+          const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+          const scoreTitle = (actual, target) => {
+            const a = norm(actual);
+            const t = norm(target);
+            if (!a || !t) return 0;
+            if (a === t) return 100;
+            const ca = a.replace(/[^a-z0-9]/g, "");
+            const ct = t.replace(/[^a-z0-9]/g, "");
+            if (!ca || !ct) return 0;
+            if (ca === ct) return 95;
+            if (ca.length >= 6 && ct.length >= 6 && (a.includes(t) || ca.includes(ct))) return 85;
+            const minP = Math.max(10, Math.floor(ct.length * 0.55));
+            if ((t.startsWith(a) && a.length >= minP) || (ct.startsWith(ca) && ca.length >= minP)) return 75;
+            const tp = norm(target.split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+            if (tp.length >= 6 && (ca === tp || ca.startsWith(tp))) return 70;
+            return 0;
+          };
+          const isVis = (el) => {
+            if (!el || !el.isConnected) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const findRow = (sp) => {
+            const r0 = sp.closest('[role="listitem"], [role="row"]');
+            if (r0) return r0;
+            let cur = sp.parentElement;
+            while (cur && cur !== document.body && !cur.closest("#main")) {
+              const rc = cur.getBoundingClientRect();
+              if (rc.height >= 42 && rc.height <= 180 && cur.matches('[tabindex="-1"], [tabindex="0"], [role="button"], [role="gridcell"]')) {
+                return cur;
+              }
+              if (rc.height > 180) break;
+              cur = cur.parentElement;
+            }
+            return sp;
+          };
+
+          const rowMap = new Map();
+          const spans = Array.from(document.querySelectorAll(
+            '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results" i] span[title], #side [role="listitem"] span[title], #side [role="row"] span[title], #side [role="button"] span[title]'
+          )).filter((s) => {
+            if (!isVis(s) || s.closest("#main")) return false;
+            const t = (s.getAttribute("title") || "").trim();
+            if (!t || /^(All|Unread|Favourites|Favorites|Groups|Chats|Contacts|Messages)$/i.test(t)) return false;
+            const rw = findRow(s);
+            if (rw && rw !== s) {
+              if (rw.getBoundingClientRect().height < 42) return false;
+              const prev = rowMap.get(rw);
+              if (prev && prev !== s && s.getBoundingClientRect().top >= prev.getBoundingClientRect().top + 8) return false;
+              rowMap.set(rw, s);
+            }
+            return true;
+          });
+
+          let best = null;
+          let bestScore = 0;
+          for (const s of spans) {
+            const sc = scoreTitle(s.getAttribute("title"), groupName);
+            if (sc > bestScore) {
+              bestScore = sc;
+              best = s;
+              if (sc === 100) break;
+            }
+          }
+          if (!best) return { ok: false, reason: "span_not_found" };
+
+          const row = findRow(best);
+          try { (row || best).scrollIntoView({ block: "center", inline: "nearest" }); } catch {}
+
+          const box = (row || best).getBoundingClientRect();
+          const cx = Math.max(4, Math.round(box.left + Math.max(8, Math.min(box.width * 0.45, 160))));
+          const cy = Math.max(4, Math.round(box.top + Math.max(4, box.height / 2)));
+          const hit = document.elementFromPoint(cx, cy);
+          const hitInRow = hit && !hit.closest("#main") && (row?.contains(hit) || hit === row) ? hit : null;
+
+          const makeClickMouse = (type, buttons) => new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            clientX: cx,
+            clientY: cy,
+            button: 0,
+            buttons,
+            detail: 1,
+            which: 1,
+          });
+          const makeClickPtr = (type, buttons) => new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            pointerId: 1,
+            pointerType: "mouse",
+            isPrimary: true,
+            clientX: cx,
+            clientY: cy,
+            button: 0,
+            buttons,
+          });
+
+          const fireMainClick = (target) => {
+            if (!target || !target.isConnected) return false;
+            try { target.dispatchEvent(makeClickPtr("pointerover", 0)); } catch {}
+            try { target.dispatchEvent(makeClickPtr("pointerdown", 1)); } catch {}
+            target.dispatchEvent(makeClickMouse("mouseover", 0));
+            target.dispatchEvent(makeClickMouse("mousedown", 1));
+            try { target.dispatchEvent(makeClickPtr("pointerup", 0)); } catch {}
+            target.dispatchEvent(makeClickMouse("mouseup", 0));
+            target.dispatchEvent(makeClickMouse("click", 0));
+            return true;
+          };
+
+          const invokeReactRowHandlers = () => {
+            const nodes = [];
+            const push = (n) => { if (n && !n.closest("#main") && !nodes.includes(n)) nodes.push(n); };
+            push(hitInRow);
+            let cur = best;
+            while (cur && cur !== document.body && !cur.closest("#main")) {
+              push(cur);
+              if (cur === row) break;
+              cur = cur.parentElement;
+            }
+            if (row) {
+              row.querySelectorAll('[role="button"], button, a, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]').forEach(push);
+            }
+            let invoked = 0;
+            for (const el of nodes) {
+              const makeSynth = (type) => ({
+                type,
+                target: el,
+                currentTarget: el,
+                bubbles: true,
+                cancelable: true,
+                button: 0,
+                buttons: 1,
+                detail: 1,
+                clientX: cx,
+                clientY: cy,
+                defaultPrevented: false,
+                nativeEvent: fnName === "onPointerDown"
+                  ? makeClickPtr("pointerdown", 1)
+                  : makeClickMouse(fnName === "onMouseDown" ? "mousedown" : "click", 0),
+                preventDefault() { this.defaultPrevented = true; },
+                stopPropagation() {},
+                isDefaultPrevented() { return this.defaultPrevented; },
+                isPropagationStopped() { return false; },
+                persist() {},
+              });
               const rk = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
               if (rk && el[rk]) {
-                const synthEv = { target: el, currentTarget: el, type: "change" };
-                if (typeof el[rk].onChange === "function") el[rk].onChange(synthEv);
-                else if (typeof el[rk].onInput === "function") el[rk].onInput(synthEv);
+                for (const fnName of ["onPointerDown", "onMouseDown", "onClick", "onClickCapture"]) {
+                  if (typeof el[rk][fnName] === "function") {
+                    try { el[rk][fnName](makeSynth(fnName.toLowerCase().includes("down") ? "mousedown" : "click")); invoked++; } catch {}
+                  }
+                }
               }
-            } catch {}
-            return { ok: true, valueLen: (el.value || "").length };
+              const fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+              let fib = fk ? el[fk] : null;
+              for (let d = 0; d < 3 && fib; d++) {
+                const mp = fib.memoizedProps;
+                if (mp) {
+                  for (const fnName of ["onMouseDown", "onClick"]) {
+                    if (typeof mp[fnName] === "function") {
+                      try { mp[fnName](makeSynth(fnName === "onMouseDown" ? "mousedown" : "click")); invoked++; } catch {}
+                    }
+                  }
+                }
+                fib = fib.return;
+              }
+              if (invoked > 0) break;
+            }
+            return invoked;
+          };
+
+          if (sIdx === 0) {
+            const target = hitInRow || best.closest('[role="gridcell"]') || best.closest('[role="row"]') || row || best;
+            fireMainClick(target);
+            return { ok: true, strategy: "hit_or_gridcell", tag: target?.tagName || "" };
           }
-          return { ok: true, valueLen: (el.textContent || "").length };
+          if (sIdx === 1) {
+            const innerBtn = row?.querySelector?.('[role="button"], button, a, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]');
+            const target = innerBtn || best.closest('[role="button"], [tabindex="0"], [tabindex="-1"], [role="row"]') || best;
+            fireMainClick(target);
+            return { ok: true, strategy: "interactive_child", tag: target?.tagName || "" };
+          }
+          if (sIdx === 2) {
+            const invoked = invokeReactRowHandlers();
+            return { ok: invoked > 0, strategy: "react_props", invoked };
+          }
+          fireMainClick(best);
+          return { ok: true, strategy: "span_direct" };
         },
       })
       .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))

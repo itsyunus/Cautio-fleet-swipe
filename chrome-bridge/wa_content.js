@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.1";
+const WA_CONTENT_VERSION = "1.8.3";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -269,6 +269,16 @@ function analyseWhatsAppUI() {
       rect: rectSummary(el),
     }));
 
+  const firstChatRow = document.querySelector('#pane-side [role="listitem"], #pane-side [role="row"], #pane-side [role="button"]');
+  const firstRowInfo = firstChatRow
+    ? {
+        tag: firstChatRow.tagName,
+        role: firstChatRow.getAttribute("role") || "",
+        tabIndex: firstChatRow.getAttribute("tabindex") || "",
+        rect: rectSummary(firstChatRow),
+      }
+    : null;
+
   const visibleChats = Array.from(
     document.querySelectorAll('#pane-side [role="listitem"] span[title], #pane-side [role="row"] span[title], #pane-side span[title]')
   )
@@ -289,6 +299,7 @@ function analyseWhatsAppUI() {
     fileInputs,
     sendCandidates,
     editables,
+    firstRowInfo,
     mediaPreviewOpen: isMediaPreviewOpen(),
     hasCaptionBox: !!findMediaCaptionBox(),
   };
@@ -314,6 +325,51 @@ async function analyseWhatsAppWithAttachProbe() {
   return analyseWhatsAppUI();
 }
 
+function clearEditableViaMainWorld(targetKind = "caption") {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.runtime?.sendMessage) return resolve(false);
+      chrome.runtime.sendMessage({ type: "WA_MAIN_CLEAR_EDITABLE", targetKind }, (res) => {
+        if (chrome.runtime.lastError) return resolve(false);
+        resolve(!!(res && res.ok));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function clearContentEditableStrict(el) {
+  const targetKind = el && el.closest("#main footer") ? "footer" : "caption";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    el.focus();
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      document.execCommand("selectAll", false, null);
+      document.execCommand("delete", false, null);
+    } catch {}
+    await sleep(25);
+    if ((el.textContent || "").trim().length === 0) return true;
+
+    try {
+      el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteContentBackward", data: null }));
+    } catch {}
+    await sleep(25);
+    if ((el.textContent || "").trim().length === 0) return true;
+
+    await clearEditableViaMainWorld(targetKind);
+    await sleep(35);
+    if ((el.textContent || "").trim().length === 0) return true;
+  }
+  return (el.textContent || "").trim().length === 0;
+}
+
 async function setInputValue(el, text) {
   el.focus();
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
@@ -333,7 +389,7 @@ async function setInputValue(el, text) {
         el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward", data: null }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
       }
-      return;
+      return true;
     }
 
     let inserted = false;
@@ -352,49 +408,47 @@ async function setInputValue(el, text) {
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    return;
+    return true;
   }
 
-  // ContentEditable / Lexical editor: clear cleanly first, wait microtask, paste ONCE, only insertText if empty
-  try {
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-    document.execCommand("selectAll", false, null);
-    document.execCommand("delete", false, null);
-  } catch {}
-  await sleep(15);
+  // ContentEditable / Lexical editor: guarantee empty before pasting, and verify exact non-concatenated text
+  const expectedNorm = normalizeName(text);
+  for (let pass = 0; pass < 2; pass++) {
+    const cleared = await clearContentEditableStrict(el);
+    if (!text) return cleared;
+    if (!cleared) continue;
 
-  if (!text) return;
+    let pasteAccepted = false;
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      el.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        })
+      );
+      await sleep(25);
+      if ((el.textContent || "").trim().length === 0) {
+        await sleep(55);
+      }
+      if ((el.textContent || "").trim().length > 0) {
+        pasteAccepted = true;
+      }
+    } catch {}
 
-  let pasteAccepted = false;
-  try {
-    const dt = new DataTransfer();
-    dt.setData("text/plain", text);
-    el.dispatchEvent(
-      new ClipboardEvent("paste", {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt,
-      })
-    );
-    await sleep(20);
-    if ((el.textContent || "").trim().length === 0) {
-      await sleep(45);
+    if (!pasteAccepted) {
+      document.execCommand("insertText", false, text);
+      await sleep(30);
     }
-    if ((el.textContent || "").trim().length > 0) {
-      pasteAccepted = true;
-    }
-  } catch {}
 
-  if (!pasteAccepted) {
-    document.execCommand("insertText", false, text);
-    await sleep(25);
+    const actualNorm = normalizeName(el.textContent || "");
+    if (actualNorm === expectedNorm || (expectedNorm && actualNorm.length <= expectedNorm.length + 6 && actualNorm.includes(expectedNorm))) {
+      return true;
+    }
   }
+  return normalizeName(el.textContent || "") === expectedNorm;
 }
 
 function findSearchBox() {
@@ -431,17 +485,35 @@ function findSearchBox() {
   }) || null;
 }
 
+function findChatRowElement(span) {
+  if (!span) return null;
+  const directRow = span.closest('[role="listitem"], [role="row"]');
+  if (directRow) return directRow;
+  let cur = span.parentElement;
+  while (cur && cur !== document.body && !cur.closest("#main")) {
+    const r = cur.getBoundingClientRect();
+    if (r.height >= 42 && r.height <= 180) {
+      if (cur.matches('[tabindex="-1"], [tabindex="0"], [role="button"], [role="gridcell"]')) {
+        return cur;
+      }
+    }
+    if (r.height > 180) break;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 function findVisibleChatSpan(groupName) {
   if (!normalizeName(groupName) || extractInviteCode(groupName)) return null;
 
   const rowPrimarySpans = new Map();
   const spans = Array.from(document.querySelectorAll(
-    '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results" i] span[title], #side [role="listitem"] span[title], #side [role="row"] span[title]'
+    '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results" i] span[title], #side [role="listitem"] span[title], #side [role="row"] span[title], #side [role="button"] span[title]'
   )).filter((s) => {
     if (!isVisible(s) || s.closest("#main")) return false;
     const title = (s.getAttribute("title") || "").trim();
-    if (!title || /^(All|Unread|Favourites|Favorites|Groups)$/i.test(title)) return false;
-    const row = s.closest('[role="listitem"], [role="row"], [tabindex="-1"]');
+    if (!title || /^(All|Unread|Favourites|Favorites|Groups|Chats|Contacts|Messages)$/i.test(title)) return false;
+    const row = findChatRowElement(s);
     if (row) {
       if (row.getBoundingClientRect().height < 42) return false;
       // Only consider the first/uppermost title span per chat row (skip message sender/preview spans)
@@ -470,48 +542,85 @@ function findVisibleChatSpan(groupName) {
 }
 
 function dispatchRealClick(target) {
-  if (!target) return;
-  let r = target.getBoundingClientRect();
-  if (r.top < 0 || r.bottom > (window.innerHeight || 1200)) {
-    try { target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
-    r = target.getBoundingClientRect();
-  }
+  if (!target || !target.isConnected) return;
+  try { target.scrollIntoView({ block: "center", inline: "nearest" }); } catch {}
+  const r = target.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return;
   const cx = Math.max(4, Math.round(r.left + Math.max(2, r.width / 2)));
   const cy = Math.max(4, Math.round(r.top + Math.max(2, r.height / 2)));
   const ptrOpts = { bubbles: true, cancelable: true, view: window, pointerId: 1, pointerType: "mouse", isPrimary: true, clientX: cx, clientY: cy, button: 0, buttons: 1 };
-  const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+  const mouseOpts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1, detail: 1, which: 1 };
   try {
     target.dispatchEvent(new PointerEvent("pointerover", ptrOpts));
     target.dispatchEvent(new PointerEvent("pointerdown", ptrOpts));
   } catch {}
   target.dispatchEvent(new MouseEvent("mouseover", mouseOpts));
   target.dispatchEvent(new MouseEvent("mousedown", mouseOpts));
-  try { target.focus?.(); } catch {}
   try { target.dispatchEvent(new PointerEvent("pointerup", { ...ptrOpts, buttons: 0 })); } catch {}
   target.dispatchEvent(new MouseEvent("mouseup", { ...mouseOpts, buttons: 0 }));
   target.dispatchEvent(new MouseEvent("click", { ...mouseOpts, buttons: 0 }));
-  if (typeof target.click === "function") target.click();
+}
+
+function clickChatViaMainWorld(groupName, strategyIdx = 0) {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.runtime?.sendMessage) return resolve({ ok: false });
+      chrome.runtime.sendMessage({ type: "WA_MAIN_CLICK_CHAT", groupName, strategyIdx }, (res) => {
+        if (chrome.runtime.lastError) return resolve({ ok: false });
+        resolve(res || { ok: false });
+      });
+    } catch {
+      resolve({ ok: false });
+    }
+  });
 }
 
 async function clickChatSpan(span, expectedName = "") {
-  const candidates = [];
-  const add = (el) => {
-    if (el && isVisible(el) && !el.closest("#main") && !candidates.includes(el)) candidates.push(el);
-  };
-  add(span.closest('[role="listitem"]'));
-  add(span.closest('[role="row"]'));
-  add(span.closest('[tabindex="-1"]'));
-  add(span.closest('[role="gridcell"]'));
-  add(span);
+  const targetName = expectedName || (span?.getAttribute("title") || "").trim();
 
-  for (let i = 0; i < candidates.length; i++) {
-    const target = candidates[i];
+  // Strategy 1: Execute click & React handler invocation in MAIN world with live DOM lookup each step
+  for (let sIdx = 0; sIdx < 4; sIdx++) {
+    const mainRes = await clickChatViaMainWorld(targetName, sIdx);
+    if (mainRes && mainRes.ok) {
+      const switched = await waitForFn(() => {
+        const cur = getActiveChatTitle();
+        if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
+        return cur || null;
+      }, sIdx === 0 ? 1100 : 850);
+      if (expectedName && switched) {
+        await sleep(60);
+        return switched;
+      }
+      if (!expectedName && switched) return switched;
+    }
+  }
+
+  // Strategy 2: Re-query fresh connected elements in isolated world (never click detached nodes)
+  const selectors = [
+    (s) => {
+      const row = findChatRowElement(s);
+      return row?.querySelector?.('[role="button"], button, a, [tabindex="0"], [role="gridcell"]') || null;
+    },
+    (s) => s.closest('[role="gridcell"]'),
+    (s) => s.closest('[role="row"]'),
+    (s) => s.closest('[role="button"], [tabindex="0"], [tabindex="-1"]'),
+    (s) => findChatRowElement(s),
+    (s) => s,
+  ];
+
+  const seen = new Set();
+  for (let i = 0; i < selectors.length; i++) {
+    const liveSpan = (targetName ? findVisibleChatSpan(targetName) : null) || (span?.isConnected ? span : null);
+    if (!liveSpan) break;
+    const target = selectors[i](liveSpan);
+    if (!target || !target.isConnected || !isVisible(target) || target.closest("#main") || seen.has(target)) continue;
+    seen.add(target);
     dispatchRealClick(target);
     const switched = await waitForFn(() => {
       const cur = getActiveChatTitle();
       if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
       return cur || null;
-    }, i === 0 ? 1400 : 850);
+    }, 850);
     if (expectedName && switched) {
       await sleep(60);
       return switched;
@@ -601,6 +710,86 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
   throw new Error("Timed out opening WhatsApp group from invite link.");
 }
 
+function getPrimaryVisibleChatTitles(limit = 6) {
+  const rowPrimarySpans = new Map();
+  const spans = Array.from(document.querySelectorAll(
+    '#pane-side [role="listitem"] span[title], #pane-side [role="row"] span[title], #pane-side span[title], #side [role="listitem"] span[title], #side [role="button"] span[title]'
+  )).filter((s) => {
+    if (!isVisible(s) || s.closest("#main")) return false;
+    const title = (s.getAttribute("title") || "").trim();
+    if (!title || /^(All|Unread|Favourites|Favorites|Groups|Chats|Contacts|Messages)$/i.test(title)) return false;
+    const row = findChatRowElement(s);
+    if (row) {
+      if (row.getBoundingClientRect().height < 42) return false;
+      const prev = rowPrimarySpans.get(row);
+      if (prev && prev !== s && s.getBoundingClientRect().top >= prev.getBoundingClientRect().top + 8) return false;
+      rowPrimarySpans.set(row, s);
+    }
+    return true;
+  });
+  return spans
+    .map((s) => (s.getAttribute("title") || "").trim())
+    .filter((t, i, arr) => t && arr.indexOf(t) === i)
+    .slice(0, limit);
+}
+
+function setSearchViaMainWorld(text) {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.runtime?.sendMessage) return resolve(false);
+      chrome.runtime.sendMessage({ type: "WA_MAIN_SET_SEARCH", text }, (res) => {
+        if (chrome.runtime.lastError) return resolve(false);
+        resolve(!!(res && res.ok));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function findSideSearchClearButton() {
+  const side = document.querySelector("#side") || document;
+  const btns = Array.from(side.querySelectorAll('button, [role="button"], [data-icon]')).filter((el) => {
+    if (!isVisible(el) || el.closest("#main")) return false;
+    const r = el.getBoundingClientRect();
+    if (r.top > 220 || r.width > 80) return false;
+    const meta = [
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("title") || "",
+      el.getAttribute("data-icon") || "",
+      el.querySelector("svg title")?.textContent || "",
+      el.querySelector("[data-icon]")?.getAttribute("data-icon") || "",
+    ].join(" ");
+    return /cancel search|clear|x-alt|ic-close|close-search|arrow-back|back/i.test(meta);
+  });
+  return btns[0] || null;
+}
+
+async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 1800) {
+  const isNativeInput = searchBox && (searchBox.tagName === "INPUT" || searchBox.tagName === "TEXTAREA");
+  if (isNativeInput) {
+    // Run MAIN-world value + _valueTracker update FIRST so isolated world doesn't desync React's tracker
+    const usedMain = await setSearchViaMainWorld(queryText);
+    if (usedMain) {
+      await sleep(180);
+      const m1 = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+      if (m1) return m1;
+    }
+  }
+
+  await setInputValue(searchBox, queryText);
+  await sleep(180);
+  let match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+  if (!match && !isNativeInput) {
+    const usedMain = await setSearchViaMainWorld(queryText);
+    if (usedMain) {
+      await sleep(200);
+      match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+    }
+  }
+  return match;
+}
+
 async function openGroupChat(groupName) {
   if (titleMatches(getActiveChatTitle(), groupName)) return getActiveChatTitle();
 
@@ -656,21 +845,20 @@ async function openGroupChat(groupName) {
     throw new Error(`WhatsApp search box not found (page inputs: ${allInputs}). Paste the WhatsApp Group Invite Link (https://chat.whatsapp.com/...) in Client Mapping to skip search!`);
   }
 
-  const clearButtons = Array.from(document.querySelectorAll(
-    '#side [aria-label*="Cancel search" i], #side [aria-label*="Clear" i], #side [data-icon="x-alt"], #side [data-icon="x"], #side [data-icon="back"], #side [data-icon="ic-close"]'
-  )).filter(isVisible);
-  if (clearButtons.length && (searchBox.value || searchBox.textContent || "").trim()) {
-    clearButtons[0].click();
+  const clearBtn = findSideSearchClearButton();
+  if (clearBtn && (searchBox.value || searchBox.textContent || "").trim()) {
+    clearBtn.click();
     await waitForFn(() => !((findSearchBox()?.value || findSearchBox()?.textContent || "").trim()) ? true : null, 450);
     searchBox = findSearchBox() || searchBox;
   }
   if ((searchBox.value || searchBox.textContent || "").trim()) {
+    await setSearchViaMainWorld("");
     await setInputValue(searchBox, "");
-    await sleep(40);
+    await sleep(60);
   }
 
   searchBox.click();
-  await sleep(30);
+  await sleep(40);
   if (
     document.activeElement &&
     (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
@@ -678,62 +866,12 @@ async function openGroupChat(groupName) {
   ) {
     searchBox = document.activeElement;
   }
-function getPrimaryVisibleChatTitles(limit = 6) {
-  const rowPrimarySpans = new Map();
-  const spans = Array.from(document.querySelectorAll(
-    '#pane-side [role="listitem"] span[title], #pane-side [role="row"] span[title], #pane-side span[title], #side [role="listitem"] span[title]'
-  )).filter((s) => {
-    if (!isVisible(s) || s.closest("#main")) return false;
-    const title = (s.getAttribute("title") || "").trim();
-    if (!title || /^(All|Unread|Favourites|Favorites|Groups)$/i.test(title)) return false;
-    const row = s.closest('[role="listitem"], [role="row"], [tabindex="-1"]');
-    if (row) {
-      if (row.getBoundingClientRect().height < 42) return false;
-      const prev = rowPrimarySpans.get(row);
-      if (prev && prev !== s && s.getBoundingClientRect().top >= prev.getBoundingClientRect().top + 8) return false;
-      rowPrimarySpans.set(row, s);
-    }
-    return true;
-  });
-  return spans
-    .map((s) => (s.getAttribute("title") || "").trim())
-    .filter((t, i, arr) => t && arr.indexOf(t) === i)
-    .slice(0, limit);
-}
 
-function setSearchViaMainWorld(text) {
-  return new Promise((resolve) => {
-    try {
-      if (!chrome?.runtime?.sendMessage) return resolve(false);
-      chrome.runtime.sendMessage({ type: "WA_MAIN_SET_SEARCH", text }, (res) => {
-        if (chrome.runtime.lastError) return resolve(false);
-        resolve(!!(res && res.ok));
-      });
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 1500) {
-  await setInputValue(searchBox, queryText);
-  await sleep(160);
-  let match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
-  if (!match) {
-    const usedMain = await setSearchViaMainWorld(queryText);
-    if (usedMain) {
-      await sleep(180);
-      match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
-    }
-  }
-  return match;
-}
-
-  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 1400);
+  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 1800);
   if (!match) {
     const shortQuery = groupName.split(/<>|:/)[0].trim();
     if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
-      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 1600);
+      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 2000);
     }
   }
   if (!match) {
@@ -749,7 +887,7 @@ async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs =
     active = await clickChatSpan(match, groupName);
   }
   if (!titleMatches(active, groupName) && searchBox && titleMatches(matchedTitle, groupName)) {
-    // Keyboard navigation fallback if search list didn't respond to synthetic pointer click
+    // Keyboard navigation fallback if search list didn't respond to pointer click
     searchBox.focus();
     searchBox.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40, bubbles: true }));
     await sleep(80);
@@ -908,7 +1046,64 @@ function dataUrlToFile(dataUrl, filename) {
   return new File([arr], filename, { type: mime });
 }
 
+function findMediaPreviewCloseButton() {
+  const btns = Array.from(document.querySelectorAll(
+    'button, [role="button"], [data-icon="x"], [data-icon="x-viewer"], [data-icon="ic-close"]'
+  )).filter((el) => isVisible(el) && !el.closest("#side") && !el.closest("#main footer"));
+  for (const el of btns) {
+    const btn = el.closest('button, [role="button"]') || el;
+    const meta = [
+      btn.getAttribute("aria-label") || "",
+      btn.getAttribute("title") || "",
+      btn.getAttribute("data-icon") || "",
+      btn.querySelector("svg title")?.textContent || "",
+      btn.querySelector("[data-icon]")?.getAttribute("data-icon") || "",
+    ].join(" ");
+    if (/close|x-viewer|ic-close|discard|cancel/i.test(meta)) {
+      const r = btn.getBoundingClientRect();
+      if (r.top < 260 && r.left > (window.innerWidth * 0.2)) return btn;
+    }
+  }
+  return null;
+}
+
+async function closeMediaPreviewIfOpen() {
+  if (!isMediaPreviewOpen()) return true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const closeBtn = findMediaPreviewCloseButton();
+    if (closeBtn) {
+      closeBtn.click();
+    } else {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+    }
+    const closed = await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 900);
+    if (closed) return true;
+    const discardModal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(isVisible);
+    if (discardModal) {
+      const discardBtn = Array.from(discardModal.querySelectorAll('button, [role="button"]'))
+        .find((b) => /discard|close|yes|ok/i.test((b.textContent || "").trim()));
+      if (discardBtn) {
+        discardBtn.click();
+        const closedAfterModal = await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 900);
+        if (closedAfterModal) return true;
+      }
+    }
+  }
+  return !isMediaPreviewOpen();
+}
+
+async function discardStagedPreview() {
+  window.__waLastStage = null;
+  const closed = await closeMediaPreviewIfOpen();
+  return { ok: true, closed };
+}
+
 async function attachImagesToWhatsApp(images) {
+  if (isMediaPreviewOpen()) {
+    const closed = await closeMediaPreviewIfOpen();
+    if (!closed) return false;
+  }
+
   const dt = new DataTransfer();
   let hasVideo = false;
   images.forEach((imgDataUrl, idx) => {
@@ -931,25 +1126,24 @@ async function attachImagesToWhatsApp(images) {
   });
 
   // Way 1: Try Attach -> Photos & Videos input FIRST with strict label/sticker exclusion,
-  // and ONLY accept preview if it opens real Media Preview (caption box / Send controls).
+  // waiting patiently in background tabs before touching input/paste so we NEVER upload twice.
   const beforeInputs = Array.from(document.querySelectorAll('input[type="file"]'));
   const attachBtn = findAttachButton();
   if (attachBtn) {
     attachBtn.click();
-    await sleep(40);
+    await sleep(60);
   }
 
   const fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
   if (fileInput) {
     fileInput.files = dt.files;
-    // Dispatch 'change' first; only synthesize 'input' if preview did not open (never trigger dual upload)
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    let opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 2200);
-    if (!opened) {
+    let opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 9000 : 4500);
+    if (!opened && !isMediaPreviewOpen()) {
       fileInput.dispatchEvent(new Event("input", { bubbles: true }));
       opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 8000 : 3000);
     }
-    if (opened) return true;
+    if (opened || isMediaPreviewOpen()) return true;
     // Close attach menu cleanly if it stayed open
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
     await sleep(150);
@@ -969,8 +1163,8 @@ async function attachImagesToWhatsApp(images) {
           clipboardData: dt,
         })
       );
-      const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 2200);
-      if (opened) return true;
+      const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 3000);
+      if (opened || isMediaPreviewOpen()) return true;
     } catch {}
   }
 
@@ -982,8 +1176,8 @@ async function attachImagesToWhatsApp(images) {
     dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
     dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
     dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() ? true : null), hasVideo ? 6000 : 2200);
-    if (opened) return true;
+    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 6000 : 3000);
+    if (opened || isMediaPreviewOpen()) return true;
   } catch {}
 
   return isMediaPreviewOpen();
@@ -1008,15 +1202,22 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig = "") {
   const key = makeWaSendKey(chatTitle, message, mediaSig);
   const now = Date.now();
   const prev = map.get(key);
-  if (prev && now - prev < 25000) {
+  if (prev && now - prev < 90000) {
     return { blocked: true, reason: "Guardrail: identical message already sent in this WhatsApp chat seconds ago." };
+  }
+  if (mediaSig) {
+    const mediaKey = `${normalizeName(chatTitle)}||MEDIA||${String(mediaSig).slice(0, 96)}`;
+    const prevMedia = map.get(mediaKey);
+    if (prevMedia && now - prevMedia < 60000) {
+      return { blocked: true, reason: "Guardrail: identical media attachment was already sent to this WhatsApp chat seconds ago." };
+    }
   }
   const msgNorm = normalizeName(message);
   if (msgNorm.length >= 12) {
     const bareKey = makeWaSendKey(chatTitle, message, "");
     const barePrev = map.get(bareKey);
     const recentOuts = getLastOutgoingTexts(2);
-    if (barePrev && now - barePrev < 20000 && recentOuts.some((txt) => txt.includes(msgNorm))) {
+    if (barePrev && now - barePrev < 45000 && recentOuts.some((txt) => txt.includes(msgNorm))) {
       return { blocked: true, reason: "Guardrail: matching outgoing bubble is already present in this WhatsApp chat." };
     }
   }
@@ -1028,9 +1229,12 @@ function commitOutgoingGuardRecord(chatTitle, message, mediaSig = "") {
   const now = Date.now();
   map.set(makeWaSendKey(chatTitle, message, mediaSig), now);
   map.set(makeWaSendKey(chatTitle, message, ""), now);
-  if (map.size > 100) {
+  if (mediaSig) {
+    map.set(`${normalizeName(chatTitle)}||MEDIA||${String(mediaSig).slice(0, 96)}`, now);
+  }
+  if (map.size > 150) {
     for (const [k, t] of map.entries()) {
-      if (now - t > 180000) map.delete(k);
+      if (now - t > 300000) map.delete(k);
     }
   }
 }
@@ -1069,12 +1273,28 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       };
     }
 
+    const effSig = media_sig || (images && images[0] ? String(images[0]).slice(0, 64) : "");
+    const titlePre = resolvedTitle || getActiveChatTitle();
+    const preDupCheck = checkAndRecordOutgoingGuard(titlePre, message, effSig);
+    if (preDupCheck.blocked) {
+      await closeMediaPreviewIfOpen();
+      return { ok: false, duplicateBlocked: true, error: preDupCheck.reason };
+    }
+
+    // Ensure no leftover Media Preview from a cancelled/previous alert stays open
+    const previewCleared = await closeMediaPreviewIfOpen();
+    if (!previewCleared) {
+      return {
+        ok: false,
+        error: "Previous WhatsApp Media Preview is still open — close it in WhatsApp before staging the next alert.",
+        ui_report: analyseWhatsAppUI(),
+      };
+    }
+
     const msgBox = await waitForFn(findFooterComposer, 6000);
     if (!msgBox) {
       return { ok: false, error: "WhatsApp message compose box not found", ui_report: analyseWhatsAppUI() };
     }
-
-    const effSig = media_sig || (images && images[0] ? String(images[0]).slice(0, 64) : "");
 
     if (images && images.length > 0) {
       const hasVideo = images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
@@ -1097,12 +1317,26 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       }
 
       if (message) {
-        await setInputValue(capBox, message);
+        const capOk = await setInputValue(capBox, message);
+        if (!capOk) {
+          await closeMediaPreviewIfOpen();
+          return {
+            ok: false,
+            error: "Aborted staging: could not cleanly set caption without duplicating/concatenating text in WhatsApp.",
+            ui_report: analyseWhatsAppUI(),
+          };
+        }
         await sleep(25);
       }
 
       const titleAfter = resolvedTitle || getActiveChatTitle();
       if (code && titleAfter) saveInviteTitle(code, titleAfter);
+
+      const dupCheck = checkAndRecordOutgoingGuard(titleAfter, message, effSig);
+      if (dupCheck.blocked) {
+        await closeMediaPreviewIfOpen();
+        return { ok: false, duplicateBlocked: true, error: dupCheck.reason };
+      }
 
       if (action === "stage") {
         const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 3500 : 800);
@@ -1118,11 +1352,6 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
         };
       }
 
-      const dupCheck = checkAndRecordOutgoingGuard(titleAfter, message, effSig);
-      if (dupCheck.blocked) {
-        return { ok: false, duplicateBlocked: true, error: dupCheck.reason };
-      }
-
       const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 12000 : 4500);
 
       if (!sendMediaBtn) {
@@ -1132,15 +1361,33 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: analyseWhatsAppUI(),
         };
       }
+      const outBefore = document.querySelectorAll('#main .message-out').length;
       commitOutgoingGuardRecord(titleAfter, message, effSig);
       sendMediaBtn.click();
-      await sleep(1000);
+      await waitForFn(
+        () => (!isMediaPreviewOpen() || document.querySelectorAll('#main .message-out').length > outBefore ? true : null),
+        3500
+      );
+      if (isMediaPreviewOpen() && document.querySelectorAll('#main .message-out').length <= outBefore) {
+        return {
+          ok: false,
+          error: "WhatsApp Media Preview did not close after Send — inspect WhatsApp tab before retrying.",
+          ui_report: analyseWhatsAppUI(),
+        };
+      }
       return { ok: true, sent_with_media: images.length, resolved_title: titleAfter };
     }
 
     // Text-only message: paste ONCE into #main footer composer
     if (message) {
-      await setInputValue(msgBox, message);
+      const msgOk = await setInputValue(msgBox, message);
+      if (!msgOk) {
+        return {
+          ok: false,
+          error: "Aborted: could not cleanly set message text without concatenating.",
+          ui_report: analyseWhatsAppUI(),
+        };
+      }
       await sleep(25);
     }
 
@@ -1229,12 +1476,23 @@ async function confirmStagedSend(opts = {}) {
     }
 
     if (sendBtn) {
+      const outBefore = document.querySelectorAll('#main .message-out').length;
       if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
       commitOutgoingGuardRecord(title, effMsg, effSig);
       sendBtn.click();
-      await sleep(120);
+      await sleep(150);
       if (previewOpen) {
-        await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 1000);
+        await waitForFn(
+          () => (!isMediaPreviewOpen() || document.querySelectorAll('#main .message-out').length > outBefore ? true : null),
+          3200
+        );
+        if (isMediaPreviewOpen() && document.querySelectorAll('#main .message-out').length <= outBefore) {
+          return {
+            ok: false,
+            error: "WhatsApp Media Preview did not close after clicking Send — inspect WhatsApp tab (and click Already Sent Manually if it already went out).",
+            ui_report: analyseWhatsAppUI(),
+          };
+        }
       }
       return { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title };
     }
@@ -1289,6 +1547,7 @@ async function confirmStagedSend(opts = {}) {
     analyseWhatsAppWithAttachProbe,
     analyseWhatsAppUI,
     tryOpenCachedChat,
+    discardStagedPreview,
     execSend,
     confirmStagedSend,
   };
@@ -1302,6 +1561,12 @@ async function confirmStagedSend(opts = {}) {
       if (msg.type === "WA_CHECK_STATUS") {
         sendResponse(api.getStatus());
         return false;
+      }
+      if (msg.type === "WA_DISCARD_STAGE") {
+        api.discardStagedPreview()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
       }
       if (msg.type === "WA_ANALYSE_UI") {
         api.analyseWhatsAppWithAttachProbe()

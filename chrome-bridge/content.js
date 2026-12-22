@@ -105,6 +105,8 @@ if (!window.__cautioBridgeContentInstalled) {
       forward({ type: "WA_OPEN_TAB" });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_SEND") {
       forward({ type: "WA_SEND", payload: event.data.payload });
+    } else if (event.data.type === "CAUTIO_BRIDGE_WA_DISCARD") {
+      forward({ type: "WA_DISCARD" });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {
       forward({ type: "WA_ANALYSE" });
     } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {

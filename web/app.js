@@ -291,7 +291,16 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.1";
+const REQUIRED_BRIDGE_VERSION = "1.8.3";
+function compareSemver(a, b) {
+  const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
 const _bridgePending = new Map();
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
@@ -508,7 +517,7 @@ function getSendDedupeKeys(postParams) {
   };
 }
 
-function wasRecentlySentDuplicate(postParams, windowMs = 60000) {
+function wasRecentlySentDuplicate(postParams, windowMs = 180000) {
   const { alertKey, fpKey } = getSendDedupeKeys(postParams);
   if (alertKey && state.sentAlertKeys.has(alertKey)) {
     return "This exact alert was already sent in this session.";
@@ -814,7 +823,9 @@ async function refreshHealth() {
         box.innerHTML = "<strong>Chrome Bridge Active:</strong> Cross-profile CRM & WhatsApp bridging ready (or paste <code>cautio_token</code> below).";
       }
       const curWaVer = state.connections?.whatsapp?.wa_ver || "";
-      if (((state.bridgeVersion && state.bridgeVersion !== REQUIRED_BRIDGE_VERSION) || (curWaVer && curWaVer !== REQUIRED_BRIDGE_VERSION)) && !state._warnedStaleBridge) {
+      const outdatedBridge = state.bridgeVersion && compareSemver(state.bridgeVersion, REQUIRED_BRIDGE_VERSION) < 0;
+      const outdatedWa = curWaVer && compareSemver(curWaVer, REQUIRED_BRIDGE_VERSION) < 0;
+      if ((outdatedBridge || outdatedWa) && !state._warnedStaleBridge) {
         state._warnedStaleBridge = true;
         toast(`Chrome Bridge update ready (${curWaVer || state.bridgeVersion || "old"} -> ${REQUIRED_BRIDGE_VERSION}): click Reload (↻) in chrome://extensions & refresh tabs once.`, "warn");
       }
@@ -3541,7 +3552,7 @@ function bindUI() {
   };
 
   // WhatsApp Staged Confirmation Modal
-  const closeWaConfirm = () => {
+  const closeWaConfirm = (discardRemote = false) => {
     state.pendingWaConfirm = null;
     const vidEl = $("wa-confirm-video");
     if (vidEl) {
@@ -3549,9 +3560,12 @@ function bindUI() {
       vidEl.removeAttribute("src");
     }
     $("modal-wa-confirm").classList.add("hidden");
+    if (discardRemote && state.bridgeAvailable) {
+      bridgeCall("CAUTIO_BRIDGE_WA_DISCARD", {}, 4000).catch(() => {});
+    }
   };
-  $("btn-wa-confirm-close").onclick = closeWaConfirm;
-  $("btn-wa-confirm-cancel").onclick = closeWaConfirm;
+  $("btn-wa-confirm-close").onclick = () => closeWaConfirm(true);
+  $("btn-wa-confirm-cancel").onclick = () => closeWaConfirm(true);
   $("btn-wa-confirm-send").onclick = async () => {
     const pending = state.pendingWaConfirm;
     if (!pending || state.waConfirmInFlight) return;
