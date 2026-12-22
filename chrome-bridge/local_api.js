@@ -14,9 +14,9 @@ const DEFAULT_SETTINGS = {
 };
 
 const DEFAULT_MESSAGES = {
-  default_mention: "@Team",
+  default_mention: "*@Team*",
   alert_messages: {
-    phone_call: "Vehicle no- {vehicle} {mention} The driver's on a call while driving. Requesting you to address this immediately.",
+    phone_call: "Vehicle no- {vehicle} {mention}  -We noticed some phone activity from the driver’s end. Kindly ask them to avoid during the trip",
     phone_call_gentle: "Vehicle no- {vehicle} {mention} Gentle reminder: The driver's on a call while driving. Requesting you to address this immediately.",
     phone_call_activity: "Vehicle no- {vehicle} {mention} We noticed some phone activity from the driver's end. Kindly ask them to avoid calls during the trip.",
     phone_call_caution: "Vehicle no- {vehicle} {mention} Caution: The driver is using a mobile while driving. Please follow up and take necessary action.",
@@ -232,7 +232,7 @@ async function upsertClientMap(crmName, mapping) {
     org_id: cleanOrgId,
     whatsapp_group: rawGroup,
     whatsapp_link: rawLink,
-    mention: String(mapping.mention || "@Team").trim(),
+    mention: ensureBoldTeamMention(String(mapping.mention || "*@Team*").trim()),
   };
   await storageSet({ cautio_clients: clients });
   await cloudSet("clients", clients);
@@ -257,6 +257,10 @@ function findClientMapping(clients, crmName) {
 
 const LEGACY_STATUS_RE = /(?:Vehicles are active \(\{running\} running|Fleet update:\s*Vehicle is active)/i;
 
+function ensureBoldTeamMention(text) {
+  return String(text || "").replace(/(?<!\*)(@(?:Team|TEAM))\b(?!\*)/g, "*$1*");
+}
+
 function mergeTemplatesClean(localObj, remoteObj) {
   const loc = localObj && typeof localObj === "object" ? localObj : {};
   const rem = remoteObj && typeof remoteObj === "object" ? remoteObj : {};
@@ -271,7 +275,7 @@ function mergeTemplatesClean(localObj, remoteObj) {
     }
   }
   return {
-    default_mention: rem.default_mention || loc.default_mention || DEFAULT_MESSAGES.default_mention,
+    default_mention: ensureBoldTeamMention(rem.default_mention || loc.default_mention || DEFAULT_MESSAGES.default_mention),
     alert_messages: {
       ...DEFAULT_MESSAGES.alert_messages,
       ...(loc.alert_messages || {}),
@@ -318,12 +322,12 @@ function renderTemplate(msgs, category, key, vars) {
   const pool = msgs[category] || {};
   const tpl = pool[key] || pool.generic || "";
   const ctx = {
-    mention: msgs.default_mention || "@Team",
+    mention: ensureBoldTeamMention(msgs.default_mention || "*@Team*"),
     ...vars,
   };
   if (ctx.vehicle === undefined && ctx.vehicle_number !== undefined) ctx.vehicle = ctx.vehicle_number;
   if (ctx.vehicle_number === undefined && ctx.vehicle !== undefined) ctx.vehicle_number = ctx.vehicle;
-  let rendered = String(tpl).replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m)).trim();
+  let rendered = ensureBoldTeamMention(String(tpl).replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m)).trim());
   if (category === "status_messages") {
     rendered = rendered.replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active");
   }
@@ -609,7 +613,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const cleanId = cleanOrgId(orgId);
     const orgFilter = orgFilterParam(orgId);
     const msgs = await getMessages();
-    const mention = mapping.mention || msgs.default_mention || "@Team";
+    const mention = ensureBoldTeamMention(mapping.mention || msgs.default_mention || "*@Team*");
 
     const atRaw = url.searchParams.get("alert_types");
     const activeAlertTypes = atRaw === null

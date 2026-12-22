@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.3";
+const WA_CONTENT_VERSION = "1.8.6";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -125,6 +125,15 @@ function matchTitleScore(actual, target) {
   const targetPrefix = normalizeName(target.split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
   if (targetPrefix.length >= 6 && (ca === targetPrefix || ca.startsWith(targetPrefix))) {
     return 70;
+  }
+  const actualPrefix = normalizeName(String(actual || "").split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+  if (
+    actualPrefix.length >= 9 &&
+    /[<>:]|cautio/i.test(String(actual || "")) &&
+    /[<>:]|cautio/i.test(String(target || "")) &&
+    targetPrefix.startsWith(actualPrefix)
+  ) {
+    return 68;
   }
   return 0;
 }
@@ -586,7 +595,7 @@ async function clickChatSpan(span, expectedName = "") {
         const cur = getActiveChatTitle();
         if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
         return cur || null;
-      }, sIdx === 0 ? 1100 : 850);
+      }, sIdx === 0 || sIdx === 2 ? 1400 : 1000);
       if (expectedName && switched) {
         await sleep(60);
         return switched;
@@ -599,7 +608,7 @@ async function clickChatSpan(span, expectedName = "") {
   const selectors = [
     (s) => {
       const row = findChatRowElement(s);
-      return row?.querySelector?.('[role="button"], button, a, [tabindex="0"], [role="gridcell"]') || null;
+      return row?.querySelector?.('[role="button"], button, [tabindex="0"], [role="gridcell"]') || null;
     },
     (s) => s.closest('[role="gridcell"]'),
     (s) => s.closest('[role="row"]'),
@@ -635,16 +644,26 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
   if (!st.connected) return { ok: false, opened: false, state: st.state };
 
   const stored = loadInviteMap();
+  const seen = new Set();
   const candidates = [cached_title, invite_code ? stored[invite_code] : "", group_name]
     .map((x) => String(x || "").trim())
-    .filter((x) => x && !extractInviteCode(x));
+    .filter((x) => {
+      if (!x || extractInviteCode(x)) return false;
+      const k = normalizeName(x);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
 
   const current = getActiveChatTitle();
   for (const cand of candidates) {
     if (titleMatches(current, cand)) {
+      if (invite_code && current) saveInviteTitle(invite_code, current);
       return { ok: true, opened: true, title: current };
     }
   }
+
+  await closeMediaPreviewIfOpen();
 
   for (const cand of candidates) {
     const span = findVisibleChatSpan(cand);
@@ -655,6 +674,17 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
         return { ok: true, opened: true, title: openedTitle };
       }
     }
+  }
+
+  // Search WhatsApp sidebar silently in the background before resorting to accept?code= navigation
+  for (const cand of candidates) {
+    try {
+      const openedTitle = await openGroupChat(cand);
+      if (titleMatches(openedTitle, cand)) {
+        if (invite_code && openedTitle) saveInviteTitle(invite_code, openedTitle);
+        return { ok: true, opened: true, title: openedTitle };
+      }
+    } catch {}
   }
 
   return { ok: false, opened: false };
@@ -765,25 +795,44 @@ function findSideSearchClearButton() {
   return btns[0] || null;
 }
 
-async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 1800) {
+async function findChatByScrollingPane(groupName) {
+  const direct = findVisibleChatSpan(groupName);
+  if (direct) return direct;
+  const pane = document.querySelector("#pane-side");
+  if (!pane || pane.scrollHeight <= pane.clientHeight + 20) return null;
+  const origTop = pane.scrollTop;
+  const step = Math.max(280, Math.floor((pane.clientHeight || 500) * 0.8));
+  const maxTop = Math.min(pane.scrollHeight, 3200);
+  let steps = 0;
+  for (let top = 0; top <= maxTop && steps < 5; top += step, steps++) {
+    pane.scrollTop = top;
+    await sleep(90);
+    const hit = findVisibleChatSpan(groupName);
+    if (hit) return hit;
+  }
+  pane.scrollTop = origTop;
+  return null;
+}
+
+async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 2600) {
   const isNativeInput = searchBox && (searchBox.tagName === "INPUT" || searchBox.tagName === "TEXTAREA");
   if (isNativeInput) {
     // Run MAIN-world value + _valueTracker update FIRST so isolated world doesn't desync React's tracker
     const usedMain = await setSearchViaMainWorld(queryText);
     if (usedMain) {
-      await sleep(180);
+      await sleep(220);
       const m1 = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
       if (m1) return m1;
     }
   }
 
   await setInputValue(searchBox, queryText);
-  await sleep(180);
+  await sleep(220);
   let match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
   if (!match && !isNativeInput) {
     const usedMain = await setSearchViaMainWorld(queryText);
     if (usedMain) {
-      await sleep(200);
+      await sleep(220);
       match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
     }
   }
@@ -867,12 +916,31 @@ async function openGroupChat(groupName) {
     searchBox = document.activeElement;
   }
 
-  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 1800);
+  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 2800);
   if (!match) {
     const shortQuery = groupName.split(/<>|:/)[0].trim();
     if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
-      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 2000);
+      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 2400);
     }
+    if (!match) {
+      const words = shortQuery.split(/\s+/).filter(Boolean);
+      const twoWordQuery = words.length >= 3 ? words.slice(0, 2).join(" ") : "";
+      if (twoWordQuery.length >= 7 && normalizeName(twoWordQuery) !== normalizeName(shortQuery)) {
+        match = await applySearchQueryAndFind(searchBox, twoWordQuery, groupName, 2200);
+      }
+    }
+  }
+  if (!match) {
+    const clr = findSideSearchClearButton();
+    if (clr) {
+      clr.click();
+      await sleep(150);
+    } else if (searchBox) {
+      await setSearchViaMainWorld("");
+      await setInputValue(searchBox, "");
+      await sleep(150);
+    }
+    match = await findChatByScrollingPane(groupName);
   }
   if (!match) {
     const visibleTitles = getPrimaryVisibleChatTitles(6);
@@ -1098,6 +1166,16 @@ async function discardStagedPreview() {
   return { ok: true, closed };
 }
 
+async function prepareForBackgroundNav() {
+  window.__waLastStage = null;
+  await closeMediaPreviewIfOpen();
+  const composer = findFooterComposer();
+  if (composer && (composer.textContent || "").trim()) {
+    await clearContentEditableStrict(composer);
+  }
+  return { ok: true };
+}
+
 async function attachImagesToWhatsApp(images) {
   if (isMediaPreviewOpen()) {
     const closed = await closeMediaPreviewIfOpen();
@@ -1240,6 +1318,9 @@ function commitOutgoingGuardRecord(chatTitle, message, mediaSig = "") {
 }
 
 async function execSend({ group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, media_sig = "", action = "send" }) {
+  if (message) {
+    message = String(message).replace(/(?<!\*)(@(?:Team|TEAM))\b(?!\*)/g, "*$1*");
+  }
   if (window.__waExecBusy) {
     return { ok: false, busy: true, error: "WhatsApp tab is busy with another send — please wait a second." };
   }
@@ -1548,6 +1629,7 @@ async function confirmStagedSend(opts = {}) {
     analyseWhatsAppUI,
     tryOpenCachedChat,
     discardStagedPreview,
+    prepareForBackgroundNav,
     execSend,
     confirmStagedSend,
   };
@@ -1564,6 +1646,12 @@ async function confirmStagedSend(opts = {}) {
       }
       if (msg.type === "WA_DISCARD_STAGE") {
         api.discardStagedPreview()
+          .then(sendResponse)
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+      }
+      if (msg.type === "WA_PREPARE_NAVIGATE") {
+        api.prepareForBackgroundNav()
           .then(sendResponse)
           .catch((err) => sendResponse({ ok: false, error: String(err) }));
         return true;

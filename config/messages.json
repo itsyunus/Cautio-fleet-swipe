@@ -1,7 +1,7 @@
 {
-  "default_mention": "@Team",
+  "default_mention": "*@Team*",
   "alert_messages": {
-    "phone_call": "Vehicle no- {vehicle} {mention} The driver's on a call while driving. Requesting you to address this immediately.",
+    "phone_call": "Vehicle no- {vehicle} {mention}  -We noticed some phone activity from the driver’s end. Kindly ask them to avoid during the trip",
     "phone_call_gentle": "Vehicle no- {vehicle} {mention} Gentle reminder: The driver's on a call while driving. Requesting you to address this immediately.",
     "phone_call_activity": "Vehicle no- {vehicle} {mention} We noticed some phone activity from the driver's end. Kindly ask them to avoid calls during the trip.",
     "phone_call_caution": "Vehicle no- {vehicle} {mention} Caution: The driver is using a mobile while driving. Please follow up and take necessary action.",

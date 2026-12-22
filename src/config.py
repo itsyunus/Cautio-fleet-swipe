@@ -47,6 +47,14 @@ class SafeFormatDict(dict):
         return "{" + key + "}"
 
 
+_UNBOLDED_TEAM_RE = re.compile(r"(?<!\*)(@(?:Team|TEAM))\b(?!\*)")
+
+
+def ensure_bold_team_mention(text: str) -> str:
+    """Wrap bare @Team / @TEAM mentions in WhatsApp bold asterisks (*@Team*)."""
+    return _UNBOLDED_TEAM_RE.sub(r"*\1*", str(text or ""))
+
+
 class ConfigStore:
     """Thread-safe persistent store for configs, templates, and dry-run logs."""
 
@@ -73,7 +81,7 @@ class ConfigStore:
     _outbox_path = os.path.join(DATA_DIR, "outbox_log.json")
     _LEGACY_STATUS_RE = re.compile(r"(?:Vehicles are active \(\{running\} running|Fleet update:\s*Vehicle is active)", re.IGNORECASE)
     _DEFAULT_ALERT_MESSAGES = {
-        "phone_call": "Vehicle no- {vehicle} {mention} The driver's on a call while driving. Requesting you to address this immediately.",
+        "phone_call": "Vehicle no- {vehicle} {mention}  -We noticed some phone activity from the driver’s end. Kindly ask them to avoid during the trip",
         "phone_call_gentle": "Vehicle no- {vehicle} {mention} Gentle reminder: The driver's on a call while driving. Requesting you to address this immediately.",
         "phone_call_activity": "Vehicle no- {vehicle} {mention} We noticed some phone activity from the driver's end. Kindly ask them to avoid calls during the trip.",
         "phone_call_caution": "Vehicle no- {vehicle} {mention} Caution: The driver is using a mobile while driving. Please follow up and take necessary action.",
@@ -213,7 +221,7 @@ class ConfigStore:
                 "org_id": clean_org_id,
                 "whatsapp_group": raw_group,
                 "whatsapp_link": raw_link,
-                "mention": (mapping.get("mention") or "@Team").strip(),
+                "mention": ensure_bold_team_mention((mapping.get("mention") or "*@Team*").strip()),
             }
             _save_json(cls._clients_path, data)
             cls._cloud_set("clients", clients)
@@ -235,7 +243,7 @@ class ConfigStore:
                     "org_id": org_id,
                     "whatsapp_group": str(v.get("whatsapp_group") or "").strip(),
                     "whatsapp_link": str(v.get("whatsapp_link") or "").strip(),
-                    "mention": str(v.get("mention") or "@Team").strip(),
+                    "mention": ensure_bold_team_mention(str(v.get("mention") or "*@Team*").strip()),
                 }
                 count += 1
             data = _load_json(cls._clients_path, {"clients": {}})
@@ -288,7 +296,7 @@ class ConfigStore:
     def get_messages(cls) -> dict:
         with cls._lock:
             local = _load_json(cls._messages_path, {
-                "default_mention": "@Team",
+                "default_mention": "*@Team*",
                 "alert_messages": dict(cls._DEFAULT_ALERT_MESSAGES),
                 "status_messages": dict(cls._DEFAULT_STATUS_MESSAGES),
             })
@@ -303,13 +311,18 @@ class ConfigStore:
                 remote = cls._cloud_get("templates")
                 if isinstance(remote, dict) and remote:
                     merged = {
-                        "default_mention": remote.get("default_mention") or local.get("default_mention", "@Team"),
+                        "default_mention": remote.get("default_mention") or local.get("default_mention", "*@Team*"),
                         "alert_messages": {**base_alerts, **(remote.get("alert_messages") or {})},
                         "status_messages": {**base_status, **(remote.get("status_messages") or {})},
                     }
                     local = merged
+            norm_mention = ensure_bold_team_mention(local.get("default_mention") or "*@Team*")
+            if norm_mention != local.get("default_mention"):
+                local["default_mention"] = norm_mention
+                cleaned = True
+            else:
+                cleaned = False
             status_msgs = {**cls._DEFAULT_STATUS_MESSAGES, **(local.get("status_messages") or {})}
-            cleaned = False
             for k in ("all_clear", "alerts_summary"):
                 if cls._LEGACY_STATUS_RE.search(str(status_msgs.get(k) or "")):
                     status_msgs[k] = cls._DEFAULT_STATUS_MESSAGES[k]
@@ -326,7 +339,7 @@ class ConfigStore:
         with cls._lock:
             current = cls.get_messages()
             if "default_mention" in payload:
-                current["default_mention"] = payload["default_mention"]
+                current["default_mention"] = ensure_bold_team_mention(payload["default_mention"])
             if "alert_messages" in payload and isinstance(payload["alert_messages"], dict):
                 current.setdefault("alert_messages", {}).update(payload["alert_messages"])
             if "status_messages" in payload and isinstance(payload["status_messages"], dict):
@@ -341,14 +354,14 @@ class ConfigStore:
         pool = msgs.get(category, {})
         template = pool.get(key) or pool.get("generic", "")
         ctx = SafeFormatDict({
-            "mention": msgs.get("default_mention", "@Team"),
+            "mention": ensure_bold_team_mention(msgs.get("default_mention", "*@Team*")),
             **{k: ("" if v is None else v) for k, v in variables.items()},
         })
         if "vehicle" not in ctx and "vehicle_number" in ctx:
             ctx["vehicle"] = ctx["vehicle_number"]
         if "vehicle_number" not in ctx and "vehicle" in ctx:
             ctx["vehicle_number"] = ctx["vehicle"]
-        rendered = template.format_map(ctx).strip()
+        rendered = ensure_bold_team_mention(template.format_map(ctx).strip())
         if category == "status_messages":
             rendered = re.sub(r"\b1\s+Vehicles\s+are\s+active\b", "1 Vehicle is active", rendered)
         return rendered

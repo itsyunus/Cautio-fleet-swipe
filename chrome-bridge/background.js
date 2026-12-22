@@ -8,7 +8,50 @@ const PEER_ID = `chrome_${Math.random().toString(36).slice(2, 10)}`;
 let loopRunning = false;
 let localBackoffMs = 3000;
 let cachedCrm = { has_crm: false, crm_user: null, checkedAt: 0 };
+const INVITE_CACHE_STORAGE_KEY = "cautio_wa_invite_title_cache_v1";
 const inviteTitleCache = {};
+let inviteTitleCacheLoaded = false;
+
+async function ensureInviteTitleCacheLoaded() {
+  if (inviteTitleCacheLoaded) return;
+  inviteTitleCacheLoaded = true;
+  try {
+    const res = await chrome.storage?.local?.get?.(INVITE_CACHE_STORAGE_KEY);
+    const saved = res && res[INVITE_CACHE_STORAGE_KEY];
+    if (saved && typeof saved === "object") {
+      Object.assign(inviteTitleCache, saved);
+    }
+  } catch {}
+}
+
+function persistInviteTitle(code, title) {
+  if (!code || !title) return;
+  inviteTitleCache[code] = title;
+  try {
+    chrome.storage?.local?.set?.({ [INVITE_CACHE_STORAGE_KEY]: inviteTitleCache }).catch?.(() => {});
+  } catch {}
+}
+
+async function prepareWaTabForBackgroundNav(tabId) {
+  if (!tabId) return;
+  await sendTabMessage(tabId, { type: "WA_PREPARE_NAVIGATE" }).catch(() => {});
+  if (chrome.scripting?.executeScript) {
+    await chrome.scripting
+      .executeScript({ target: { tabId }, world: "MAIN", files: ["wa_unload_guard.js"] })
+      .catch(() => {});
+    await chrome.scripting
+      .executeScript({
+        target: { tabId },
+        world: "MAIN",
+        func: () => {
+          window.__cautioSuppressUnload = true;
+          try { window.onbeforeunload = null; } catch {}
+        },
+      })
+      .catch(() => {});
+  }
+}
+
 let swActiveOps = 0;
 let swKeepaliveTimer = null;
 
@@ -92,6 +135,9 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
   if (!curTab) return { tab: null, ping: null };
 
   if (curTab.discarded || curTab.status === "unloaded") {
+    if (scriptFile === "wa_content.js" && !curTab.discarded) {
+      await prepareWaTabForBackgroundNav(curTab.id);
+    }
     await chrome.tabs.reload(curTab.id).catch(() => {});
     curTab = (await waitForTabComplete(curTab.id, 18000)) || curTab;
   } else if (curTab.status === "loading") {
@@ -284,12 +330,7 @@ function waMediaFingerprint(payload) {
   return mediaSig ? `${target}||MEDIA||${mediaSig}` : "";
 }
 
-function isWaSwitchFailure(res) {
-  const err = String(res?.error || "");
-  return /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(err);
-}
-
-async function sendWaViaTab(payload, callerTabId = null) {
+async function sendWaViaTab(payload) {
   if (waSendInFlight) {
     return { ok: false, busy: true, error: "WhatsApp send already in progress — please wait a moment." };
   }
@@ -315,7 +356,6 @@ async function sendWaViaTab(payload, callerTabId = null) {
 
   waSendInFlight = true;
   const doneKeepalive = beginSwKeepalive();
-  let focusedPrevTab = null;
   let tab = null;
   try {
     const rawTab = await findWhatsAppTab();
@@ -343,6 +383,7 @@ async function sendWaViaTab(payload, callerTabId = null) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
 
+    await ensureInviteTitleCacheLoaded();
     const inviteCode = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
     let skipGroupOpen = false;
     let viaInviteUrl = false;
@@ -358,8 +399,9 @@ async function sendWaViaTab(payload, callerTabId = null) {
       });
       if (fast && fast.opened) {
         skipGroupOpen = true;
-        if (fast.title) inviteTitleCache[inviteCode] = fast.title;
+        if (fast.title) persistInviteTitle(inviteCode, fast.title);
       } else {
+        await prepareWaTabForBackgroundNav(tab.id);
         const acceptUrl = `https://web.whatsapp.com/accept?code=${encodeURIComponent(inviteCode)}`;
         await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: acceptUrl }));
         const ready = await waitForWaTabReady(tab.id, 30000);
@@ -383,17 +425,9 @@ async function sendWaViaTab(payload, callerTabId = null) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
 
-    // If background tab React/Blink throttling blocked search or chat switch, briefly focus WA tab once, retry, then restore caller tab
-    if (!res.ok && isWaSwitchFailure(res) && !viaInviteUrl && !skipGroupOpen && !tab.active) {
-      if (callerTabId) {
-        focusedPrevTab = await chrome.tabs.get(callerTabId).catch(() => null);
-      }
-      if (!focusedPrevTab) {
-        const [activeInWin] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
-        if (activeInWin && activeInWin.id !== tab.id) focusedPrevTab = activeInWin;
-      }
-      await focusWindowAndTab(tab.id);
-      await sleep(240);
+    // Retry once quietly inside the background tab if Chrome throttled search/render (never steal Chrome tab focus)
+    if (!res.ok && !viaInviteUrl && !skipGroupOpen && /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(String(res.error || ""))) {
+      await sleep(450);
       const retryRes = await sendTabMessage(tab.id, {
         type: "WA_EXEC_SEND",
         payload: execPayload,
@@ -404,7 +438,7 @@ async function sendWaViaTab(payload, callerTabId = null) {
     }
 
     if (res.ok && inviteCode && res.resolved_title) {
-      inviteTitleCache[inviteCode] = res.resolved_title;
+      persistInviteTitle(inviteCode, res.resolved_title);
     }
     if (res.ok && action === "send") {
       recentWaSentMap.set(fp, Date.now());
@@ -412,9 +446,6 @@ async function sendWaViaTab(payload, callerTabId = null) {
     }
     return res;
   } finally {
-    if (focusedPrevTab) {
-      await restoreCallerTab(focusedPrevTab, tab).catch(() => {});
-    }
     waSendInFlight = false;
     doneKeepalive();
   }
@@ -534,13 +565,20 @@ async function reinjectOpenTabs() {
       file: "content.js",
     },
     { urls: ["https://ind-1.cautio.ai/*"], file: "cautio_content.js" },
+    { urls: ["https://web.whatsapp.com/*"], file: "wa_unload_guard.js", world: "MAIN" },
     { urls: ["https://web.whatsapp.com/*"], file: "wa_content.js" },
   ];
   for (const g of groups) {
     const tabs = await chrome.tabs.query({ url: g.urls }).catch(() => []);
     for (const t of tabs) {
       if (t.id && !t.discarded && t.status !== "unloaded") {
-        await chrome.scripting.executeScript({ target: { tabId: t.id }, files: [g.file] }).catch(() => {});
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: t.id },
+            ...(g.world ? { world: g.world } : {}),
+            files: [g.file],
+          })
+          .catch(() => {});
       }
     }
   }
@@ -1374,7 +1412,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "WA_SEND") {
-    sendWaViaTab(msg.payload, sender?.tab?.id || null).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    sendWaViaTab(msg.payload).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
   if (msg.type === "WA_DISCARD") {
@@ -1438,7 +1476,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         target: { tabId: sender.tab.id },
         world: "MAIN",
         args: [searchText],
-        func: (val) => {
+        func: async (val) => {
           const isVis = (n) => {
             if (!n) return false;
             const r = n.getBoundingClientRect();
@@ -1455,6 +1493,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try { el.click?.(); } catch {}
           el.focus();
           try { el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); } catch {}
+          await new Promise((r) => setTimeout(r, 35));
 
           const makeSynth = (type) => ({
             type,
@@ -1474,7 +1513,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
           const invokeReactInput = () => {
             let cur = el;
-            for (let depth = 0; depth < 4 && cur; depth++) {
+            for (let depth = 0; depth < 6 && cur; depth++) {
               const rk = Object.keys(cur).find((k) => k.startsWith("__reactProps$"));
               if (rk && cur[rk]) {
                 if (typeof cur[rk].onChange === "function") {
@@ -1486,7 +1525,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               }
               const fk = Object.keys(cur).find((k) => k.startsWith("__reactFiber$"));
               let fib = fk ? cur[fk] : null;
-              for (let f = 0; f < 4 && fib; f++) {
+              for (let f = 0; f < 8 && fib; f++) {
                 const mp = fib.memoizedProps;
                 if (mp) {
                   if (typeof mp.onChange === "function") {
@@ -1597,6 +1636,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             if ((t.startsWith(a) && a.length >= minP) || (ct.startsWith(ca) && ca.length >= minP)) return 75;
             const tp = norm(target.split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
             if (tp.length >= 6 && (ca === tp || ca.startsWith(tp))) return 70;
+            const ap = norm(String(actual || "").split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+            if (
+              ap.length >= 9 &&
+              /[<>:]|cautio/i.test(String(actual || "")) &&
+              /[<>:]|cautio/i.test(String(target || "")) &&
+              tp.startsWith(ap)
+            ) return 68;
             return 0;
           };
           const isVis = (el) => {
@@ -1707,8 +1753,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               row.querySelectorAll('[role="button"], button, a, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]').forEach(push);
             }
             let invoked = 0;
+            let clicked = 0;
             for (const el of nodes) {
-              const makeSynth = (type) => ({
+              const makeSynth = (type, fnName) => ({
                 type,
                 target: el,
                 currentTarget: el,
@@ -1733,24 +1780,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               if (rk && el[rk]) {
                 for (const fnName of ["onPointerDown", "onMouseDown", "onClick", "onClickCapture"]) {
                   if (typeof el[rk][fnName] === "function") {
-                    try { el[rk][fnName](makeSynth(fnName.toLowerCase().includes("down") ? "mousedown" : "click")); invoked++; } catch {}
+                    try {
+                      el[rk][fnName](makeSynth(fnName.toLowerCase().includes("down") ? "mousedown" : "click", fnName));
+                      invoked++;
+                      if (fnName.includes("Click")) clicked++;
+                    } catch {}
                   }
                 }
               }
               const fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
               let fib = fk ? el[fk] : null;
-              for (let d = 0; d < 3 && fib; d++) {
+              for (let d = 0; d < 8 && fib; d++) {
                 const mp = fib.memoizedProps;
                 if (mp) {
-                  for (const fnName of ["onMouseDown", "onClick"]) {
+                  for (const fnName of ["onMouseDown", "onClick", "onClickCapture"]) {
                     if (typeof mp[fnName] === "function") {
-                      try { mp[fnName](makeSynth(fnName === "onMouseDown" ? "mousedown" : "click")); invoked++; } catch {}
+                      try {
+                        mp[fnName](makeSynth(fnName === "onMouseDown" ? "mousedown" : "click", fnName));
+                        invoked++;
+                        if (fnName.includes("Click")) clicked++;
+                      } catch {}
                     }
                   }
                 }
                 fib = fib.return;
               }
-              if (invoked > 0) break;
+              if (clicked > 0) break;
             }
             return invoked;
           };
@@ -1761,7 +1816,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return { ok: true, strategy: "hit_or_gridcell", tag: target?.tagName || "" };
           }
           if (sIdx === 1) {
-            const innerBtn = row?.querySelector?.('[role="button"], button, a, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]');
+            const innerBtn = row?.querySelector?.('[role="button"], button, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]');
             const target = innerBtn || best.closest('[role="button"], [tabindex="0"], [tabindex="-1"], [role="row"]') || best;
             fireMainClick(target);
             return { ok: true, strategy: "interactive_child", tag: target?.tagName || "" };

@@ -130,7 +130,7 @@ const PROMPT_CATALOG = [
   { key: "camera_blocked_rear", cat: "alert_messages", pcat: "blocked", group: "camera_blocked_driver", misType: "blocked", cam: "rear", shortLabel: "Blocked Rear View", label: "Blocked — Rear View" },
 
   // ---- DMS ALERTS ----
-  { key: "phone_call", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Default", label: "Phone Call — Immediate Address" },
+  { key: "phone_call", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Default", label: "Phone Call — Avoid Phone Activity" },
   { key: "phone_call_gentle", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Gentle Reminder", label: "Phone Call — Gentle Reminder" },
   { key: "phone_call_activity", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Phone Activity", label: "Phone Call — Avoid Calls" },
   { key: "phone_call_caution", cat: "alert_messages", pcat: "dms", group: "phone_call", shortLabel: "Caution Mobile", label: "Phone Call — Caution Mobile Usage" },
@@ -236,12 +236,16 @@ function getTemplatePool() {
   };
 }
 
+function ensureBoldTeamMention(text) {
+  return String(text || "").replace(/(?<!\*)(@(?:Team|TEAM))\b(?!\*)/g, "*$1*");
+}
+
 function renderTemplateEntry(category, key, extraVars = {}) {
   const pools = getTemplatePool();
   const pool = pools[category] || {};
   const tpl = pool[key] || (category === "alert_messages" ? pool.generic : "") || "";
   const st = state.overview?.live_status || {};
-  const mention = extraVars.mention !== undefined ? extraVars.mention : (state.overview?.mapping?.mention || "@Team");
+  const mention = ensureBoldTeamMention(extraVars.mention !== undefined ? extraVars.mention : (state.overview?.mapping?.mention || "*@Team*"));
   const nowDt = new Date();
   const rawVeh = extraVars.vehicle !== undefined ? extraVars.vehicle : (extraVars.vehicle_number || "");
   const vars = {
@@ -268,7 +272,7 @@ function renderTemplateEntry(category, key, extraVars = {}) {
   if (category === "status_messages") {
     out = out.replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active");
   }
-  return out;
+  return ensureBoldTeamMention(out);
 }
 
 function getApiBase() {
@@ -542,6 +546,7 @@ function markPostSent(postParams) {
 }
 
 async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "" }) {
+  const cleanMessage = ensureBoldTeamMention(message);
   const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const groupName = state.overview?.mapping?.whatsapp_group || "";
@@ -561,7 +566,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         group_name: groupName,
         group_link: groupLink,
         expected_title,
-        message,
+        message: cleanMessage,
         images: dataUrls,
       },
     }, 95000);
@@ -584,7 +589,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         dry_run: false,
         target: res.resolved_title || groupName || groupLink,
         client,
-        message,
+        message: cleanMessage,
         images,
         result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
       }),
@@ -596,7 +601,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
 
   return api("/api/whatsapp/send", {
     method: "POST",
-    body: JSON.stringify({ client, alert_id, message, images, kind, action, expected_title }),
+    body: JSON.stringify({ client, alert_id, message: cleanMessage, images, kind, action, expected_title }),
   });
 }
 
@@ -656,6 +661,7 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
 let _waStagingInFlight = false;
 
 async function executeWithConfirmFlow(postParams, onCompleted) {
+  postParams = { ...postParams, message: ensureBoldTeamMention(postParams?.message || "") };
   const dupReason = wasRecentlySentDuplicate(postParams);
   if (dupReason) {
     toast(`Guardrail blocked double send: ${dupReason}`, "warn");
@@ -1112,7 +1118,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
 
     const m = data.mapping || {};
     $("active-client-wa-badge").textContent = `WA: ${m.whatsapp_group || m.whatsapp_link || "Not set"}`;
-    $("active-client-mention-badge").textContent = m.mention || "@Team";
+    $("active-client-mention-badge").textContent = ensureBoldTeamMention(m.mention || "*@Team*");
 
     const st = data.live_status;
     $("active-client-sub").textContent = `Org: ${m.monitoring_org_name || clientName} • ${data.alerts.length} alert(s) fetched`;
@@ -1162,7 +1168,7 @@ function renderStatusTemplateText(key, statusObj) {
   const tpl = pool[key];
   if (!tpl) return "";
   const st = statusObj || state.overview?.live_status || {};
-  const mention = state.overview?.mapping?.mention || "@Team";
+  const mention = ensureBoldTeamMention(state.overview?.mapping?.mention || "*@Team*");
   const nowDt = new Date();
   const vars = {
     mention,
@@ -1176,10 +1182,12 @@ function renderStatusTemplateText(key, statusObj) {
     time: nowClockTime(),
     date: nowDt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }),
   };
-  return String(tpl)
-    .replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m))
-    .replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active")
-    .trim();
+  return ensureBoldTeamMention(
+    String(tpl)
+      .replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m))
+      .replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active")
+      .trim()
+  );
 }
 
 function updateSnapshotBannerCount() {
@@ -1271,7 +1279,7 @@ function renderUnmappedPanel(data) {
   }
   $("map-wa-group").value = data.mapping?.whatsapp_group || `${data.client} <> Cautio`;
   if ($("map-wa-link")) $("map-wa-link").value = data.mapping?.whatsapp_link || "";
-  $("map-mention").value = data.mapping?.mention || "@Team";
+  $("map-mention").value = ensureBoldTeamMention(data.mapping?.mention || "*@Team*");
 }
 
 function populateVehicleDatalist(data) {
@@ -2142,7 +2150,7 @@ function renderTinderDeck() {
     b.classList.toggle("active", b.dataset.tkey === initKey || b.dataset.tkey === initGroup);
   });
   renderCardVariants(initKey, al);
-  $("card-caption").value = al.default_caption || "";
+  $("card-caption").value = ensureBoldTeamMention(al.default_caption || "");
 
   const imgs = al.image_urls || [];
   const vids = al.video_urls || [];
@@ -2696,7 +2704,7 @@ async function loadMappingsTab() {
       <td><input class="input input-sm m-orgid" value="${escapeAttr(m.org_id || "")}" placeholder="UUID" /></td>
       <td><input class="input input-sm m-wa" value="${escapeAttr(m.whatsapp_group || "")}" placeholder="Group name (optional if link set)" /></td>
       <td><input class="input input-sm m-walink" value="${escapeAttr(m.whatsapp_link || "")}" placeholder="https://chat.whatsapp.com/..." /></td>
-      <td><input class="input input-sm m-mention" value="${escapeAttr(m.mention || "@Team")}" /></td>
+      <td><input class="input input-sm m-mention" value="${escapeAttr(ensureBoldTeamMention(m.mention || "*@Team*"))}" /></td>
       <td style="display:flex;gap:6px;">
         <button class="btn btn-primary btn-sm btn-save-row">Save</button>
         <button class="btn btn-danger btn-sm btn-del-row">✕</button>
@@ -2818,7 +2826,7 @@ async function openPromptsModal() {
     $("prompts-vehicle").value = defaultVeh;
   }
   if ($("prompts-mention")) {
-    $("prompts-mention").value = state.overview?.mapping?.mention || state.templatesCache?.default_mention || "@Team";
+    $("prompts-mention").value = ensureBoldTeamMention(state.overview?.mapping?.mention || state.templatesCache?.default_mention || "*@Team*");
   }
   renderPromptsLibrary();
   $("modal-prompts").classList.remove("hidden");
@@ -2830,7 +2838,7 @@ function renderPromptsLibrary() {
   const cat = state.promptsModalCat || "all";
   const q = (state.promptsModalQuery || "").trim().toLowerCase();
   const rawVeh = ($("prompts-vehicle")?.value || "").trim();
-  const mention = ($("prompts-mention")?.value || "").trim() || "@Team";
+  const mention = ensureBoldTeamMention(($("prompts-mention")?.value || "").trim() || "*@Team*");
   const activeAlert = !($("panel-tinder")?.classList.contains("hidden")) ? getFilteredAlerts()[state.deckIndex] : null;
 
   const items = PROMPT_CATALOG.filter((p) => {
@@ -3180,7 +3188,7 @@ function bindUI() {
   if ($("btn-capture-offline-list")) {
     $("btn-capture-offline-list").onclick = () => captureLiveSnapshotView("offline_list");
   }
-  $("btn-allclear-copy").onclick = () => copyToClipboard($("allclear-message-input").value);
+  $("btn-allclear-copy").onclick = () => copyToClipboard(ensureBoldTeamMention($("allclear-message-input").value));
   document.querySelectorAll("#snap-prompt-pills .tmpl-chip").forEach((btn) => {
     btn.onclick = () => {
       const skey = btn.dataset.snapkey;
@@ -3315,13 +3323,13 @@ function bindUI() {
   // Tinder buttons
   $("btn-swipe-left").onclick = handleSkip;
   $("btn-swipe-right").onclick = handlePost;
-  $("btn-copy-alert").onclick = () => copyToClipboard($("card-caption").value);
+  $("btn-copy-alert").onclick = () => copyToClipboard(ensureBoldTeamMention($("card-caption").value));
   $("btn-reset-caption").onclick = () => {
     const al = getFilteredAlerts()[state.deckIndex];
     if (al) {
       applyCardTemplateSelection(al.template_key || "generic", al, al.alert_label);
       state.currentIsFatigue = !!al.is_fatigue;
-      $("card-caption").value = al.default_caption || "";
+      $("card-caption").value = ensureBoldTeamMention(al.default_caption || "");
     }
   };
   $("btn-flag-misaligned").onclick = () => {
@@ -3636,7 +3644,7 @@ function bindUI() {
       if (!name) return;
       await api("/api/mappings", {
         method: "POST",
-        body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "@Team" }),
+        body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "*@Team*" }),
       });
       loadMappingsTab();
       refreshClients();
@@ -3710,18 +3718,35 @@ function bindUI() {
         return;
       }
     }
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
-    if ($("panel-tinder").classList.contains("hidden")) return;
-    if (
-      !$("modal-crm-review").classList.contains("hidden")
-      || !$("modal-misalign").classList.contains("hidden")
-      || !$("modal-prompts").classList.contains("hidden")
-    ) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if ($("panel-tinder").classList.contains("hidden") || $("swipe-card-wrap")?.classList.contains("hidden")) return;
+    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+
+    const templatePills = Array.from(document.querySelectorAll("#card-template-pills .tmpl-chip"));
+    if (/^[1-8]$/.test(e.key) && templatePills.length) {
+      const idx = Number(e.key) - 1;
+      if (templatePills[idx]) {
+        e.preventDefault();
+        templatePills[idx].click();
+      }
+      return;
+    }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && templatePills.length) {
+      e.preventDefault();
+      const curIdx = templatePills.findIndex((b) => b.classList.contains("active"));
+      const nextIdx = e.key === "ArrowDown"
+        ? (curIdx >= 0 ? (curIdx + 1) % templatePills.length : 0)
+        : (curIdx >= 0 ? (curIdx - 1 + templatePills.length) % templatePills.length : templatePills.length - 1);
+      templatePills[nextIdx].click();
+      return;
+    }
 
     if (e.key === "ArrowLeft") { e.preventDefault(); handleSkip(); }
     else if (e.key === "ArrowRight") { e.preventDefault(); handlePost(); }
     else if (e.key.toLowerCase() === "m") { e.preventDefault(); $("btn-flag-misaligned").click(); }
     else if (e.key.toLowerCase() === "c") { e.preventDefault(); $("btn-copy-alert").click(); }
+    else if (e.key.toLowerCase() === "r") { e.preventDefault(); $("btn-reset-caption").click(); toast("Reset to detected alert template"); }
     else if (e.key.toLowerCase() === "v") {
       const al = getFilteredAlerts()[state.deckIndex];
       if (al && (al.video_urls || []).length > 0 && (al.image_urls || []).length > 0) {

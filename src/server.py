@@ -13,7 +13,7 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
-from src.config import ConfigStore, BASE_DIR, CACHE_DIR
+from src.config import ConfigStore, BASE_DIR, CACHE_DIR, ensure_bold_team_mention
 from src.bridge_hub import bridge_hub
 from src.crm_client import CrmClient
 from src.cautio_client import CautioClient, cache_remote_image
@@ -101,7 +101,7 @@ def _resolve_mapping(client_name: str, is_demo: bool) -> dict | None:
         demo_org_id = _DEMO_ORG_MAP.get(client_name)
         if demo_org_id:
             return {
-                **(mapping or {"crm_name": client_name, "monitoring_org_name": client_name, "whatsapp_group": f"{client_name} <> Cautio", "mention": "@Team"}),
+                **(mapping or {"crm_name": client_name, "monitoring_org_name": client_name, "whatsapp_group": f"{client_name} <> Cautio", "mention": "*@Team*"}),
                 "org_id": demo_org_id,
             }
         return mapping
@@ -486,7 +486,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             })
 
         org_id = mapping["org_id"]
-        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+        mention = ensure_bold_team_mention(mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "*@Team*"))
         active_alert_types = alert_types if alert_types is not None else settings.get("default_alert_types", [4, 5, 6])
 
         active_past_hours = past_hours if past_hours is not None else int(settings.get("past_hours", 2))
@@ -595,7 +595,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "Client org_id not mapped"}, 400)
 
         org_id = mapping["org_id"]
-        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+        mention = ensure_bold_team_mention(mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "*@Team*"))
 
         mode = (body.get("mode") or "live").strip().lower()
         if settings.get("data_source") == "demo":
@@ -634,7 +634,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": False, "error": "Client org_id not mapped"}, 400)
 
         org_id = mapping["org_id"]
-        mention = mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "@Team")
+        mention = ensure_bold_team_mention(mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "*@Team*"))
         mode = (body.get("mode") or "live").strip().lower()
         vehicles = body.get("vehicles") or []
         channel = (body.get("channel") or "ADAS").strip().upper()

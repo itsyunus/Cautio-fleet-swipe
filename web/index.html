@@ -92,7 +92,7 @@
             <div class="client-title-row">
               <h1 id="active-client-name">—</h1>
               <span id="active-client-wa-badge" class="tag">WA: —</span>
-              <span id="active-client-mention-badge" class="tag tag-muted">@Team</span>
+              <span id="active-client-mention-badge" class="tag tag-muted">*@Team*</span>
             </div>
             <div id="active-client-sub" class="muted text-xs">—</div>
           </div>
@@ -183,7 +183,7 @@
             </div>
             <div class="field">
               <label>Group Mention Tag</label>
-              <input id="map-mention" class="input" type="text" value="@Team" />
+              <input id="map-mention" class="input" type="text" value="*@Team*" />
             </div>
           </div>
           <div class="panel-actions">
@@ -414,20 +414,20 @@
                     <div style="display:flex;align-items:center;gap:10px;">
                       <button id="btn-skip-similar" class="link-btn hidden"
                         title="Skip remaining identical alerts for this vehicle &amp; type">Skip similar</button>
-                      <button id="btn-reset-caption" class="link-btn">Reset to template</button>
+                      <button id="btn-reset-caption" class="link-btn" title="Shortcut: R">Reset to template <kbd>R</kbd></button>
                     </div>
                   </div>
                   <div id="card-template-pills" class="template-switch-row"
-                    title="Quick override alert label (press M for Misaligned / Blurred / Blocked camera variants)">
-                    <span class="eyebrow">ALERT TYPE:</span>
-                    <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone Call</button>
-                    <button type="button" class="tmpl-chip" data-tkey="smoking" data-label="Smoking">Smoking</button>
-                    <button type="button" class="tmpl-chip" data-tkey="fatigue" data-label="Fatigued Driving">Fatigue</button>
-                    <button type="button" class="tmpl-chip" data-tkey="distracted" data-label="Distracted Driving">Distracted</button>
-                    <button type="button" class="tmpl-chip" data-tkey="seatbelt" data-label="No Seatbelt">Seatbelt</button>
-                    <button type="button" class="tmpl-chip" data-tkey="overspeeding" data-label="Overspeeding">Overspeed</button>
-                    <button type="button" class="tmpl-chip" data-tkey="driver_missing" data-label="Driver Not Detected">No Driver</button>
-                    <button type="button" class="tmpl-chip" data-tkey="generic" data-label="Alert">Generic</button>
+                    title="Switch alert type with keys 1–8 or ↑/↓ (R resets to detected, M opens Camera Issue modal)">
+                    <span class="eyebrow">ALERT TYPE <kbd>↑/↓</kbd>:</span>
+                    <button type="button" class="tmpl-chip" data-tkey="phone_call" data-label="Phone Call">Phone Call <kbd>1</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="smoking" data-label="Smoking">Smoking <kbd>2</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="fatigue" data-label="Fatigued Driving">Fatigue <kbd>3</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="distracted" data-label="Distracted Driving">Distracted <kbd>4</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="seatbelt" data-label="No Seatbelt">Seatbelt <kbd>5</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="overspeeding" data-label="Overspeeding">Overspeed <kbd>6</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="driver_missing" data-label="Driver Not Detected">No Driver <kbd>7</kbd></button>
+                    <button type="button" class="tmpl-chip" data-tkey="generic" data-label="Alert">Generic <kbd>8</kbd></button>
                   </div>
                   <div id="card-variant-row" class="variant-switch-row hidden"></div>
                   <textarea id="card-caption" class="input textarea" rows="3"></textarea>
@@ -791,7 +791,7 @@
           </div>
           <div class="field">
             <label>@Mention Tag</label>
-            <input id="prompts-mention" class="input input-sm" type="text" value="@Team" />
+            <input id="prompts-mention" class="input input-sm" type="text" value="*@Team*" />
           </div>
         </div>
         <div id="prompts-cat-pills" class="chip-row">
