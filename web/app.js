@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.7";
+const REQUIRED_BRIDGE_VERSION = "1.8.8";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -687,7 +687,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         message: cleanMessage,
         images: dataUrls,
       },
-    }, 95000);
+    }, 120000);
     if (res.ui_report || !res.ok) {
       reportWaTelemetry({
         ...(res.ui_report || {}),
@@ -786,6 +786,9 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("btn-wa-confirm-send").disabled = false;
   $("btn-wa-confirm-send").textContent = "🚀 Confirm & Send Now";
   $("modal-wa-confirm").classList.remove("hidden");
+  setTimeout(() => {
+    try { $("btn-wa-confirm-send")?.focus?.({ preventScroll: true }); } catch {}
+  }, 30);
 }
 
 let _waStagingInFlight = false;
@@ -875,12 +878,13 @@ async function flushWhatsAppQueue(items) {
   }
 }
 
-function toast(msg, type = "ok") {
+function toast(msg, type = "ok", durationMs = null) {
   const el = document.createElement("div");
   el.className = `toast ${type === "err" ? "err" : type === "warn" ? "warn" : ""}`;
   el.textContent = msg;
   $("toast-host").appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  const wait = durationMs ?? (type === "err" ? 7500 : type === "warn" ? 5000 : 3600);
+  setTimeout(() => el.remove(), wait);
 }
 
 function getBridgeTimeoutMs(url) {

@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.7";
+const WA_CONTENT_VERSION = "1.8.8";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1278,7 +1278,7 @@ async function attachImagesToWhatsApp(images) {
   if (fileInput) {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 20000 : 12000);
+    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 22000 : 14000);
     if (opened || isMediaPreviewOpen()) return true;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
     await sleep(150);
@@ -1456,7 +1456,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
-      const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 5000 : 2500);
+      const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 6000 : 4000);
       if (!capBox) {
         return {
           ok: false,
