@@ -67,10 +67,14 @@ const state = {
   imageDataUrlInflight: new Map(),
   optimisticSavedClients: new Map(),
   crmSaving: false,
-  sentAlertKeys: new Set(),
+  sentAlertMap: new Map(),
   recentWaSendMap: new Map(),
+  alertRefreshAttempted: new Set(),
+  alertRefreshInflight: new Set(),
+  videoThumbAttempted: new Set(),
   postActionInFlight: false,
   waConfirmInFlight: false,
+  inFlightActions: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -295,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.3";
+const REQUIRED_BRIDGE_VERSION = "1.8.7";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -381,6 +385,7 @@ function bridgeFetch(path, method = "GET", body = null, timeoutMs = 30000) {
 function isVideoMediaUrl(url) {
   const s = String(url || "").trim().toLowerCase();
   if (!s) return false;
+  if (s.includes("/api/video-thumb")) return false;
   if (s.startsWith("data:video/")) return true;
   if (/\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(s)) return true;
   if (s.includes("/api/image?url=")) {
@@ -393,7 +398,9 @@ function isVideoMediaUrl(url) {
 }
 
 function inferMimeFromUrl(url) {
-  const s = String(url || "").toLowerCase().split("?")[0].split("#")[0];
+  const raw = String(url || "").toLowerCase();
+  if (raw.includes("/api/video-thumb")) return "image/jpeg";
+  const s = raw.split("?")[0].split("#")[0];
   if (s.endsWith(".webm")) return "video/webm";
   if (s.endsWith(".mov")) return "video/quicktime";
   if (s.endsWith(".mp4") || s.endsWith(".m4v")) return "video/mp4";
@@ -509,44 +516,154 @@ async function shouldUseChromeWaBridge() {
   return false;
 }
 
+const WA_LEDGER_STORAGE_KEY = "cautio_wa_sent_ledger_v1";
+const WA_ALERT_TTL_MS = 15 * 60 * 1000;
+const WA_FP_TTL_MS = 3 * 60 * 1000;
+
+function stripWaMsgFormatting(text) {
+  return String(text || "")
+    .replace(/[*_~`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function makeWaRequestId(prefix = "wa") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function pruneSentLedgerMaps() {
+  const now = Date.now();
+  for (const [k, ts] of state.sentAlertMap.entries()) {
+    if (now - ts >= WA_ALERT_TTL_MS) state.sentAlertMap.delete(k);
+  }
+  for (const [k, ts] of state.recentWaSendMap.entries()) {
+    if (now - ts >= WA_FP_TTL_MS) state.recentWaSendMap.delete(k);
+  }
+}
+
+function loadPersistedSentLedger() {
+  try {
+    const raw = localStorage.getItem(WA_LEDGER_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    for (const [k, ts] of Object.entries(parsed?.alerts || {})) {
+      if (typeof ts === "number" && now - ts < WA_ALERT_TTL_MS) {
+        state.sentAlertMap.set(k, Math.max(ts, state.sentAlertMap.get(k) || 0));
+      }
+    }
+    for (const [k, ts] of Object.entries(parsed?.fps || {})) {
+      if (typeof ts === "number" && now - ts < WA_FP_TTL_MS) {
+        state.recentWaSendMap.set(k, Math.max(ts, state.recentWaSendMap.get(k) || 0));
+      }
+    }
+    pruneSentLedgerMaps();
+  } catch {}
+}
+
+function savePersistedSentLedger() {
+  try {
+    pruneSentLedgerMaps();
+    localStorage.setItem(
+      WA_LEDGER_STORAGE_KEY,
+      JSON.stringify({
+        alerts: Object.fromEntries(Array.from(state.sentAlertMap.entries()).slice(-200)),
+        fps: Object.fromEntries(Array.from(state.recentWaSendMap.entries()).slice(-200)),
+      })
+    );
+  } catch {}
+}
+
+function parseOutboxTimestampMs(tsStr) {
+  if (!tsStr) return 0;
+  if (typeof tsStr === "number") return tsStr;
+  const raw = String(tsStr).trim();
+  const normalized = raw.includes(" ") && !raw.includes("T") ? raw.replace(" ", "T") : raw;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function hydrateLedgerFromOutbox(items = []) {
+  if (!Array.isArray(items) || !items.length) return;
+  const now = Date.now();
+  let changed = false;
+  for (const it of items) {
+    if (!it || typeof it !== "object") continue;
+    const ts = parseOutboxTimestampMs(it.timestamp);
+    if (!ts || now - ts >= WA_ALERT_TTL_MS) continue;
+    const modePrefix = it.dry_run ? "dry" : "live";
+    const client = String(it.client || "").trim();
+    const alertId = it.alert_id ? String(it.alert_id).trim() : "";
+    if (alertId && client) {
+      const ak = `${modePrefix}|${client}|${alertId}`;
+      if ((state.sentAlertMap.get(ak) || 0) < ts) {
+        state.sentAlertMap.set(ak, ts);
+        changed = true;
+      }
+    }
+    if (now - ts < WA_FP_TTL_MS && client) {
+      const msgNorm = stripWaMsgFormatting(it.message || "");
+      const media = String((it.images || [])[0] || "").trim();
+      const fk = `${modePrefix}|${client}|${msgNorm}|${media}`;
+      if ((state.recentWaSendMap.get(fk) || 0) < ts) {
+        state.recentWaSendMap.set(fk, ts);
+        changed = true;
+      }
+    }
+  }
+  if (changed) savePersistedSentLedger();
+}
+
 function getSendDedupeKeys(postParams) {
   const modePrefix = state.settings.dry_run ? "dry" : "live";
   const client = String(postParams?.client || "").trim();
   const alertId = postParams?.alert_id ? String(postParams.alert_id).trim() : "";
-  const msgNorm = String(postParams?.message || "").replace(/\s+/g, " ").trim();
-  const media = String((postParams?.images || [])[0] || "").trim();
+  const msgNorm = stripWaMsgFormatting(postParams?.message || "");
+  const media = String(postParams?.media_sig || (postParams?.images || [])[0] || "").trim();
   return {
     alertKey: alertId ? `${modePrefix}|${client}|${alertId}` : "",
     fpKey: `${modePrefix}|${client}|${msgNorm}|${media}`,
   };
 }
 
-function wasRecentlySentDuplicate(postParams, windowMs = 180000) {
+function wasRecentlySentDuplicate(postParams, windowMs = WA_FP_TTL_MS) {
+  pruneSentLedgerMaps();
   const { alertKey, fpKey } = getSendDedupeKeys(postParams);
-  if (alertKey && state.sentAlertKeys.has(alertKey)) {
-    return "This exact alert was already sent in this session.";
+  const now = Date.now();
+  if (alertKey) {
+    const sentAt = state.sentAlertMap.get(alertKey);
+    if (sentAt && now - sentAt < WA_ALERT_TTL_MS) {
+      return "This exact alert was already sent recently.";
+    }
   }
   const prevAt = state.recentWaSendMap.get(fpKey);
-  if (prevAt && Date.now() - prevAt < windowMs) {
+  if (prevAt && now - prevAt < windowMs) {
     return "Identical message & media was already sent just seconds ago.";
   }
   return "";
 }
 
-function markPostSent(postParams) {
+function isQueuedDuplicate(postParams) {
+  if (!Array.isArray(state.queue) || !state.queue.length) return false;
   const { alertKey, fpKey } = getSendDedupeKeys(postParams);
-  if (alertKey) state.sentAlertKeys.add(alertKey);
-  const now = Date.now();
-  state.recentWaSendMap.set(fpKey, now);
-  if (state.recentWaSendMap.size > 150) {
-    for (const [k, t] of state.recentWaSendMap.entries()) {
-      if (now - t > 300000) state.recentWaSendMap.delete(k);
-    }
-  }
+  return state.queue.some((q) => {
+    const k = getSendDedupeKeys(q);
+    return (alertKey && k.alertKey === alertKey) || (fpKey && k.fpKey === fpKey);
+  });
 }
 
-async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "" }) {
+function markPostSent(postParams) {
+  const { alertKey, fpKey } = getSendDedupeKeys(postParams);
+  const now = Date.now();
+  if (alertKey) state.sentAlertMap.set(alertKey, now);
+  state.recentWaSendMap.set(fpKey, now);
+  savePersistedSentLedger();
+}
+
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
   const cleanMessage = ensureBoldTeamMention(message);
+  const reqId = String(request_id || makeWaRequestId(action));
+  const effMediaSig = media_sig || String((images || [])[0] || "");
   const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const groupName = state.overview?.mapping?.whatsapp_group || "";
@@ -562,7 +679,8 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         action,
         alert_id,
         stage_id,
-        media_sig: media_sig || String((images || [])[0] || ""),
+        request_id: reqId,
+        media_sig: effMediaSig,
         group_name: groupName,
         group_link: groupLink,
         expected_title,
@@ -589,6 +707,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         dry_run: false,
         target: res.resolved_title || groupName || groupLink,
         client,
+        alert_id,
         message: cleanMessage,
         images,
         result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
@@ -601,7 +720,18 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
 
   return api("/api/whatsapp/send", {
     method: "POST",
-    body: JSON.stringify({ client, alert_id, message: cleanMessage, images, kind, action, expected_title }),
+    body: JSON.stringify({
+      client,
+      alert_id,
+      stage_id,
+      media_sig: effMediaSig,
+      request_id: reqId,
+      message: cleanMessage,
+      images,
+      kind,
+      action,
+      expected_title,
+    }),
   });
 }
 
@@ -678,7 +808,11 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
       toast(isVid
         ? "Downloading video, pasting caption & attaching clip in WhatsApp..."
         : "Opening group, pasting caption & attaching image in WhatsApp...");
-      const stageRes = await dispatchWhatsAppPost({ ...postParams, action: "stage" });
+      const stageRes = await dispatchWhatsAppPost({
+        ...postParams,
+        action: "stage",
+        request_id: makeWaRequestId("stage"),
+      });
       openWaConfirmModal(postParams, stageRes, onCompleted);
       return { staged: true };
     } finally {
@@ -691,7 +825,11 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
   }
   state.waConfirmInFlight = true;
   try {
-    const res = await dispatchWhatsAppPost({ ...postParams, action: "send" });
+    const res = await dispatchWhatsAppPost({
+      ...postParams,
+      action: "send",
+      request_id: makeWaRequestId("send"),
+    });
     if (res && res.ok) markPostSent(postParams);
     await onCompleted(res);
     return res;
@@ -702,17 +840,39 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
 
 async function flushWhatsAppQueue(items) {
   if (!items.length) return { ok: true, dry_run: state.settings.dry_run, sent: 0 };
-  const useChromeWa = await shouldUseChromeWaBridge();
-  if (useChromeWa) {
-    for (const item of items) {
-      await dispatchWhatsAppPost(item);
-    }
-    return { ok: true, dry_run: false, sent: items.length };
+  if (state.inFlightActions.has("flush_queue")) {
+    return { ok: false, busy: true, error: "Queue flush already in progress." };
   }
-  return api("/api/whatsapp/flush-queue", {
-    method: "POST",
-    body: JSON.stringify({ items }),
-  });
+  state.inFlightActions.add("flush_queue");
+  try {
+    const batch = items.map((item) => ({
+      ...item,
+      message: ensureBoldTeamMention(item?.message || ""),
+      request_id: item?.request_id || item?.id || makeWaRequestId("q"),
+    }));
+    const useChromeWa = await shouldUseChromeWaBridge();
+    if (useChromeWa) {
+      let sent = 0;
+      for (const item of batch) {
+        const dupReason = wasRecentlySentDuplicate(item);
+        if (dupReason) continue;
+        await dispatchWhatsAppPost(item);
+        markPostSent(item);
+        sent++;
+      }
+      return { ok: true, dry_run: false, sent };
+    }
+    const res = await api("/api/whatsapp/flush-queue", {
+      method: "POST",
+      body: JSON.stringify({ items: batch }),
+    });
+    if (res?.ok) {
+      batch.forEach((item) => markPostSent(item));
+    }
+    return res;
+  } finally {
+    state.inFlightActions.delete("flush_queue");
+  }
 }
 
 function toast(msg, type = "ok") {
@@ -795,6 +955,7 @@ async function api(url, opts = {}) {
 // ---- INIT & HEALTH ----
 
 async function boot() {
+  loadPersistedSentLedger();
   bindUI();
   await detectBridge();
   await refreshHealth();
@@ -1081,6 +1242,9 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.offlineSnapshotError = null;
     state.offlineSnapshotSeq++;
     state.filterVehicle = "";
+    state.alertRefreshAttempted.clear();
+    state.alertRefreshInflight.clear();
+    state.videoThumbAttempted.clear();
   }
   $("btn-toggle-snapshot-view")?.classList.add("hidden");
   renderClientList();
@@ -2023,17 +2187,160 @@ function updateCardMediaPill(imgs, vids) {
   }
 }
 
+function alertNeedsRefresh(al) {
+  if (!al) return false;
+  const noMedia = !(al.image_urls || []).length && !(al.video_urls || []).length;
+  const badMeta = (
+    !al.vehicle_number
+    || al.vehicle_number === "Unknown"
+    || !al.location
+    || al.location === "Location unavailable"
+    || String(al.speed || "").startsWith("—")
+  );
+  return noMedia || badMeta;
+}
+
+async function captureVideoThumbnailDataUrl(al, videoUrl) {
+  if (!al || !videoUrl || state.videoThumbAttempted.has(al.id)) return "";
+  state.videoThumbAttempted.add(al.id);
+  try {
+    const mediaUrl = await fetchImageAsDataUrl(videoUrl);
+    if (!mediaUrl) return "";
+    const thumbDataUrl = await new Promise((resolve) => {
+      const vid = document.createElement("video");
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        vid.pause();
+        vid.removeAttribute("src");
+        try { vid.load(); } catch {}
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(""), 12000);
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "auto";
+      vid.onloadeddata = () => {
+        try {
+          const targetT = Number.isFinite(vid.duration) && vid.duration > 0.6 ? 0.5 : 0.05;
+          vid.currentTime = targetT;
+        } catch {
+          done("");
+        }
+      };
+      vid.onseeked = () => {
+        try {
+          const w = vid.videoWidth || 640;
+          const h = vid.videoHeight || 360;
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(vid, 0, 0, w, h);
+          const out = canvas.toDataURL("image/jpeg", 0.92);
+          done(out && out.length > 500 ? out : "");
+        } catch {
+          done("");
+        }
+      };
+      vid.onerror = () => done("");
+      vid.src = mediaUrl;
+    });
+    if (thumbDataUrl) {
+      cacheImageDataUrl(thumbDataUrl, thumbDataUrl);
+      if (!(al.image_urls || []).length) {
+        al.image_urls = [thumbDataUrl];
+        al.generated_from_video = true;
+      }
+      const cur = getFilteredAlerts()[state.deckIndex];
+      if (cur && cur.id === al.id) {
+        renderTinderDeck();
+      }
+    }
+    return thumbDataUrl;
+  } catch {
+    return "";
+  }
+}
+
+async function refreshAlertInDeck(al, { silent = false } = {}) {
+  if (!al || !al.id || !state.activeClient) return;
+  if (state.alertRefreshInflight.has(al.id)) return;
+  state.alertRefreshInflight.add(al.id);
+  const emptyText = $("card-media-empty-text");
+  const refreshBtn = $("btn-refresh-alert-media");
+  if (emptyText && !al.image_urls?.length && !al.video_urls?.length) {
+    emptyText.textContent = "Checking Cautio for images & metadata...";
+  }
+  if (refreshBtn) refreshBtn.disabled = true;
+  try {
+    const qs = new URLSearchParams({
+      client: state.activeClient,
+      alert_id: al.id,
+      device_number: al.device_number || "",
+      start_time: al.start_time || "",
+      end_time: al.end_time || "",
+    });
+    const res = await api(`/api/client/alert/refresh?${qs.toString()}`);
+    const fresh = res?.alert;
+    if (!fresh) return;
+    const merged = {
+      ...al,
+      image_urls: (fresh.image_urls || []).length ? fresh.image_urls : (al.image_urls || []),
+      video_urls: (fresh.video_urls || []).length ? fresh.video_urls : (al.video_urls || []),
+      generated_from_video: (fresh.image_urls || []).length ? !!fresh.generated_from_video : !!al.generated_from_video,
+      vehicle_number: fresh.vehicle_number && fresh.vehicle_number !== "Unknown" ? fresh.vehicle_number : al.vehicle_number,
+      location: fresh.location && fresh.location !== "Location unavailable" ? fresh.location : al.location,
+      speed: fresh.speed && !String(fresh.speed).startsWith("—") ? fresh.speed : al.speed,
+      driver_name: fresh.driver_name && fresh.driver_name !== "Unavailable" ? fresh.driver_name : al.driver_name,
+      incident_time: fresh.incident_time || al.incident_time,
+      default_caption: fresh.default_caption || al.default_caption,
+      misalign_caption: fresh.misalign_caption || al.misalign_caption,
+    };
+    const list = state.overview?.alerts || [];
+    const idx = list.findIndex((x) => x.id === al.id);
+    if (idx >= 0) list[idx] = merged;
+
+    const cur = getFilteredAlerts()[state.deckIndex];
+    if (cur && cur.id === al.id) {
+      const gainedMedia = ((merged.image_urls || []).length > (al.image_urls || []).length)
+        || ((merged.video_urls || []).length > (al.video_urls || []).length);
+      if (!silent) {
+        toast(gainedMedia ? "Updated alert images & metadata!" : "Checked Cautio — no new media uploaded yet.", gainedMedia ? "ok" : "warn");
+      } else if (gainedMedia) {
+        toast(`Loaded new media for ${merged.vehicle_number}`);
+      }
+      renderTinderDeck();
+    }
+  } catch (e) {
+    if (!silent) toast(e.message || "Failed refreshing alert", "err");
+  } finally {
+    state.alertRefreshInflight.delete(al.id);
+    if (refreshBtn) refreshBtn.disabled = false;
+    const cur = getFilteredAlerts()[state.deckIndex];
+    if (cur && cur.id === al.id && emptyText && !(cur.image_urls || []).length && !(cur.video_urls || []).length) {
+      emptyText.textContent = "No image/video attached on Cautio yet.";
+    }
+  }
+}
+
 function activateCardMediaChoice(al, kind, idx, { autoplay = false } = {}) {
   const imgs = al.image_urls || [];
   const vids = al.video_urls || [];
   const mainImg = $("card-main-img");
   const mainVid = $("card-main-video");
+  const emptyBox = $("card-media-empty");
+  const emptyText = $("card-media-empty-text");
   const thumbs = $("card-thumbs");
 
   if (kind === "video" && vids.length > 0) {
     state.selectedMediaKind = "video";
     state.selectedVideoIdx = Math.max(0, Math.min(idx, vids.length - 1));
+    emptyBox?.classList.add("hidden");
     mainImg.classList.add("hidden");
+    mainImg.removeAttribute("src");
     mainVid.classList.remove("hidden");
     mainVid.src = withApiBase(vids[state.selectedVideoIdx]);
     if (autoplay) mainVid.play().catch(() => {});
@@ -2041,12 +2348,46 @@ function activateCardMediaChoice(al, kind, idx, { autoplay = false } = {}) {
     state.selectedMediaKind = "image";
     state.selectedThumbIdx = imgs.length ? Math.max(0, Math.min(idx, imgs.length - 1)) : 0;
     const chosen = imgs[state.selectedThumbIdx] || "";
-    if (chosen) prefetchImageDataUrl(chosen);
     mainVid.pause();
     mainVid.removeAttribute("src");
     mainVid.classList.add("hidden");
-    mainImg.classList.remove("hidden");
-    mainImg.src = withApiBase(chosen);
+
+    if (!chosen) {
+      mainImg.onerror = null;
+      mainImg.removeAttribute("src");
+      mainImg.classList.add("hidden");
+      emptyBox?.classList.remove("hidden");
+      if (emptyText) {
+        emptyText.textContent = state.alertRefreshInflight.has(al.id)
+          ? "Checking Cautio for images & metadata..."
+          : "No image/video attached on Cautio yet.";
+      }
+    } else {
+      emptyBox?.classList.add("hidden");
+      if (!chosen.startsWith("/api/video-thumb")) prefetchImageDataUrl(chosen);
+      mainImg.classList.remove("hidden");
+      mainImg.dataset.retry = "0";
+      mainImg.onerror = () => {
+        const curRetry = Number(mainImg.dataset.retry || "0");
+        if (curRetry < 1) {
+          mainImg.dataset.retry = "1";
+          const sep = chosen.includes("?") ? "&" : "?";
+          mainImg.src = `${withApiBase(chosen)}${sep}_r=${Date.now()}`;
+          return;
+        }
+        mainImg.onerror = null;
+        if (chosen.startsWith("/api/video-thumb") && vids.length > 0) {
+          captureVideoThumbnailDataUrl(al, vids[0]);
+          activateCardMediaChoice(al, "video", 0, { autoplay: false });
+          return;
+        }
+        mainImg.removeAttribute("src");
+        mainImg.classList.add("hidden");
+        emptyBox?.classList.remove("hidden");
+        if (emptyText) emptyText.textContent = "Image failed to load — click below to retry.";
+      };
+      mainImg.src = withApiBase(chosen);
+    }
   }
 
   thumbs.querySelectorAll(".thumb-item").forEach((el) => {
@@ -2154,9 +2495,11 @@ function renderTinderDeck() {
 
   const imgs = al.image_urls || [];
   const vids = al.video_urls || [];
-  if (imgs[0]) prefetchImageDataUrl(imgs[0]);
+  if (imgs[0] && !imgs[0].startsWith("/api/video-thumb")) prefetchImageDataUrl(imgs[0]);
   const nextAl = alerts[state.deckIndex + 1];
-  if (nextAl?.image_urls?.[0]) prefetchImageDataUrl(nextAl.image_urls[0]);
+  if (nextAl?.image_urls?.[0] && !nextAl.image_urls[0].startsWith("/api/video-thumb")) {
+    prefetchImageDataUrl(nextAl.image_urls[0]);
+  }
 
   const thumbs = $("card-thumbs");
   thumbs.innerHTML = "";
@@ -2165,7 +2508,19 @@ function renderTinderDeck() {
     t.className = "thumb-item";
     t.dataset.mkind = "image";
     t.dataset.midx = String(idx);
-    t.innerHTML = `<img src="${escapeAttr(withApiBase(url))}" />`;
+    if (al.generated_from_video && idx === 0) {
+      t.title = "Generated snapshot frame from alert video";
+    }
+    const imgEl = document.createElement("img");
+    imgEl.src = withApiBase(url);
+    imgEl.onerror = () => {
+      if (!imgEl.dataset.retry) {
+        imgEl.dataset.retry = "1";
+        const sep = url.includes("?") ? "&" : "?";
+        imgEl.src = `${withApiBase(url)}${sep}_r=${Date.now()}`;
+      }
+    };
+    t.appendChild(imgEl);
     t.onclick = () => {
       activateCardMediaChoice(al, "image", idx);
     };
@@ -2187,6 +2542,11 @@ function renderTinderDeck() {
     thumbs.appendChild(vt);
   });
 
+  const refreshMediaBtn = $("btn-refresh-alert-media");
+  if (refreshMediaBtn) {
+    refreshMediaBtn.onclick = () => refreshAlertInDeck(al, { silent: false });
+  }
+
   const pill = $("card-media-send-pill");
   if (pill) {
     pill.onclick = () => {
@@ -2197,6 +2557,14 @@ function renderTinderDeck() {
     };
   }
   activateCardMediaChoice(al, state.selectedMediaKind, 0, { autoplay: false });
+
+  if (!imgs.length && vids.length > 0 && !state.videoThumbAttempted.has(al.id)) {
+    captureVideoThumbnailDataUrl(al, vids[0]);
+  }
+  if (alertNeedsRefresh(al) && !state.alertRefreshAttempted.has(al.id)) {
+    state.alertRefreshAttempted.add(al.id);
+    refreshAlertInDeck(al, { silent: true });
+  }
 }
 
 function animateSwipe(dir, cb) {
@@ -2285,7 +2653,11 @@ async function handlePost() {
   }
 
   if (state.settings.post_mode === "queue") {
-    markPostSent(postParams);
+    if (isQueuedDuplicate(postParams)) {
+      toast(`Already in queue (${al.vehicle_number}) — skipped duplicate.`, "warn");
+      advanceAfterDeckPost(false);
+      return;
+    }
     recordMisalignIfNeeded();
     state.queue.push({
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2444,65 +2816,81 @@ function openMisalignModal(vehicleNumber, captionOrOpts, images) {
 
 async function confirmMisalign(sendWa) {
   const info = state.misalignPendingItem;
-  if (!info) return;
-  state.misalignedVehicles.add(info.vehicleNumber);
-  state.misalignDetails.set(info.vehicleNumber, {
-    type: info.type,
-    camera: info.camera,
-    templateKey: info.templateKey,
-  });
+  if (!info || state.inFlightActions.has("misalign")) return;
+  state.inFlightActions.add("misalign");
+  const btnPost = $("btn-misalign-post");
+  const btnFlag = $("btn-misalign-flag-only");
+  if (btnPost) btnPost.disabled = true;
+  if (btnFlag) btnFlag.disabled = true;
+  try {
+    state.misalignedVehicles.add(info.vehicleNumber);
+    state.misalignDetails.set(info.vehicleNumber, {
+      type: info.type,
+      camera: info.camera,
+      templateKey: info.templateKey,
+    });
 
-  const typeLabel = MISALIGN_TYPE_LABELS[info.type] || "Misaligned";
-  const postKind = info.type === "blurred" ? "camera_blurred" : info.type === "blocked" ? "camera_blocked" : "camera_misalignment";
+    const typeLabel = MISALIGN_TYPE_LABELS[info.type] || "Misaligned";
+    const postKind = info.type === "blurred" ? "camera_blurred" : info.type === "blocked" ? "camera_blocked" : "camera_misalignment";
 
-  if (sendWa) {
-    const msg = $("misalign-msg-input").value.trim();
-    if (state.settings.whatsapp_mode === "manual") {
-      await copyToClipboard(msg);
-      state.postedCount++;
-      toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & copied WA message!`);
-    } else if (state.settings.post_mode === "queue") {
-      state.queue.push({
-        id: `q_mis_${Date.now()}`,
-        client: state.activeClient,
-        vehicle_number: info.vehicleNumber,
-        alert_label: `${typeLabel} (${MISALIGN_CAM_LABELS[info.camera] || info.camera})`,
-        is_fatigue: false,
-        message: msg,
-        images: info.images,
-        kind: postKind,
-      });
-      toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & queued WA alert`);
-    } else {
-      try {
-        await executeWithConfirmFlow(
-          {
-            client: state.activeClient,
-            message: msg,
-            images: info.images,
-            kind: postKind,
-          },
-          async (res) => {
-            state.postedCount++;
-            toast(res.dry_run
-              ? `[DRY RUN] Flagged & logged WA ${typeLabel.toLowerCase()} for ${info.vehicleNumber}`
-              : `Sent ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
-            if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
-            updateDonePill();
-            if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
-          },
-        );
-      } catch (e) {
-        toast(e.message, "err");
+    if (sendWa) {
+      const msg = $("misalign-msg-input").value.trim();
+      if (state.settings.whatsapp_mode === "manual") {
+        await copyToClipboard(msg);
+        state.postedCount++;
+        toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & copied WA message!`);
+      } else if (state.settings.post_mode === "queue") {
+        const qItem = {
+          id: `q_mis_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          client: state.activeClient,
+          vehicle_number: info.vehicleNumber,
+          alert_label: `${typeLabel} (${MISALIGN_CAM_LABELS[info.camera] || info.camera})`,
+          is_fatigue: false,
+          message: msg,
+          images: info.images,
+          kind: postKind,
+        };
+        if (wasRecentlySentDuplicate(qItem) || isQueuedDuplicate(qItem)) {
+          toast(`Guardrail: duplicate misalignment alert skipped (${info.vehicleNumber}).`, "warn");
+        } else {
+          state.queue.push(qItem);
+          toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & queued WA alert`);
+        }
+      } else {
+        try {
+          await executeWithConfirmFlow(
+            {
+              client: state.activeClient,
+              message: msg,
+              images: info.images,
+              kind: postKind,
+            },
+            async (res) => {
+              state.postedCount++;
+              toast(res.dry_run
+                ? `[DRY RUN] Flagged & logged WA ${typeLabel.toLowerCase()} for ${info.vehicleNumber}`
+                : `Sent ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
+              if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
+              updateDonePill();
+              if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
+            },
+          );
+        } catch (e) {
+          toast(e.message, "err");
+        }
       }
+    } else {
+      toast(`Flagged ${info.vehicleNumber} as ${typeLabel}`);
     }
-  } else {
-    toast(`Flagged ${info.vehicleNumber} as ${typeLabel}`);
-  }
 
-  $("modal-misalign").classList.add("hidden");
-  updateDonePill();
-  if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
+    $("modal-misalign").classList.add("hidden");
+    updateDonePill();
+    if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
+  } finally {
+    if (btnPost) btnPost.disabled = false;
+    if (btnFlag) btnFlag.disabled = false;
+    state.inFlightActions.delete("misalign");
+  }
 }
 
 // ---- CRM REVIEW MODAL ----
@@ -2886,52 +3274,65 @@ function renderPromptsLibrary() {
       </div>
     `;
     card.querySelector(".btn-prompt-copy").onclick = () => copyToClipboard(rendered);
-    card.querySelector(".btn-prompt-send").onclick = async () => {
-      if (!canSendWa) return;
-      const flagIfMisalign = () => {
-        if (isMisalignTemplateKey(p.key) && rawVeh) {
-          state.misalignedVehicles.add(rawVeh);
-          state.misalignDetails.set(rawVeh, misalignMetaFromKey(p.key));
-        }
-      };
-      const postKind = p.misType === "blurred" ? "camera_blurred" : p.misType === "blocked" ? "camera_blocked" : isMisalignTemplateKey(p.key) ? "camera_misalignment" : "whatsapp_alert";
-      if (state.settings.whatsapp_mode === "manual") {
-        await copyToClipboard(rendered);
-        flagIfMisalign();
-        state.postedCount++;
-        updateDonePill();
-        return;
-      }
-      if (state.settings.post_mode === "queue") {
-        flagIfMisalign();
-        state.queue.push({
-          id: `q_pr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          client: state.activeClient,
-          vehicle_number: rawVeh || state.activeClient,
-          alert_label: p.label,
-          is_fatigue: p.group === "fatigue",
-          message: rendered,
-          images: [],
-          kind: postKind,
-        });
-        updateDonePill();
-        toast(`Queued prompt for ${state.activeClient}`);
-        return;
-      }
+    const btnPromptSend = card.querySelector(".btn-prompt-send");
+    btnPromptSend.onclick = async () => {
+      if (!canSendWa || state.inFlightActions.has("prompt_send")) return;
+      state.inFlightActions.add("prompt_send");
+      btnPromptSend.disabled = true;
       try {
-        $("modal-prompts").classList.add("hidden");
-        await executeWithConfirmFlow(
-          { client: state.activeClient, message: rendered, images: [], kind: postKind },
-          async (res) => {
-            flagIfMisalign();
-            state.postedCount++;
-            toast(res.dry_run ? `[DRY RUN] Logged prompt to ${state.activeClient}` : `Sent prompt to ${state.activeClient}`);
-            await refreshOutboxCount();
-            updateDonePill();
-          },
-        );
-      } catch (err) {
-        toast(err.message, "err");
+        const flagIfMisalign = () => {
+          if (isMisalignTemplateKey(p.key) && rawVeh) {
+            state.misalignedVehicles.add(rawVeh);
+            state.misalignDetails.set(rawVeh, misalignMetaFromKey(p.key));
+          }
+        };
+        const postKind = p.misType === "blurred" ? "camera_blurred" : p.misType === "blocked" ? "camera_blocked" : isMisalignTemplateKey(p.key) ? "camera_misalignment" : "whatsapp_alert";
+        if (state.settings.whatsapp_mode === "manual") {
+          await copyToClipboard(rendered);
+          flagIfMisalign();
+          state.postedCount++;
+          updateDonePill();
+          return;
+        }
+        if (state.settings.post_mode === "queue") {
+          const qItem = {
+            id: `q_pr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            client: state.activeClient,
+            vehicle_number: rawVeh || state.activeClient,
+            alert_label: p.label,
+            is_fatigue: p.group === "fatigue",
+            message: rendered,
+            images: [],
+            kind: postKind,
+          };
+          if (wasRecentlySentDuplicate(qItem) || isQueuedDuplicate(qItem)) {
+            toast(`Guardrail: identical prompt was already sent/queued for ${state.activeClient}.`, "warn");
+            return;
+          }
+          flagIfMisalign();
+          state.queue.push(qItem);
+          updateDonePill();
+          toast(`Queued prompt for ${state.activeClient}`);
+          return;
+        }
+        try {
+          $("modal-prompts").classList.add("hidden");
+          await executeWithConfirmFlow(
+            { client: state.activeClient, message: rendered, images: [], kind: postKind },
+            async (res) => {
+              flagIfMisalign();
+              state.postedCount++;
+              toast(res.dry_run ? `[DRY RUN] Logged prompt to ${state.activeClient}` : `Sent prompt to ${state.activeClient}`);
+              await refreshOutboxCount();
+              updateDonePill();
+            },
+          );
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      } finally {
+        btnPromptSend.disabled = !canSendWa;
+        state.inFlightActions.delete("prompt_send");
       }
     };
     list.appendChild(card);
@@ -2941,7 +3342,9 @@ function renderPromptsLibrary() {
 async function refreshOutboxCount() {
   try {
     const data = await api("/api/outbox");
-    $("outbox-badge").textContent = (data.items || []).length;
+    const items = data.items || [];
+    $("outbox-badge").textContent = items.length;
+    hydrateLedgerFromOutbox(items);
   } catch {}
 }
 
@@ -3116,12 +3519,16 @@ function bindUI() {
     $("btn-capture-offline-snap").onclick = captureOfflineStatusScreenshot;
   }
   $("btn-offline-send").onclick = async () => {
+    const btn = $("btn-offline-send");
+    if (state.inFlightActions.has("offline_send")) return;
+    const attachChecked = $("chk-offline-attach-img") ? $("chk-offline-attach-img").checked : false;
+    if (attachChecked && state.offlineSnapshotLoading) {
+      toast("Capturing Vehicle Status screenshot — please wait a second...", "warn");
+      return;
+    }
+    state.inFlightActions.add("offline_send");
+    if (btn) btn.disabled = true;
     try {
-      const attachChecked = $("chk-offline-attach-img") ? $("chk-offline-attach-img").checked : false;
-      if (attachChecked && state.offlineSnapshotLoading) {
-        toast("Capturing Vehicle Status screenshot — please wait a second...", "warn");
-        return;
-      }
       const imgs = attachChecked && state.offlineSnapshot?.image_url ? [state.offlineSnapshot.image_url] : [];
       await executeWithConfirmFlow(
         {
@@ -3136,7 +3543,12 @@ function bindUI() {
           openCrmReviewModal();
         },
       );
-    } catch (e) { toast(e.message, "err"); }
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+      state.inFlightActions.delete("offline_send");
+    }
   };
   $("btn-offline-skip").onclick = openCrmReviewModal;
 
@@ -3204,10 +3616,14 @@ function bindUI() {
     };
   });
   $("btn-allclear-send").onclick = async () => {
+    const btn = $("btn-allclear-send");
+    if (state.inFlightActions.has("allclear_send")) return;
     if (!canPostSnapshotView()) {
       toast("Cannot post while cameras are Connecting or unloaded — wait for Snapshot View to complete!", "err");
       return;
     }
+    state.inFlightActions.add("allclear_send");
+    if (btn) btn.disabled = true;
     try {
       const imgs = state.snapshotComposite?.image_url
         ? [state.snapshotComposite.image_url]
@@ -3228,7 +3644,12 @@ function bindUI() {
           }
         },
       );
-    } catch (e) { toast(e.message, "err"); }
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+      state.inFlightActions.delete("allclear_send");
+    }
   };
 
   // Alert type filter chips + Cautio.ai time/attachments/ack/vehicle/dedupe controls
@@ -3372,16 +3793,30 @@ function bindUI() {
   $("btn-finish-to-crm").onclick = openCrmReviewModal;
 
   $("btn-flush-queue").onclick = async () => {
-    if (!state.queue.length) return;
+    if (!state.queue.length || state.inFlightActions.has("flush_queue")) return;
+    const btn = $("btn-flush-queue");
+    const prevText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Sending Queue...";
+    }
     try {
+      const queuedCount = state.queue.length;
       const res = await flushWhatsAppQueue(state.queue);
-      state.postedCount += state.queue.length;
+      state.postedCount += queuedCount;
       state.queue = [];
       updateDonePill();
       renderTinderDeck();
       await refreshOutboxCount();
       toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Sent ${res.sent} queued posts to WA!`);
-    } catch (e) { toast(e.message, "err"); }
+    } catch (e) {
+      toast(e.message, "err");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevText || "🚀 Flush Queue";
+      }
+    }
   };
 
   // Misalignment modal (3-type selector + camera + variants)
@@ -3577,6 +4012,8 @@ function bindUI() {
   $("btn-wa-confirm-send").onclick = async () => {
     const pending = state.pendingWaConfirm;
     if (!pending || state.waConfirmInFlight) return;
+    const btn = $("btn-wa-confirm-send");
+    btn.disabled = true;
     const dupReason = wasRecentlySentDuplicate(pending.postParams);
     if (dupReason) {
       closeWaConfirm();
@@ -3585,13 +4022,12 @@ function bindUI() {
     }
     state.waConfirmInFlight = true;
     state.pendingWaConfirm = null;
-    const btn = $("btn-wa-confirm-send");
-    btn.disabled = true;
     btn.textContent = "Sending...";
     try {
       const res = await dispatchWhatsAppPost({
         ...pending.postParams,
         action: "confirm",
+        request_id: makeWaRequestId("confirm"),
         stage_id: pending.stageRes?.stage_id || "",
         expected_title: pending.stageRes?.resolved_title || "",
       });
@@ -3627,6 +4063,7 @@ function bindUI() {
         dry_run: false,
         target: stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client,
         client: postParams.client,
+        alert_id: postParams.alert_id || null,
         message: postParams.message,
         images: postParams.images || [],
         result: "Staged by Bridge, confirmed & sent manually in WhatsApp",

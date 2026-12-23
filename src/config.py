@@ -362,6 +362,7 @@ class ConfigStore:
         if "vehicle_number" not in ctx and "vehicle" in ctx:
             ctx["vehicle_number"] = ctx["vehicle"]
         rendered = ensure_bold_team_mention(template.format_map(ctx).strip())
+        rendered = re.sub(r"\b(km/hr?)\s+\1\b", r"\1", rendered, flags=re.IGNORECASE)
         if category == "status_messages":
             rendered = re.sub(r"\b1\s+Vehicles\s+are\s+active\b", "1 Vehicle is active", rendered)
         return rendered

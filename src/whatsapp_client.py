@@ -5,12 +5,16 @@ strictly guarded by dry_run=True so nothing touches real client groups during te
 """
 
 import base64
+import hashlib
 import mimetypes
 import os
+import re
+import threading
+import time
 import urllib.parse
 from src.bridge_hub import bridge_hub
 from src.config import ConfigStore, CACHE_DIR
-from src.cautio_client import cache_remote_image
+from src.cautio_client import cache_remote_image, extract_video_thumbnail
 from src.playwright_worker import worker
 from src.logger import log
 
@@ -26,6 +30,11 @@ def _resolve_local_paths(image_urls: list[str] | None) -> list[str]:
             _, local_p = cache_remote_image(raw_url, subdir="alerts")
             if local_p and os.path.exists(local_p):
                 paths.append(local_p)
+        elif u.startswith("/api/video-thumb?url="):
+            raw_url = urllib.parse.unquote(u.split("url=", 1)[1])
+            _, thumb_p = extract_video_thumbnail(raw_url, subdir="alerts")
+            if thumb_p and os.path.exists(thumb_p):
+                paths.append(thumb_p)
         elif u.startswith("http://") or u.startswith("https://"):
             _, local_p = cache_remote_image(u, subdir="alerts")
             if local_p and os.path.exists(local_p):
@@ -39,8 +48,126 @@ def _resolve_local_paths(image_urls: list[str] | None) -> list[str]:
     return paths
 
 
+def _strip_wa_text(text: str) -> str:
+    cleaned = re.sub(r"[*_~`]+", "", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _media_sig_digest(val: str) -> str:
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if not s.startswith("data:") and len(s) <= 160:
+        return s
+    return "h_" + hashlib.sha256(s.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
 class WhatsAppClient:
     """High-level WhatsApp Web dispatcher."""
+
+    _ALERT_TTL_SEC = 15 * 60
+    _FP_TTL_SEC = 3 * 60
+    _MEDIA_TTL_SEC = 2 * 60
+    _REQ_TTL_SEC = 10 * 60
+
+    def __init__(self):
+        self._send_lock = threading.Lock()
+        self._inflight_requests: set[str] = set()
+        self._sent_ledger: dict[str, float] = {}
+
+    @staticmethod
+    def _target_aliases(group_name: str, group_link: str, expected_title: str, client_name: str, extra_title: str = "") -> list[str]:
+        aliases = []
+        seen = set()
+        for raw in (extra_title, expected_title, group_name, group_link, client_name):
+            norm = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+            if norm and norm not in seen:
+                seen.add(norm)
+                aliases.append(norm)
+        return aliases or ["default"]
+
+    def _build_dedupe_keys(
+        self,
+        *,
+        group_name: str,
+        group_link: str,
+        expected_title: str,
+        client_name: str,
+        text: str,
+        media_sig: str,
+        alert_id,
+        stage_id: str,
+        request_id: str,
+        extra_title: str = "",
+    ) -> dict:
+        aliases = self._target_aliases(group_name, group_link, expected_title, client_name, extra_title)
+        msg_norm = _strip_wa_text(text)
+        m_dig = _media_sig_digest(media_sig)
+        aid = str(alert_id or "").strip()
+        return {
+            "request_id": str(request_id or "").strip(),
+            "stage_id": str(stage_id or "").strip(),
+            "alert_keys": [f"alert:{a}|{aid}" for a in aliases] if aid else [],
+            "fp_keys": [f"fp:{a}|{msg_norm}|{m_dig}" for a in aliases],
+            "media_keys": [f"media:{a}|{m_dig}" for a in aliases] if m_dig else [],
+        }
+
+    def _prune_ledger_locked(self, now: float):
+        cutoff = now - self._ALERT_TTL_SEC
+        stale = [k for k, ts in self._sent_ledger.items() if ts < cutoff]
+        for k in stale:
+            del self._sent_ledger[k]
+
+    def _check_and_reserve_send(self, action: str, keys: dict) -> dict | None:
+        now = time.time()
+        req_id = keys["request_id"]
+        stage_id = keys["stage_id"]
+        with self._send_lock:
+            self._prune_ledger_locked(now)
+            if req_id:
+                if req_id in self._inflight_requests:
+                    return {"ok": False, "duplicateBlocked": True, "busy": True, "error": "Guardrail: identical request is already in flight."}
+                ts = self._sent_ledger.get(f"req:{req_id}")
+                if ts and now - ts < self._REQ_TTL_SEC:
+                    return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: blocked duplicate WhatsApp request."}
+            if action == "confirm" and stage_id:
+                ts = self._sent_ledger.get(f"stage:{stage_id}")
+                if ts and now - ts < self._ALERT_TTL_SEC:
+                    return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: blocked duplicate confirm for already-sent stage."}
+            if action in ("send", "confirm", "stage"):
+                for ak in keys["alert_keys"]:
+                    ts = self._sent_ledger.get(ak)
+                    if ts and now - ts < self._ALERT_TTL_SEC:
+                        return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: this exact alert was already sent recently."}
+                for fk in keys["fp_keys"]:
+                    ts = self._sent_ledger.get(fk)
+                    if ts and now - ts < self._FP_TTL_SEC:
+                        return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: identical message & media was already sent seconds ago."}
+                for mk in keys["media_keys"]:
+                    ts = self._sent_ledger.get(mk)
+                    if ts and now - ts < self._MEDIA_TTL_SEC:
+                        return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: identical media attachment was already sent seconds ago."}
+            if req_id:
+                self._inflight_requests.add(req_id)
+        return None
+
+    def _release_and_record_send(self, action: str, keys: dict, res: dict, resolved_title: str = "", extra_kwargs: dict | None = None):
+        now = time.time()
+        req_id = keys["request_id"]
+        with self._send_lock:
+            if req_id:
+                self._inflight_requests.discard(req_id)
+            if not res.get("ok"):
+                return
+            self._prune_ledger_locked(now)
+            if req_id:
+                self._sent_ledger[f"req:{req_id}"] = now
+            if action == "confirm" and keys["stage_id"]:
+                self._sent_ledger[f"stage:{keys['stage_id']}"] = now
+            if action != "stage":
+                final_keys = self._build_dedupe_keys(extra_title=resolved_title, **(extra_kwargs or {})) if resolved_title and extra_kwargs else keys
+                for k in (*final_keys["alert_keys"], *final_keys["fp_keys"], *final_keys["media_keys"]):
+                    self._sent_ledger[k] = now
 
     def status(self) -> dict:
         hub_st = bridge_hub.peer_status("whatsapp")
@@ -98,6 +225,10 @@ class WhatsAppClient:
         group_link: str = "",
         action: str = "send",
         expected_title: str = "",
+        alert_id=None,
+        stage_id: str = "",
+        media_sig: str = "",
+        request_id: str = "",
     ) -> dict:
         group_name = (group_name or "").strip()
         group_link = (group_link or "").strip()
@@ -121,6 +252,7 @@ class WhatsAppClient:
                 "dry_run": True,
                 "target": target_label or "(No WhatsApp group mapped)",
                 "client": client_name,
+                "alert_id": alert_id,
                 "message": text,
                 "images": image_urls or [],
                 "result": "Simulated (DRY RUN — not sent to WhatsApp)",
@@ -131,27 +263,64 @@ class WhatsAppClient:
         if action != "confirm" and not group_name and not group_link:
             return {"ok": False, "error": f"No WhatsApp group name or link configured for '{client_name}'."}
 
-        hub_st = bridge_hub.peer_status("whatsapp")
-        if hub_st.get("connected"):
-            data_urls = self._encode_data_urls(local_paths) if action != "confirm" else []
-            res = bridge_hub.enqueue_and_wait(
-                "whatsapp",
-                {
-                    "action": action,
-                    "group_name": group_name,
-                    "group_link": group_link,
-                    "expected_title": expected_title,
-                    "message": text,
-                    "images": data_urls,
-                },
-                timeout=90.0,
+        eff_media_sig = str(media_sig or (image_urls[0] if image_urls else "") or "")
+        key_kwargs = {
+            "group_name": group_name,
+            "group_link": group_link,
+            "expected_title": expected_title,
+            "client_name": client_name,
+            "text": text,
+            "media_sig": eff_media_sig,
+            "alert_id": alert_id,
+            "stage_id": stage_id,
+            "request_id": request_id,
+        }
+        dedupe_keys = self._build_dedupe_keys(**key_kwargs)
+        blocked = self._check_and_reserve_send(action, dedupe_keys)
+        if blocked:
+            log.warning(f"Blocked duplicate WhatsApp {action} for '{client_name}': {blocked.get('error')}")
+            return blocked
+
+        res: dict = {"ok": False, "error": "WhatsApp dispatch did not complete"}
+        try:
+            hub_st = bridge_hub.peer_status("whatsapp")
+            if hub_st.get("connected"):
+                data_urls = self._encode_data_urls(local_paths) if action != "confirm" else []
+                res = bridge_hub.enqueue_and_wait(
+                    "whatsapp",
+                    {
+                        "action": action,
+                        "group_name": group_name,
+                        "group_link": group_link,
+                        "expected_title": expected_title,
+                        "client": client_name,
+                        "alert_id": alert_id,
+                        "stage_id": stage_id,
+                        "media_sig": eff_media_sig,
+                        "request_id": request_id,
+                        "message": text,
+                        "images": data_urls,
+                    },
+                    timeout=90.0,
+                )
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "Invalid response from Chrome Bridge."}
+                via_label = "Sent via Chrome WA Bridge"
+            else:
+                if action in ("stage", "confirm"):
+                    return {"ok": False, "error": "Stage & Confirm requires Chrome Bridge connected to your WhatsApp tab."}
+                res = worker.submit(lambda w: w.wa_send(group_name, text, local_paths), timeout=45.0)
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "Invalid response from Playwright worker."}
+                via_label = "Sent live"
+        finally:
+            self._release_and_record_send(
+                action,
+                dedupe_keys,
+                res,
+                resolved_title=str(res.get("resolved_title") or ""),
+                extra_kwargs=key_kwargs,
             )
-            via_label = "Sent via Chrome WA Bridge"
-        else:
-            if action in ("stage", "confirm"):
-                return {"ok": False, "error": "Stage & Confirm requires Chrome Bridge connected to your WhatsApp tab."}
-            res = worker.submit(lambda w: w.wa_send(group_name, text, local_paths), timeout=45.0)
-            via_label = "Sent live"
 
         if res.get("ui_report"):
             self._save_ui_analysis(res["ui_report"])
@@ -162,6 +331,7 @@ class WhatsAppClient:
                 "dry_run": False,
                 "target": res.get("resolved_title") or target_label,
                 "client": client_name,
+                "alert_id": alert_id,
                 "message": text,
                 "images": image_urls or [],
                 "result": f"{via_label} ({res.get('sent_with_media', len(image_urls or []))} image(s))",

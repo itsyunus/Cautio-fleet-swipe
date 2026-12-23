@@ -7,7 +7,10 @@ handles vehicle status counts, alert fetching/hydration, image caching, and devi
 import base64
 import hashlib
 import os
+import subprocess
 import time
+import urllib.parse
+import uuid
 from datetime import datetime
 import requests
 from src.config import ConfigStore, CACHE_DIR
@@ -57,15 +60,99 @@ def _format_ts(ts_ms) -> str:
         return str(ts_ms or "")
 
 
+def _clean_urls(urls) -> list[str]:
+    out = []
+    seen = set()
+    for u in urls or []:
+        s = str(u or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _is_blank_location(val: str | None) -> bool:
+    s = str(val or "").strip()
+    if not s:
+        return True
+    low = s.lower()
+    if low in ("location unavailable", "unavailable", "unknown", "none", "null"):
+        return True
+    return s.replace(" ", "") in ("0,0", "0.0,0.0")
+
+
+def _extract_location(det_data: dict, item: dict) -> str:
+    for cand in (
+        det_data.get("incident_location"),
+        det_data.get("location"),
+        item.get("location"),
+        item.get("incident_location"),
+    ):
+        if not _is_blank_location(cand):
+            return str(cand).strip()
+    for src in (det_data, item):
+        coords = src.get("incident_coordinates") or {}
+        if isinstance(coords, dict):
+            try:
+                lat = float(coords.get("latitude") or 0)
+                lng = float(coords.get("longitude") or 0)
+                if (abs(lat) > 0.0001 or abs(lng) > 0.0001) and abs(lat) <= 90 and abs(lng) <= 180:
+                    return f"{lat:.5f}, {lng:.5f}"
+            except (TypeError, ValueError):
+                pass
+    return "Location unavailable"
+
+
+def _extract_speed(det_data: dict, item: dict) -> str:
+    for src in (det_data, item):
+        meta = src.get("metadata")
+        if isinstance(meta, dict) and "speed" in meta:
+            val = meta.get("speed")
+            if val is not None and str(val).strip() != "":
+                return f"{val} km/hr"
+    return "— km/hr"
+
+
+def _build_vehicle_lookup(vehicles_raw: list | None) -> tuple[dict, dict]:
+    by_id: dict[str, dict] = {}
+    by_device: dict[str, dict] = {}
+    for v in vehicles_raw or []:
+        if not isinstance(v, dict):
+            continue
+        plate = ((v.get("license") or {}).get("plate_number") or v.get("plate_number") or "").strip()
+        drv = (v.get("driver_details") or {}).get("name") or v.get("driver_name") or ""
+        info = {"plate_number": plate, "driver_name": str(drv or "").strip()}
+        vid = str(v.get("id") or "").strip()
+        if vid:
+            by_id[vid] = info
+        for d in v.get("devices") or []:
+            if isinstance(d, dict):
+                dev_num = str(d.get("device_number") or "").strip()
+                if dev_num:
+                    by_device[dev_num] = info
+    return by_id, by_device
+
+
+def _extract_driver_name(det_data: dict, item: dict, veh_info: dict | None = None) -> str:
+    for src in (det_data, item):
+        dd = src.get("driver_details")
+        if isinstance(dd, dict) and str(dd.get("name") or "").strip():
+            return str(dd["name"]).strip()
+        if str(src.get("driver_name") or "").strip():
+            return str(src["driver_name"]).strip()
+    if veh_info and veh_info.get("driver_name"):
+        return veh_info["driver_name"]
+    return "Unavailable"
+
+
 def cache_remote_image(url: str, subdir: str = "alerts") -> tuple[str, str]:
-    """Downloads a remote image or video URL to local cache so UI & WhatsApp Web can access it cleanly."""
+    """Downloads a remote image or video URL atomically to local cache so UI & WhatsApp Web can access it cleanly."""
     if not url:
         return "", ""
     if url.startswith("/cache/"):
         rel = url.lstrip("/")
         return url, os.path.join(os.path.dirname(CACHE_DIR), rel)
 
-    import urllib.parse
     dest_dir = os.path.join(CACHE_DIR, subdir)
     os.makedirs(dest_dir, exist_ok=True)
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
@@ -94,13 +181,57 @@ def cache_remote_image(url: str, subdir: str = "alerts") -> tuple[str, str]:
                 ext = ".png"
                 local_path = os.path.join(dest_dir, f"{digest}{ext}")
                 web_url = f"/cache/{subdir}/{digest}{ext}"
-            with open(local_path, "wb") as f:
+            tmp_path = os.path.join(dest_dir, f".{digest}_{uuid.uuid4().hex[:8]}{ext}")
+            with open(tmp_path, "wb") as f:
                 f.write(r.content)
+            os.replace(tmp_path, local_path)
             return web_url, local_path
     except Exception as exc:
         log.warning(f"Failed caching media {url}: {exc}")
 
     return url, ""
+
+
+def extract_video_thumbnail(video_url: str, subdir: str = "alerts") -> tuple[str, str]:
+    """Downloads a remote alert video once and extracts a JPEG keyframe via ffmpeg."""
+    if not video_url:
+        return "", ""
+    dest_dir = os.path.join(CACHE_DIR, subdir)
+    os.makedirs(dest_dir, exist_ok=True)
+    digest = hashlib.sha1(video_url.encode("utf-8")).hexdigest()[:16]
+    thumb_name = f"{digest}_thumb.jpg"
+    thumb_path = os.path.join(dest_dir, thumb_name)
+    thumb_web = f"/cache/{subdir}/{thumb_name}"
+
+    if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 0:
+        return thumb_web, thumb_path
+
+    _, local_vid = cache_remote_image(video_url, subdir=subdir)
+    if not local_vid or not os.path.isfile(local_vid):
+        return "", ""
+
+    for seek in ("00:00:01", "00:00:00"):
+        tmp_thumb = os.path.join(dest_dir, f".{digest}_{uuid.uuid4().hex[:8]}_thumb.jpg")
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-ss", seek, "-i", local_vid, "-frames:v", "1", "-q:v", "2", tmp_thumb],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+            if proc.returncode == 0 and os.path.isfile(tmp_thumb) and os.path.getsize(tmp_thumb) > 0:
+                os.replace(tmp_thumb, thumb_path)
+                return thumb_web, thumb_path
+        except Exception as exc:
+            log.warning(f"Video thumbnail extraction failed ({seek}) for {video_url}: {exc}")
+        finally:
+            if os.path.exists(tmp_thumb):
+                try:
+                    os.remove(tmp_thumb)
+                except OSError:
+                    pass
+    return "", ""
 
 
 class CautioClient:
@@ -278,7 +409,68 @@ class CautioClient:
             "vehicles": parsed_vehicles,
         }
 
-    def _hydrate_alerts(self, clean_id: str, res: dict, wanted_types: list[int]) -> dict:
+    def _hydrate_single_alert(self, item: dict, det_data: dict, veh_lookup: tuple[dict, dict] | None = None) -> dict:
+        a_id = item.get("id") or det_data.get("id")
+        a_type = item.get("type")
+        if a_type is None:
+            a_type = det_data.get("alert_type")
+        label, tmpl_key, is_fatigue = ALERT_TYPE_LABELS.get(a_type, (f"Alert #{a_type}", "generic", False))
+
+        by_id, by_device = veh_lookup or ({}, {})
+        vid = str(det_data.get("vehicle_id") or item.get("vehicle_id") or "").strip()
+        dev_num = str(det_data.get("device_number") or item.get("device_number") or "").strip()
+        veh_info = by_id.get(vid) or by_device.get(dev_num) or {}
+
+        raw_imgs = _clean_urls(det_data.get("image_urls")) or _clean_urls(item.get("image_urls"))
+        raw_vids = _clean_urls(det_data.get("video_urls")) or _clean_urls(item.get("video_urls"))
+        proxy_imgs = [
+            u if u.startswith("/cache/") else f"/api/image?url={urllib.parse.quote(u, safe='')}"
+            for u in raw_imgs
+        ]
+        generated_from_video = False
+        if not proxy_imgs and raw_vids:
+            proxy_imgs = [f"/api/video-thumb?url={urllib.parse.quote(raw_vids[0], safe='')}"]
+            generated_from_video = True
+
+        veh_num = (
+            str(det_data.get("vehicle_number") or "").strip()
+            or str(item.get("vehicle_number") or "").strip()
+            or veh_info.get("plate_number")
+            or "Unknown"
+        )
+        raw_ts = (
+            det_data.get("incident_time")
+            or item.get("timestamp")
+            or det_data.get("end_time")
+            or item.get("end_time")
+            or det_data.get("start_time")
+            or item.get("start_time")
+        )
+        cat_val = det_data.get("category") if det_data.get("category") is not None else item.get("category", "")
+        ack_obj = det_data.get("acknowledgement") or item.get("acknowledgement")
+
+        return {
+            "id": a_id,
+            "device_number": dev_num or item.get("device_number"),
+            "start_time": det_data.get("start_time") or item.get("start_time") or "",
+            "end_time": det_data.get("end_time") or item.get("end_time") or "",
+            "alert_type": a_type,
+            "template_key": tmpl_key,
+            "alert_label": label,
+            "category": f"Category {cat_val}",
+            "vehicle_number": veh_num,
+            "location": _extract_location(det_data, item),
+            "incident_time": _format_ts(raw_ts),
+            "speed": _extract_speed(det_data, item),
+            "driver_name": _extract_driver_name(det_data, item, veh_info),
+            "image_urls": proxy_imgs,
+            "video_urls": raw_vids,
+            "generated_from_video": generated_from_video,
+            "is_fatigue": is_fatigue,
+            "acknowledged": bool(ack_obj and ack_obj.get("at")),
+        }
+
+    def _hydrate_alerts(self, clean_id: str, res: dict, wanted_types: list[int], vehicles_raw: list | None = None) -> dict:
         if not res.get("ok"):
             log.warning(f"alerts fetch failed ({res.get('status')}): {res.get('data')}")
             return res
@@ -287,6 +479,7 @@ class CautioClient:
         if wanted_types:
             allowed = set(wanted_types)
             items = [it for it in items if it.get("type") in allowed]
+
         detail_calls = [
             {
                 "method": "GET",
@@ -299,41 +492,82 @@ class CautioClient:
             }
             for item in items
         ]
-        detail_results = worker.submit(lambda w: w.cautio_api_batch(detail_calls), timeout=40.0) if detail_calls else []
+        detail_results = worker.submit(lambda w: w.cautio_api_batch(detail_calls), timeout=90.0) if detail_calls else []
 
-        import urllib.parse
+        failed_indices = [idx for idx, det in enumerate(detail_results) if not (det and det.get("ok"))]
+        if failed_indices:
+            time.sleep(0.4)
+            retry_calls = []
+            for idx in failed_indices:
+                det = detail_results[idx] or {}
+                item = items[idx]
+                if det.get("status") == 404:
+                    retry_calls.append({
+                        "method": "GET",
+                        "path": f"/v2/organisations/{clean_id}/alerts/{item.get('id')}",
+                        "params": {},
+                    })
+                else:
+                    retry_calls.append(detail_calls[idx])
+            retry_results = worker.submit(lambda w: w.cautio_api_batch(retry_calls), timeout=60.0)
+            for idx, rdet in zip(failed_indices, retry_results):
+                if rdet and rdet.get("ok"):
+                    detail_results[idx] = rdet
+            still_failed = [
+                (items[idx].get("id"), (detail_results[idx] or {}).get("status"), (detail_results[idx] or {}).get("error"))
+                for idx in failed_indices
+                if not (detail_results[idx] and detail_results[idx].get("ok"))
+            ]
+            if still_failed:
+                log.warning(f"org={clean_id} alert detail hydration failed for {len(still_failed)}/{len(items)} alerts (sample={still_failed[:3]})")
+
+        veh_lookup = _build_vehicle_lookup(vehicles_raw)
         hydrated = []
         for idx, item in enumerate(items):
-            a_id = item.get("id")
-            a_type = item.get("type")
-            label, tmpl_key, is_fatigue = ALERT_TYPE_LABELS.get(a_type, (f"Alert #{a_type}", "generic", False))
             det = detail_results[idx] if idx < len(detail_results) else {}
-            det_data = ((det.get("data") or {}).get("data") or {}) if det.get("ok") else {}
-            raw_imgs = det_data.get("image_urls") or []
-            proxy_imgs = [
-                u if u.startswith("/cache/") else f"/api/image?url={urllib.parse.quote(u, safe='')}"
-                for u in raw_imgs if u
-            ]
-
-            hydrated.append({
-                "id": a_id,
-                "device_number": item.get("device_number"),
-                "alert_type": a_type,
-                "template_key": tmpl_key,
-                "alert_label": label,
-                "category": f"Category {item.get('category', '')}",
-                "vehicle_number": det_data.get("vehicle_number") or item.get("vehicle_number") or "Unknown",
-                "location": det_data.get("incident_location") or item.get("location") or "Location unavailable",
-                "incident_time": _format_ts(det_data.get("incident_time") or item.get("timestamp")),
-                "speed": f"{(det_data.get('metadata') or item.get('metadata') or {}).get('speed', '—')} km/hr",
-                "driver_name": (det_data.get("driver_details") or item.get("driver_details") or {}).get("name") or "Unavailable",
-                "image_urls": proxy_imgs,
-                "video_urls": det_data.get("video_urls") or [],
-                "is_fatigue": is_fatigue,
-                "acknowledged": bool(item.get("acknowledgement") and item["acknowledgement"].get("at")),
-            })
+            det_data = ((det.get("data") or {}).get("data") or {}) if det and det.get("ok") else {}
+            hydrated.append(self._hydrate_single_alert(item, det_data, veh_lookup))
 
         return {"ok": True, "items": hydrated}
+
+    def refresh_alert(
+        self,
+        org_id: str,
+        alert_id: str,
+        device_number: str = "",
+        start_time: str = "",
+        end_time: str = "",
+    ) -> dict:
+        """Re-fetches a single alert's details (for delayed media/metadata upload) and returns hydrated dict."""
+        clean_id = _clean_org_id(org_id)
+        if not clean_id or not alert_id:
+            return {"ok": False, "error": "org_id and alert_id are required"}
+
+        params = {}
+        if device_number:
+            params["device_number"] = device_number
+        if start_time:
+            params["start_time"] = start_time
+        if end_time:
+            params["end_time"] = end_time
+
+        path = f"/v2/organisations/{clean_id}/alerts/{alert_id}"
+        res = worker.submit(lambda w: w.cautio_api("GET", path, params=params), timeout=25.0)
+        if not res.get("ok") and params:
+            res = worker.submit(lambda w: w.cautio_api("GET", path, params={}), timeout=25.0)
+        if not res.get("ok"):
+            return {"ok": False, "error": res.get("error") or f"HTTP {res.get('status')}", "status": res.get("status")}
+
+        det_data = (res.get("data") or {}).get("data") or {}
+        if not isinstance(det_data, dict):
+            det_data = {}
+        stub_item = {
+            "id": alert_id,
+            "device_number": device_number,
+            "start_time": start_time,
+            "end_time": end_time,
+        }
+        return {"ok": True, "alert": self._hydrate_single_alert(stub_item, det_data)}
 
     def get_org_live_status(self, org_id: str) -> dict:
         """
@@ -392,7 +626,7 @@ class CautioClient:
         status = self._finalize_live_status(clean_id, vehicles_raw)
         if status.get("all_offline"):
             return (status, {"ok": True, "items": []})
-        return (status, self._hydrate_alerts(clean_id, al_res, wanted_types))
+        return (status, self._hydrate_alerts(clean_id, al_res, wanted_types, vehicles_raw=vehicles_raw))
 
     def capture_vehicle_snapshots(self, org_id: str, vehicles: list[dict], channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
         """Captures one composite Snapshot View (or offline Vehicle Status) screenshot cleanly in headless backend."""

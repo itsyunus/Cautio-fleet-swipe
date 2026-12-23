@@ -416,9 +416,73 @@ class PlaywrightWorker:
                 };
             });
 
+            const fetchOne = async (item) => {
+                const execSingle = async (useNonce = null) => {
+                    const pr = await fetch('/api/auth/dpop-proof', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            requests: [{ method: item.method, url: item.htuUrl, ...(useNonce ? { nonce: useNonce } : {}) }]
+                        })
+                    });
+                    if (!pr.ok) {
+                        return { ok: false, status: pr.status, data: null, error: 'DPoP proof failed: HTTP ' + pr.status };
+                    }
+                    const pj = await pr.json();
+                    const accessToken = pj.accessToken;
+                    const proof = (pj.proofs || [])[0];
+                    if (!accessToken || !proof) {
+                        return { ok: false, status: 401, data: null, error: 'DPoP proof missing token' };
+                    }
+                    const headers = {
+                        'Authorization': 'DPoP ' + accessToken,
+                        'DPoP': proof,
+                    };
+                    if (item.body !== null && item.body !== undefined) {
+                        headers['Content-Type'] = 'application/json';
+                    }
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 25000);
+                    try {
+                        const resp = await fetch(item.fullUrl, {
+                            method: item.method,
+                            cache: 'no-store',
+                            headers,
+                            body: item.body !== null && item.body !== undefined ? JSON.stringify(item.body) : undefined,
+                            signal: ctrl.signal,
+                        });
+                        if (resp.status === 401 && !useNonce) {
+                            const dpopNonce = resp.headers.get('dpop-nonce');
+                            if (dpopNonce) {
+                                return await execSingle(dpopNonce);
+                            }
+                        }
+                        const text = await resp.text();
+                        let parsed = null;
+                        try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+                        return {
+                            ok: resp.ok,
+                            status: resp.status,
+                            data: parsed,
+                            error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
+                        };
+                    } catch (err) {
+                        return {
+                            ok: false,
+                            status: 0,
+                            data: null,
+                            error: err?.name === 'AbortError' ? 'Cautio API request timed out' : (err?.message || String(err)),
+                        };
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                };
+                return execSingle(null);
+            };
+
             const results = [];
-            for (let offset = 0; offset < prepared.length; offset += 40) {
-                const chunk = prepared.slice(offset, offset + 40);
+            for (let offset = 0; offset < prepared.length; offset += 15) {
+                const chunk = prepared.slice(offset, offset + 15);
                 const pr = await fetch('/api/auth/dpop-proof', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -440,42 +504,49 @@ class PlaywrightWorker:
                     if (item.body !== null && item.body !== undefined) {
                         headers['Content-Type'] = 'application/json';
                     }
-                    let resp = await fetch(item.fullUrl, {
-                        method: item.method,
-                        cache: 'no-store',
-                        headers,
-                        body: item.body ? JSON.stringify(item.body) : undefined,
-                    });
-                    if (resp.status === 401) {
-                        const dpopNonce = resp.headers.get('dpop-nonce');
-                        if (dpopNonce) {
-                            const r2 = await fetch('/api/auth/dpop-proof', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] })
-                            });
-                            if (r2.ok) {
-                                const j2 = await r2.json();
-                                headers['Authorization'] = 'DPoP ' + j2.accessToken;
-                                headers['DPoP'] = j2.proofs[0];
-                                resp = await fetch(item.fullUrl, {
-                                    method: item.method,
-                                    cache: 'no-store',
-                                    headers,
-                                    body: item.body ? JSON.stringify(item.body) : undefined,
-                                });
+                    let res = null;
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 25000);
+                    try {
+                        let resp = await fetch(item.fullUrl, {
+                            method: item.method,
+                            cache: 'no-store',
+                            headers,
+                            body: item.body !== null && item.body !== undefined ? JSON.stringify(item.body) : undefined,
+                            signal: ctrl.signal,
+                        });
+                        if (resp.status === 401) {
+                            const dpopNonce = resp.headers.get('dpop-nonce');
+                            if (dpopNonce) {
+                                res = await fetchOne(item);
                             }
                         }
+                        if (!res) {
+                            const text = await resp.text();
+                            let parsed = null;
+                            try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+                            res = {
+                                ok: resp.ok,
+                                status: resp.status,
+                                data: parsed,
+                                error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
+                            };
+                        }
+                    } catch (err) {
+                        res = {
+                            ok: false,
+                            status: 0,
+                            data: null,
+                            error: err?.name === 'AbortError' ? 'Cautio API request timed out' : (err?.message || String(err)),
+                        };
+                    } finally {
+                        clearTimeout(timer);
                     }
-                    const text = await resp.text();
-                    let parsed = null;
-                    try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
-                    return {
-                        ok: resp.ok,
-                        status: resp.status,
-                        data: parsed,
-                        error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
-                    };
+                    if (!res.ok && (res.status === 0 || res.status === 401 || res.status === 429 || res.status >= 500)) {
+                        await new Promise(r => setTimeout(r, 300));
+                        res = await fetchOne(item);
+                    }
+                    return res;
                 }));
                 results.push(...chunkRes);
             }

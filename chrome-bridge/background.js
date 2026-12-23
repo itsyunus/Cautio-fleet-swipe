@@ -313,46 +313,172 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
 }
 
 let waSendInFlight = false;
-const recentWaSentMap = new Map();
-const consumedStageIds = new Set();
+const WA_SENT_LEDGER_KEY = "cautio_wa_sent_ledger_v1";
+const WA_LEDGER_MAX_AGE_MS = 15 * 60 * 1000;
+let waLedgerLoaded = false;
+const waSentLedger = new Map();
+const inFlightWaRequests = new Set();
 
-function waSendFingerprint(payload) {
-  const target = String(payload?.expected_title || payload?.group_name || payload?.group_link || "").trim().toLowerCase();
-  const msg = String(payload?.message || "").replace(/\s+/g, " ").trim();
-  const alertId = String(payload?.alert_id || "").trim();
-  const mediaSig = String(payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0]?.slice(0, 64) : "") || "");
-  return `${target}||${alertId}||${msg}||${mediaSig}`;
+function stripWaLedgerText(s) {
+  return String(s || "")
+    .replace(/[*_~`]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
-function waMediaFingerprint(payload) {
-  const target = String(payload?.expected_title || payload?.group_name || payload?.group_link || "").trim().toLowerCase();
-  const mediaSig = String(payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0]?.slice(0, 96) : "") || "");
-  return mediaSig ? `${target}||MEDIA||${mediaSig}` : "";
+function fastWaMediaDigest(val) {
+  const s = String(val || "").trim();
+  if (!s) return "";
+  if (!s.startsWith("data:") && s.length <= 160) return s;
+  let h = 2166136261;
+  const step = Math.max(1, Math.floor(s.length / 256));
+  for (let i = 0; i < s.length; i += step) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `h_${s.length}_${(h >>> 0).toString(36)}_${s.slice(-24)}`;
+}
+
+async function ensureWaSentLedgerLoaded() {
+  if (waLedgerLoaded) return;
+  waLedgerLoaded = true;
+  try {
+    const res = await chrome.storage.local.get(WA_SENT_LEDGER_KEY);
+    const saved = res?.[WA_SENT_LEDGER_KEY] || {};
+    const now = Date.now();
+    for (const [k, ts] of Object.entries(saved)) {
+      if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) {
+        waSentLedger.set(k, ts);
+      }
+    }
+  } catch {}
+}
+
+async function persistWaSentLedger() {
+  const now = Date.now();
+  for (const [k, ts] of waSentLedger.entries()) {
+    if (now - ts >= WA_LEDGER_MAX_AGE_MS) waSentLedger.delete(k);
+  }
+  if (waSentLedger.size > 250) {
+    const sorted = Array.from(waSentLedger.entries()).sort((a, b) => b[1] - a[1]).slice(0, 250);
+    waSentLedger.clear();
+    for (const [k, ts] of sorted) waSentLedger.set(k, ts);
+  }
+  try {
+    await chrome.storage.local.set({ [WA_SENT_LEDGER_KEY]: Object.fromEntries(waSentLedger.entries()) });
+  } catch {}
+}
+
+function waTargetAliases(payload, extraTitle = "") {
+  const set = new Set();
+  const add = (v) => {
+    const norm = String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (norm) set.add(norm);
+  };
+  add(extraTitle);
+  add(payload?.expected_title);
+  add(payload?.group_name);
+  add(payload?.group_link);
+  add(payload?.client);
+  const code = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
+  if (code) {
+    add(`invite:${code.toLowerCase()}`);
+    if (inviteTitleCache[code]) add(inviteTitleCache[code]);
+  }
+  if (set.size === 0) set.add("default");
+  return Array.from(set);
+}
+
+function getWaLedgerKeys(payload, extraTitle = "") {
+  const aliases = waTargetAliases(payload, extraTitle);
+  const msg = stripWaLedgerText(payload?.message);
+  const alertId = String(payload?.alert_id || "").trim();
+  const stageId = String(payload?.stage_id || "").trim();
+  const requestId = String(payload?.request_id || "").trim();
+  const rawMedia = payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0] : "") || "";
+  const mediaDigest = fastWaMediaDigest(rawMedia);
+
+  return {
+    requestId,
+    stageId,
+    alertKeys: alertId ? aliases.map((t) => `alert:${t}||${alertId}`) : [],
+    fpKeys: aliases.map((t) => `fp:${t}||${msg}||${mediaDigest}`),
+    mediaKeys: mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
+  };
+}
+
+function checkWaSentDuplicate(payload) {
+  const action = payload?.action || "send";
+  const now = Date.now();
+  const keys = getWaLedgerKeys(payload);
+
+  if (keys.requestId) {
+    if (inFlightWaRequests.has(keys.requestId)) {
+      return { ok: false, duplicateBlocked: true, busy: true, error: "Guardrail: identical request is already in flight." };
+    }
+    const reqTs = waSentLedger.get(`req:${keys.requestId}`);
+    if (reqTs && now - reqTs < 600000) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp request (already processed)." };
+    }
+  }
+  if (action === "confirm" && keys.stageId) {
+    const stTs = waSentLedger.get(`stage:${keys.stageId}`);
+    if (stTs && now - stTs < WA_LEDGER_MAX_AGE_MS) {
+      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp confirm for already-sent stage." };
+    }
+  }
+  if (action === "send" || action === "confirm" || action === "stage") {
+    for (const ak of keys.alertKeys) {
+      const prev = waSentLedger.get(ak);
+      if (prev && now - prev < WA_LEDGER_MAX_AGE_MS) {
+        return { ok: false, duplicateBlocked: true, error: "Guardrail: this exact alert was already sent to WhatsApp." };
+      }
+    }
+    for (const fk of keys.fpKeys) {
+      const prev = waSentLedger.get(fk);
+      if (prev && now - prev < 180000) {
+        return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp message (already sent seconds ago)." };
+      }
+    }
+    for (const mk of keys.mediaKeys) {
+      const prev = waSentLedger.get(mk);
+      if (prev && now - prev < 120000) {
+        return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp image/video (already sent seconds ago)." };
+      }
+    }
+  }
+  return null;
+}
+
+async function recordWaSentLedger(payload, res) {
+  const now = Date.now();
+  const keys = getWaLedgerKeys(payload, res?.resolved_title || "");
+  if (keys.requestId) waSentLedger.set(`req:${keys.requestId}`, now);
+  if ((payload?.action || "send") === "confirm" && keys.stageId) {
+    waSentLedger.set(`stage:${keys.stageId}`, now);
+  }
+  if ((payload?.action || "send") !== "stage") {
+    for (const ak of keys.alertKeys) waSentLedger.set(ak, now);
+    for (const fk of keys.fpKeys) waSentLedger.set(fk, now);
+    for (const mk of keys.mediaKeys) waSentLedger.set(mk, now);
+  }
+  await persistWaSentLedger();
 }
 
 async function sendWaViaTab(payload) {
+  await ensureInviteTitleCacheLoaded();
+  await ensureWaSentLedgerLoaded();
+
+  const dup = checkWaSentDuplicate(payload);
+  if (dup) return dup;
+
   if (waSendInFlight) {
     return { ok: false, busy: true, error: "WhatsApp send already in progress — please wait a moment." };
   }
   const action = payload?.action || "send";
-  const stageId = String(payload?.stage_id || "").trim();
-  const fp = waSendFingerprint(payload);
-  const mediaFp = waMediaFingerprint(payload);
-  const now = Date.now();
-
-  if (action === "confirm" || action === "send" || action === "stage") {
-    if (stageId && consumedStageIds.has(stageId)) {
-      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp confirm for already-sent stage." };
-    }
-    const prevAt = recentWaSentMap.get(fp);
-    if (prevAt && now - prevAt < 90000) {
-      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp message (already sent seconds ago)." };
-    }
-    const prevMediaAt = mediaFp ? recentWaSentMap.get(mediaFp) : null;
-    if (prevMediaAt && now - prevMediaAt < 60000) {
-      return { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate WhatsApp image/video (already sent seconds ago)." };
-    }
-  }
+  const reqId = String(payload?.request_id || "").trim();
+  if (reqId) inFlightWaRequests.add(reqId);
 
   waSendInFlight = true;
   const doneKeepalive = beginSwKeepalive();
@@ -362,19 +488,25 @@ async function sendWaViaTab(payload) {
     if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
 
     if (action === "confirm") {
-      const fast = await fastTabAction(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js", {
+      // Never auto-retry WA_CONFIRM_SEND after wakeAndEnsureTabContent, or a transient SW disconnect can double-click Send.
+      const ready = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
+      if (!ready.ping || ready.ping._commError) {
+        return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      }
+      const res = await sendTabMessage(ready.tab.id, {
         type: "WA_CONFIRM_SEND",
         payload: payload || {},
       });
-      if (!fast.res || fast.res._commError) {
-        return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      if (!res || res._commError) {
+        return {
+          ok: false,
+          error: "Lost connection to WhatsApp tab while confirming — verify in WhatsApp before retrying (click 'Already Sent Manually' if it went through).",
+        };
       }
-      if (fast.res.ok) {
-        if (stageId) consumedStageIds.add(stageId);
-        recentWaSentMap.set(fp, Date.now());
-        if (mediaFp) recentWaSentMap.set(mediaFp, Date.now());
+      if (res.ok) {
+        await recordWaSentLedger(payload, res);
       }
-      return fast.res;
+      return res;
     }
 
     const readyTab = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
@@ -425,8 +557,15 @@ async function sendWaViaTab(payload) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
 
-    // Retry once quietly inside the background tab if Chrome throttled search/render (never steal Chrome tab focus)
-    if (!res.ok && !viaInviteUrl && !skipGroupOpen && /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(String(res.error || ""))) {
+    // Retry once quietly inside the background tab if Chrome throttled search/render before any send
+    if (
+      !res.ok &&
+      !res.duplicateBlocked &&
+      !res.busy &&
+      !viaInviteUrl &&
+      !skipGroupOpen &&
+      /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(String(res.error || ""))
+    ) {
       await sleep(450);
       const retryRes = await sendTabMessage(tab.id, {
         type: "WA_EXEC_SEND",
@@ -441,11 +580,11 @@ async function sendWaViaTab(payload) {
       persistInviteTitle(inviteCode, res.resolved_title);
     }
     if (res.ok && action === "send") {
-      recentWaSentMap.set(fp, Date.now());
-      if (mediaFp) recentWaSentMap.set(mediaFp, Date.now());
+      await recordWaSentLedger(payload, res);
     }
     return res;
   } finally {
+    if (reqId) inFlightWaRequests.delete(reqId);
     waSendInFlight = false;
     doneKeepalive();
   }
@@ -529,6 +668,11 @@ async function runBridgeLoop() {
                 group_name: task.group_name || "",
                 group_link: task.group_link || "",
                 expected_title: task.expected_title || "",
+                client: task.client || "",
+                alert_id: task.alert_id || null,
+                stage_id: task.stage_id || "",
+                media_sig: task.media_sig || "",
+                request_id: task.request_id || task.id || "",
                 message: task.message,
                 images: task.images || [],
               });
@@ -1368,7 +1512,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         getSnapshotJobStatus,
         stopSnapshotJob,
         checkWaStatus,
-        sendWaViaTab: (p) => sendWaViaTab(p, senderTabId),
+        sendWaViaTab: (p) => sendWaViaTab(p),
         analyseWaTab,
       });
     })()

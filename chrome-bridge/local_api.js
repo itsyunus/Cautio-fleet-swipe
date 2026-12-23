@@ -327,7 +327,12 @@ function renderTemplate(msgs, category, key, vars) {
   };
   if (ctx.vehicle === undefined && ctx.vehicle_number !== undefined) ctx.vehicle = ctx.vehicle_number;
   if (ctx.vehicle_number === undefined && ctx.vehicle !== undefined) ctx.vehicle_number = ctx.vehicle;
-  let rendered = ensureBoldTeamMention(String(tpl).replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m)).trim());
+  let rendered = ensureBoldTeamMention(
+    String(tpl)
+      .replace(/\{(\w+)\}/g, (m, k) => (ctx[k] !== undefined && ctx[k] !== null ? String(ctx[k]) : m))
+      .replace(/\b(km\/hr?)\s+\1\b/gi, "$1")
+      .trim()
+  );
   if (category === "status_messages") {
     rendered = rendered.replace(/\b1\s+Vehicles\s+are\s+active\b/g, "1 Vehicle is active");
   }
@@ -394,6 +399,116 @@ function formatTs(ts) {
   } catch {
     return String(ts || "");
   }
+}
+
+function cleanAlertUrls(urls) {
+  const out = [];
+  const seen = new Set();
+  for (const u of urls || []) {
+    const s = String(u || "").trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function isBlankLocation(val) {
+  const s = String(val || "").trim();
+  if (!s) return true;
+  if (/^(location unavailable|unavailable|unknown|none|null)$/i.test(s)) return true;
+  return s.replace(/\s+/g, "") === "0,0" || s.replace(/\s+/g, "") === "0.0,0.0";
+}
+
+function extractAlertLocation(dd, item) {
+  for (const cand of [dd?.incident_location, dd?.location, item?.location, item?.incident_location]) {
+    if (!isBlankLocation(cand)) return String(cand).trim();
+  }
+  for (const src of [dd, item]) {
+    const c = src?.incident_coordinates;
+    if (c && typeof c === "object") {
+      const lat = Number(c.latitude);
+      const lng = Number(c.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+        return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+      }
+    }
+  }
+  return "Location unavailable";
+}
+
+function extractAlertSpeed(dd, item) {
+  for (const src of [dd, item]) {
+    const meta = src?.metadata;
+    if (meta && typeof meta === "object" && meta.speed !== undefined && meta.speed !== null && String(meta.speed).trim() !== "") {
+      return `${meta.speed} km/hr`;
+    }
+  }
+  return "— km/hr";
+}
+
+function buildVehicleLookup(vehiclesRaw) {
+  const byId = new Map();
+  const byDevice = new Map();
+  for (const v of vehiclesRaw || []) {
+    if (!v || typeof v !== "object") continue;
+    const plate = String(v.license?.plate_number || v.plate_number || "").trim();
+    const drv = String(v.driver_details?.name || v.driver_name || "").trim();
+    const info = { plate_number: plate, driver_name: drv };
+    if (v.id) byId.set(String(v.id).trim(), info);
+    for (const d of v.devices || []) {
+      if (d?.device_number) byDevice.set(String(d.device_number).trim(), info);
+    }
+  }
+  return { byId, byDevice };
+}
+
+function extractDriverName(dd, item, vehInfo) {
+  for (const src of [dd, item]) {
+    const nm = String(src?.driver_details?.name || src?.driver_name || "").trim();
+    if (nm) return nm;
+  }
+  return vehInfo?.driver_name || "Unavailable";
+}
+
+function hydrateSingleAlert(item, dd, vehLookup, msgs, mention) {
+  const aType = item?.type ?? dd?.alert_type;
+  const [label, tmplKey, isFatigue] = ALERT_TYPE_LABELS[aType] || [`Alert #${aType}`, "generic", false];
+  const vid = String(dd?.vehicle_id || item?.vehicle_id || "").trim();
+  const devNum = String(dd?.device_number || item?.device_number || "").trim();
+  const vehInfo = vehLookup?.byId?.get(vid) || vehLookup?.byDevice?.get(devNum) || null;
+  const veh = String(dd?.vehicle_number || "").trim() || String(item?.vehicle_number || "").trim() || vehInfo?.plate_number || "Unknown";
+  const loc = extractAlertLocation(dd, item);
+  const rawTs = dd?.incident_time || item?.timestamp || dd?.end_time || item?.end_time || dd?.start_time || item?.start_time;
+  const incTime = formatTs(rawTs);
+  const speed = extractAlertSpeed(dd, item);
+  const vars = { mention, vehicle: veh, location: loc, speed, time: incTime, alert_label: label };
+  const imgsDet = cleanAlertUrls(dd?.image_urls);
+  const vidsDet = cleanAlertUrls(dd?.video_urls);
+  const imgs = imgsDet.length ? imgsDet : cleanAlertUrls(item?.image_urls);
+  const vids = vidsDet.length ? vidsDet : cleanAlertUrls(item?.video_urls);
+  const ack = dd?.acknowledgement || item?.acknowledgement;
+  return {
+    id: item?.id || dd?.id,
+    device_number: devNum || item?.device_number || "",
+    start_time: dd?.start_time || item?.start_time || "",
+    end_time: dd?.end_time || item?.end_time || "",
+    alert_type: aType,
+    template_key: tmplKey,
+    alert_label: label,
+    vehicle_number: veh,
+    location: loc,
+    incident_time: incTime,
+    speed,
+    driver_name: extractDriverName(dd, item, vehInfo),
+    image_urls: imgs,
+    video_urls: vids,
+    is_fatigue: isFatigue,
+    acknowledged: Boolean(ack && ack.at),
+    default_caption: renderTemplate(msgs, "alert_messages", tmplKey, vars),
+    misalign_caption: renderTemplate(msgs, "alert_messages", [0, 1, 2, 3, 11].includes(aType) ? "camera_misaligned_front" : "camera_misalignment", vars),
+  };
 }
 
 function cleanOrgId(orgId) {
@@ -747,33 +862,28 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       }));
       const detResults = detailCalls.length ? await helpers.cautioBatch(detailCalls) : [];
 
+      const failedIdxs = [];
+      for (let i = 0; i < detResults.length; i++) {
+        if (!detResults[i]?.ok) failedIdxs.push(i);
+      }
+      if (failedIdxs.length) {
+        await new Promise((r) => setTimeout(r, 400));
+        const retryCalls = failedIdxs.map((idx) => (
+          detResults[idx]?.status === 404
+            ? { method: "GET", path: `/v2/organisations/${cleanId}/alerts/${items[idx].id}`, params: {} }
+            : detailCalls[idx]
+        ));
+        const retryResults = await helpers.cautioBatch(retryCalls);
+        failedIdxs.forEach((origIdx, rIdx) => {
+          if (retryResults[rIdx]?.ok) detResults[origIdx] = retryResults[rIdx];
+        });
+      }
+
+      const vehLookup = buildVehicleLookup(vehiclesRaw);
       alerts = items.map((item, idx) => {
-        const [label, tmplKey, isFatigue] = ALERT_TYPE_LABELS[item.type] || [`Alert #${item.type}`, "generic", false];
         const det = detResults[idx] || {};
         const dd = det.ok ? (det.data?.data || {}) : {};
-        const veh = dd.vehicle_number || item.vehicle_number || "Unknown";
-        const loc = dd.incident_location || item.location || "Location unavailable";
-        const incTime = formatTs(dd.incident_time || item.timestamp);
-        const speed = `${(dd.metadata || item.metadata || {}).speed ?? "—"} km/hr`;
-        const vars = { mention, vehicle: veh, location: loc, speed, time: incTime, alert_label: label };
-        return {
-          id: item.id,
-          device_number: item.device_number,
-          alert_type: item.type,
-          template_key: tmplKey,
-          alert_label: label,
-          vehicle_number: veh,
-          location: loc,
-          incident_time: incTime,
-          speed,
-          driver_name: (dd.driver_details || item.driver_details || {}).name || "Unavailable",
-          image_urls: (dd.image_urls || []).filter(Boolean),
-          video_urls: dd.video_urls || [],
-          is_fatigue: isFatigue,
-          acknowledged: Boolean(item.acknowledgement && item.acknowledgement.at),
-          default_caption: renderTemplate(msgs, "alert_messages", tmplKey, vars),
-          misalign_caption: renderTemplate(msgs, "alert_messages", [0, 1, 2, 3, 11].includes(item.type) ? "camera_misaligned_front" : "camera_misalignment", vars),
-        };
+        return hydrateSingleAlert(item, dd, vehLookup, msgs, mention);
       });
     }
 
@@ -807,6 +917,34 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         alerts_summary: renderTemplate(msgs, "status_messages", "alerts_summary", statusVars),
       },
     };
+  }
+
+  if (m === "GET" && path === "/api/client/alert/refresh") {
+    const clientName = (url.searchParams.get("client") || "").trim();
+    const alertId = (url.searchParams.get("alert_id") || "").trim();
+    if (!clientName || !alertId) return { ok: false, error: "client and alert_id are required" };
+    const clientsMap = await getClientsMap();
+    const mapping = findClientMapping(clientsMap, clientName);
+    if (!mapping || !mapping.org_id) return { ok: false, error: "Client mapping missing org_id" };
+    const cleanId = cleanOrgId(mapping.org_id);
+    const msgs = await getMessages();
+    const mention = ensureBoldTeamMention(mapping.mention || msgs.default_mention || "*@Team*");
+    const devNum = (url.searchParams.get("device_number") || "").trim();
+    const startT = (url.searchParams.get("start_time") || "").trim();
+    const endT = (url.searchParams.get("end_time") || "").trim();
+    const params = {};
+    if (devNum) params.device_number = devNum;
+    if (startT) params.start_time = startT;
+    if (endT) params.end_time = endT;
+    const alertPath = `/v2/organisations/${cleanId}/alerts/${alertId}`;
+    let [r] = await helpers.cautioBatch([{ method: "GET", path: alertPath, params }]);
+    if (!r?.ok && Object.keys(params).length) {
+      [r] = await helpers.cautioBatch([{ method: "GET", path: alertPath, params: {} }]);
+    }
+    if (!r?.ok) return { ok: false, error: r?.error || `HTTP ${r?.status || 500}` };
+    const dd = r.data?.data || {};
+    const stub = { id: alertId, device_number: devNum, start_time: startT, end_time: endT };
+    return { ok: true, alert: hydrateSingleAlert(stub, dd, null, msgs, mention) };
   }
 
   if (m === "POST" && path === "/api/client/snapshots") {
@@ -931,6 +1069,11 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       group_name: groupName,
       group_link: groupLink,
       expected_title: body?.expected_title || "",
+      client: clientName,
+      alert_id: body?.alert_id || null,
+      stage_id: body?.stage_id || "",
+      media_sig: body?.media_sig || String((body?.images || [])[0] || ""),
+      request_id: body?.request_id || "",
       message: body?.message || "",
       images: dataUrls,
     });
@@ -941,6 +1084,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         dry_run: false,
         target: res.resolved_title || targetLabel,
         client: clientName,
+        alert_id: body?.alert_id || null,
         message: body?.message || "",
         images: body?.images || [],
         result: `Sent via Chrome WA tab (${res.sent_with_media ?? (body?.images?.length || 0)} image(s))`,
@@ -977,6 +1121,10 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           action: "send",
           group_name: groupName,
           group_link: groupLink,
+          client: clientName,
+          alert_id: item?.alert_id || null,
+          media_sig: item?.media_sig || String((item?.images || [])[0] || ""),
+          request_id: item?.request_id || item?.id || "",
           message: item?.message || "",
           images: dataUrls,
         });
@@ -987,6 +1135,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           dry_run: false,
           target: r.resolved_title || groupName || groupLink,
           client: clientName,
+          alert_id: item?.alert_id || null,
           message: item?.message || "",
           images: item?.images || [],
           result: `Sent via Chrome WA tab (${r.sent_with_media ?? (item?.images?.length || 0)} image(s))`,

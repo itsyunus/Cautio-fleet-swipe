@@ -9,8 +9,14 @@ if (!window.__cautioBridgeContentInstalled) {
     }
   } catch {}
 
+  const seenWaIds = new Map();
   const announceReady = () => {
-    let ver = "1.7.9";
+    try {
+      if (document.documentElement) {
+        document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
+      }
+    } catch {}
+    let ver = "1.8.7";
     try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
     window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
@@ -104,7 +110,23 @@ if (!window.__cautioBridgeContentInstalled) {
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_OPEN") {
       forward({ type: "WA_OPEN_TAB" });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_SEND") {
-      forward({ type: "WA_SEND", payload: event.data.payload });
+      const msgId = String(event.data.id || "");
+      const payload = event.data.payload && typeof event.data.payload === "object"
+        ? { ...event.data.payload }
+        : {};
+      if (msgId) {
+        const now = Date.now();
+        const prev = seenWaIds.get(msgId);
+        if (prev && now - prev < 300000) return;
+        seenWaIds.set(msgId, now);
+        if (seenWaIds.size > 200) {
+          for (const [k, ts] of seenWaIds.entries()) {
+            if (now - ts > 300000) seenWaIds.delete(k);
+          }
+        }
+        if (!payload.request_id) payload.request_id = msgId;
+      }
+      forward({ type: "WA_SEND", payload });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_DISCARD") {
       forward({ type: "WA_DISCARD" });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {

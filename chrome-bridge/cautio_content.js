@@ -84,8 +84,8 @@ if (!window.__cautioContentInstalled) {
     });
 
     const results = [];
-    for (let offset = 0; offset < prepared.length; offset += 40) {
-      const chunk = prepared.slice(offset, offset + 40);
+    for (let offset = 0; offset < prepared.length; offset += 15) {
+      const chunk = prepared.slice(offset, offset + 15);
       let pr;
       try {
         pr = await fetchWithTimeout("/api/auth/dpop-proof", {
@@ -118,65 +118,88 @@ if (!window.__cautioContentInstalled) {
         continue;
       }
 
-      const chunkRes = await Promise.all(
-        chunk.map(async (item, idx) => {
-          try {
-            const headers = {
-              Authorization: "DPoP " + accessToken,
-              DPoP: proofs[idx],
-            };
-            if (item.body !== null && item.body !== undefined) {
-              headers["Content-Type"] = "application/json";
-            }
-            let resp = await fetchWithTimeout(item.fullUrl, {
-              method: item.method,
-              cache: "no-store",
-              headers,
-              body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
-            }, 25000);
-            if (resp.status === 401) {
-              const dpopNonce = resp.headers.get("dpop-nonce");
-              if (dpopNonce) {
-                const r2 = await fetchWithTimeout("/api/auth/dpop-proof", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] }),
-                }, 15000);
-                if (r2.ok) {
-                  const j2 = await r2.json().catch(() => null);
-                  if (j2?.accessToken && j2?.proofs?.[0]) {
-                    headers.Authorization = "DPoP " + j2.accessToken;
-                    headers.DPoP = j2.proofs[0];
-                    resp = await fetchWithTimeout(item.fullUrl, {
-                      method: item.method,
-                      cache: "no-store",
-                      headers,
-                      body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
-                    }, 25000);
-                  }
+      const execItem = async (item, initialToken = null, initialProof = null) => {
+        try {
+          let tok = initialToken;
+          let prf = initialProof;
+          if (!tok || !prf) {
+            const rp = await fetchWithTimeout("/api/auth/dpop-proof", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl }] }),
+            }, 15000);
+            if (!rp.ok) return { ok: false, status: rp.status, data: null, error: `DPoP proof failed: HTTP ${rp.status}` };
+            const jp = await rp.json().catch(() => null);
+            tok = jp?.accessToken;
+            prf = jp?.proofs?.[0];
+            if (!tok || !prf) return { ok: false, status: 401, data: null, error: "Cautio AI session expired" };
+          }
+          const headers = {
+            Authorization: "DPoP " + tok,
+            DPoP: prf,
+          };
+          if (item.body !== null && item.body !== undefined) {
+            headers["Content-Type"] = "application/json";
+          }
+          let resp = await fetchWithTimeout(item.fullUrl, {
+            method: item.method,
+            cache: "no-store",
+            headers,
+            body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
+          }, 25000);
+          if (resp.status === 401) {
+            const dpopNonce = resp.headers.get("dpop-nonce");
+            if (dpopNonce) {
+              const r2 = await fetchWithTimeout("/api/auth/dpop-proof", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] }),
+              }, 15000);
+              if (r2.ok) {
+                const j2 = await r2.json().catch(() => null);
+                if (j2?.accessToken && j2?.proofs?.[0]) {
+                  headers.Authorization = "DPoP " + j2.accessToken;
+                  headers.DPoP = j2.proofs[0];
+                  resp = await fetchWithTimeout(item.fullUrl, {
+                    method: item.method,
+                    cache: "no-store",
+                    headers,
+                    body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
+                  }, 25000);
                 }
               }
             }
-            if (resp.status === 401) {
-              _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
-            }
-            const text = await resp.text();
-            let parsed = null;
-            try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
-            return {
-              ok: resp.ok,
-              status: resp.status,
-              data: parsed,
-              error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
-            };
-          } catch (err) {
-            return {
-              ok: false,
-              status: 0,
-              data: null,
-              error: err?.name === "AbortError" ? "Cautio API request timed out" : (err?.message || String(err)),
-            };
           }
+          if (resp.status === 401) {
+            _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
+          }
+          const text = await resp.text();
+          let parsed = null;
+          try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
+          return {
+            ok: resp.ok,
+            status: resp.status,
+            data: parsed,
+            error: resp.ok ? null : (parsed?.message || parsed?.error || `HTTP ${resp.status}`),
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            status: 0,
+            data: null,
+            error: err?.name === "AbortError" ? "Cautio API request timed out" : (err?.message || String(err)),
+          };
+        }
+      };
+
+      const chunkRes = await Promise.all(
+        chunk.map(async (item, idx) => {
+          let r = await execItem(item, accessToken, proofs[idx]);
+          if (!r.ok && (r.status === 0 || r.status === 429 || r.status >= 500)) {
+            await sleep(300);
+            r = await execItem(item);
+          }
+          return r;
         }),
       );
       results.push(...chunkRes);

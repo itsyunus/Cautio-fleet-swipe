@@ -16,7 +16,7 @@ from datetime import datetime
 from src.config import ConfigStore, BASE_DIR, CACHE_DIR, ensure_bold_team_mention
 from src.bridge_hub import bridge_hub
 from src.crm_client import CrmClient
-from src.cautio_client import CautioClient, cache_remote_image
+from src.cautio_client import CautioClient, cache_remote_image, extract_video_thumbnail
 from src.whatsapp_client import WhatsAppClient
 from src.demo_data import build_demo_dataset
 from src.logger import log
@@ -57,6 +57,27 @@ def _misalign_key_for_alert(alert_type) -> str:
     if alert_type in (0, 1, 2, 3, 11):
         return "camera_misaligned_front"
     return "camera_misalignment"
+
+
+def _render_alert_captions(al: dict, mention: str) -> dict:
+    caption = ConfigStore.render_message("alert_messages", al.get("template_key", "generic"), {
+        "mention": mention,
+        "vehicle": al.get("vehicle_number", ""),
+        "location": al.get("location", ""),
+        "speed": al.get("speed", ""),
+        "time": al.get("incident_time", ""),
+        "alert_label": al.get("alert_label", "Alert"),
+    })
+    misalign_key = _misalign_key_for_alert(al.get("alert_type"))
+    misalign_caption = ConfigStore.render_message("alert_messages", misalign_key, {
+        "mention": mention,
+        "vehicle": al.get("vehicle_number", ""),
+    })
+    return {
+        **al,
+        "default_caption": caption,
+        "misalign_caption": misalign_caption,
+    }
 
 
 def _format_snapshot_response(res: dict, mention: str) -> dict:
@@ -210,6 +231,16 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if path == "/api/video-thumb":
+            vid_url = (qs.get("url") or [""])[0]
+            if not vid_url.startswith(("http://", "https://")):
+                return self._send_json({"error": "Invalid video URL"}, 400)
+            _, thumb_p = extract_video_thumbnail(vid_url, subdir="alerts")
+            if thumb_p and os.path.isfile(thumb_p):
+                rel = os.path.relpath(thumb_p, CACHE_DIR)
+                return self._serve_file(CACHE_DIR, rel)
+            return self._send_json({"ok": False, "error": "Could not extract video thumbnail"}, 404)
+
         if path == "/api/health":
             hub_crm = bridge_hub.peer_status("crm")
             crm_st = hub_crm if hub_crm.get("connected") else crm.status()
@@ -283,6 +314,14 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             unack_raw = (qs.get("unacknowledged") or [""])[0].lower()
             unack = (unack_raw == "true") if unack_raw in ("true", "false") else None
             return self._handle_client_overview(client_name, alert_types, past_hours=past_hours, has_media=has_media, unacknowledged=unack)
+
+        if path == "/api/client/alert/refresh":
+            client_name = (qs.get("client") or [""])[0]
+            alert_id = (qs.get("alert_id") or [""])[0]
+            device_number = (qs.get("device_number") or [""])[0]
+            start_time = (qs.get("start_time") or [""])[0]
+            end_time = (qs.get("end_time") or [""])[0]
+            return self._handle_alert_refresh(client_name, alert_id, device_number, start_time, end_time)
 
         if path == "/api/client/snapshots/status":
             job_id = (qs.get("job_id") or [""])[0]
@@ -528,26 +567,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             source = "live"
 
         # Pre-render caption for every alert + status messages using universal templates
-        rendered_alerts = []
-        for al in alerts:
-            caption = ConfigStore.render_message("alert_messages", al.get("template_key", "generic"), {
-                "mention": mention,
-                "vehicle": al.get("vehicle_number", ""),
-                "location": al.get("location", ""),
-                "speed": al.get("speed", ""),
-                "time": al.get("incident_time", ""),
-                "alert_label": al.get("alert_label", "Alert"),
-            })
-            misalign_key = _misalign_key_for_alert(al.get("alert_type"))
-            misalign_caption = ConfigStore.render_message("alert_messages", misalign_key, {
-                "mention": mention,
-                "vehicle": al.get("vehicle_number", ""),
-            })
-            rendered_alerts.append({
-                **al,
-                "default_caption": caption,
-                "misalign_caption": misalign_caption,
-            })
+        rendered_alerts = [_render_alert_captions(al, mention) for al in alerts]
 
         now_dt = datetime.now()
         status_vars = {
@@ -585,6 +605,34 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 "alerts_summary": ConfigStore.render_message("status_messages", "alerts_summary", status_vars),
             },
         })
+
+    def _handle_alert_refresh(self, client_name: str, alert_id: str, device_number: str, start_time: str, end_time: str):
+        if not client_name or not alert_id:
+            return self._send_json({"ok": False, "error": "client and alert_id are required"}, 400)
+        settings = ConfigStore.get_settings()
+        is_demo = settings.get("data_source") == "demo"
+        mapping = _resolve_mapping(client_name, is_demo)
+        if not mapping or not mapping.get("org_id"):
+            return self._send_json({"ok": False, "error": "Client org_id not mapped"}, 400)
+        mention = ensure_bold_team_mention(mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "*@Team*"))
+
+        if is_demo:
+            demo = _get_demo()
+            found = next((a for a in demo["alerts_by_org"].get(mapping["org_id"], []) if a.get("id") == alert_id), None)
+            if not found:
+                return self._send_json({"ok": False, "error": "Alert not found"}, 404)
+            return self._send_json({"ok": True, "alert": _render_alert_captions(found, mention)})
+
+        res = cautio.refresh_alert(
+            mapping["org_id"],
+            alert_id,
+            device_number=device_number,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        if not res.get("ok"):
+            return self._send_json(res, 404 if res.get("status") == 404 else 400)
+        return self._send_json({"ok": True, "alert": _render_alert_captions(res["alert"], mention)})
 
     def _handle_capture_snapshots(self, body: dict):
         client_name = body.get("client", "")
@@ -748,6 +796,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             dry_run=dry_run,
             action=action,
             expected_title=body.get("expected_title", ""),
+            alert_id=body.get("alert_id"),
+            stage_id=body.get("stage_id", ""),
+            media_sig=body.get("media_sig", ""),
+            request_id=body.get("request_id", ""),
         )
         if res.get("ok") and action != "stage" and settings.get("acknowledge_on_post") and body.get("alert_id") and mapping.get("org_id") and settings.get("data_source") == "live":
             cautio.acknowledge_alert(mapping["org_id"], body["alert_id"], dry_run=dry_run)
@@ -771,6 +823,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 client_name=client_name,
                 kind=item.get("kind", "whatsapp_alert"),
                 dry_run=dry_run,
+                alert_id=item.get("alert_id"),
+                stage_id=item.get("stage_id", ""),
+                media_sig=item.get("media_sig", ""),
+                request_id=item.get("request_id") or item.get("id") or "",
             )
             results.append({"id": item.get("id"), **r})
             if not r.get("ok"):
