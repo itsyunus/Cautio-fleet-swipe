@@ -436,7 +436,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 f"alert_id={body.get('alert_id')} stage_id={body.get('stage_id')} "
                 f"ok={body.get('ok')} dup={body.get('duplicateBlocked')} "
                 f"attempted={body.get('sendAttempted')} ms={body.get('ms')} "
-                f"ver={body.get('wa_ver')} err={body.get('error')}"
+                f"ver={body.get('wa_ver')} timings={body.get('timings')} err={body.get('error')}"
             )
             return self._send_json({"ok": True})
 

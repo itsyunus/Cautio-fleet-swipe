@@ -408,13 +408,13 @@ function getWaLedgerKeys(payload, extraTitle = "") {
   };
 }
 
-function checkWaSentDuplicate(payload) {
+function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
   const action = payload?.action || "send";
   const now = Date.now();
   const keys = getWaLedgerKeys(payload);
 
   if (keys.requestId) {
-    if (inFlightWaRequests.has(keys.requestId)) {
+    if (!skipInFlightCheck && inFlightWaRequests.has(keys.requestId)) {
       return { ok: false, duplicateBlocked: true, busy: true, error: "Guardrail: identical request is already in flight." };
     }
     const reqTs = waSentLedger.get(`req:${keys.requestId}`);
@@ -467,23 +467,28 @@ async function recordWaSentLedger(payload, res) {
 }
 
 async function sendWaViaTab(payload) {
-  await ensureInviteTitleCacheLoaded();
-  await ensureWaSentLedgerLoaded();
-
-  const dup = checkWaSentDuplicate(payload);
-  if (dup) return dup;
-
+  const tStart = Date.now();
+  const action = payload?.action || "send";
+  const reqId = String(payload?.request_id || "").trim();
+  if (reqId && inFlightWaRequests.has(reqId)) {
+    return { ok: false, duplicateBlocked: true, busy: true, error: "Guardrail: identical request is already in flight." };
+  }
   if (waSendInFlight) {
     return { ok: false, busy: true, error: "WhatsApp send already in progress — please wait a moment." };
   }
-  const action = payload?.action || "send";
-  const reqId = String(payload?.request_id || "").trim();
-  if (reqId) inFlightWaRequests.add(reqId);
-
+  // Reserve synchronously BEFORE any await so concurrent calls cannot slip past cold-load awaits.
   waSendInFlight = true;
+  if (reqId) inFlightWaRequests.add(reqId);
   const doneKeepalive = beginSwKeepalive();
+  const timings = { action, didRetry: false, skipGroupOpen: false, viaInviteUrl: false };
   let tab = null;
   try {
+    await ensureInviteTitleCacheLoaded();
+    await ensureWaSentLedgerLoaded();
+
+    const dup = checkWaSentDuplicate(payload, { skipInFlightCheck: true });
+    if (dup) return dup;
+
     const rawTab = await findWhatsAppTab();
     if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
 
@@ -493,39 +498,47 @@ async function sendWaViaTab(payload) {
 
     if (action === "confirm") {
       // Never auto-retry WA_CONFIRM_SEND and never steal Chrome focus when confirming.
+      const tWake = Date.now();
       const ready = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
+      timings.wakeMs = Date.now() - tWake;
       tab = ready.tab || rawTab;
       if (!ready.ping || ready.ping._commError) {
-        return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+        return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
       }
+      const tExec = Date.now();
       const res = await sendTabMessage(tab.id, {
         type: "WA_CONFIRM_SEND",
         payload: payload || {},
       });
+      timings.execMs = Date.now() - tExec;
       if (!res || res._commError) {
         return {
           ok: false,
+          timings: { ...timings, totalMs: Date.now() - tStart },
           error: "Lost connection to WhatsApp tab while confirming — verify in WhatsApp before retrying (click 'Already Sent Manually' if it went through).",
         };
       }
       if (res.ok || res.sendAttempted) {
         await recordWaSentLedger(payload, res);
       }
-      return res;
+      timings.totalMs = Date.now() - tStart;
+      return { ...res, timings: { ...timings, wa: res.timings || null } };
     }
 
+    const tWake = Date.now();
     const readyTab = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
+    timings.wakeMs = Date.now() - tWake;
     tab = readyTab.tab || rawTab;
     if (!readyTab.ping || readyTab.ping._commError) {
-      return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
 
-    await ensureInviteTitleCacheLoaded();
     const inviteCode = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
     let skipGroupOpen = false;
     let viaInviteUrl = false;
 
     if (inviteCode) {
+      const tCache = Date.now();
       const fast = await sendTabMessage(tab.id, {
         type: "WA_TRY_OPEN_BY_LINK_CACHE",
         payload: {
@@ -534,17 +547,27 @@ async function sendWaViaTab(payload) {
           group_name: payload?.group_name || "",
         },
       });
+      timings.tryCacheMs = Date.now() - tCache;
+      if (fast?.timings) timings.tryCacheTrace = fast.timings;
       if (fast && fast.opened) {
         skipGroupOpen = true;
+        timings.skipGroupOpen = true;
         if (fast.title) persistInviteTitle(inviteCode, fast.title);
       } else {
+        const tNav = Date.now();
         await prepareWaTabForBackgroundNav(tab.id);
         const acceptUrl = `https://web.whatsapp.com/accept?code=${encodeURIComponent(inviteCode)}`;
         await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: acceptUrl }));
+        timings.acceptNavMs = Date.now() - tNav;
         // Execute completely in the background without stealing tab/window focus.
+        const tReady = Date.now();
         const ready = await waitForWaTabReady(tab.id, 45000);
-        if (!ready.ok) return { ok: false, error: ready.error };
+        timings.waitReadyMs = Date.now() - tReady;
+        if (!ready.ok) {
+          return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: ready.error };
+        }
         viaInviteUrl = true;
+        timings.viaInviteUrl = true;
       }
     }
 
@@ -555,12 +578,14 @@ async function sendWaViaTab(payload) {
       skip_group_open: skipGroupOpen,
       via_invite_url: viaInviteUrl,
     };
+    const tExec = Date.now();
     let res = await sendTabMessage(tab.id, {
       type: "WA_EXEC_SEND",
       payload: execPayload,
     });
+    timings.execMs = Date.now() - tExec;
     if (!res || res._commError) {
-      return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
     }
 
     // Retry once quietly in the background if throttling prevented chat switch before any send/attach
@@ -573,11 +598,14 @@ async function sendWaViaTab(payload) {
       !skipGroupOpen &&
       /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(String(res.error || ""))
     ) {
+      timings.didRetry = true;
+      const tRetry = Date.now();
       await sleep(550);
       const retryRes = await sendTabMessage(tab.id, {
         type: "WA_EXEC_SEND",
         payload: execPayload,
       });
+      timings.retryMs = Date.now() - tRetry;
       if (retryRes && !retryRes._commError) {
         res = retryRes;
       }
@@ -589,7 +617,8 @@ async function sendWaViaTab(payload) {
     if ((res.ok || res.sendAttempted) && action === "send") {
       await recordWaSentLedger(payload, res);
     }
-    return res;
+    timings.totalMs = Date.now() - tStart;
+    return { ...res, timings: { ...timings, wa: res.timings || null } };
   } finally {
     if (reqId) inFlightWaRequests.delete(reqId);
     waSendInFlight = false;
@@ -1636,7 +1665,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           try { el.click?.(); } catch {}
           el.focus();
           try { el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); } catch {}
-          await new Promise((r) => setTimeout(r, 35));
 
           const makeSynth = (type) => ({
             type,
@@ -1956,20 +1984,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (sIdx === 0) {
             const target = hitInRow || best.closest('[role="gridcell"]') || best.closest('[role="row"]') || row || best;
             fireMainClick(target);
-            return { ok: true, strategy: "hit_or_gridcell", tag: target?.tagName || "" };
+            return { ok: true, strategy: "hit_or_gridcell", hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
           }
           if (sIdx === 1) {
             const innerBtn = row?.querySelector?.('[role="button"], button, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]');
             const target = innerBtn || best.closest('[role="button"], [tabindex="0"], [tabindex="-1"], [role="row"]') || best;
             fireMainClick(target);
-            return { ok: true, strategy: "interactive_child", tag: target?.tagName || "" };
+            return { ok: true, strategy: "interactive_child", hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
           }
           if (sIdx === 2) {
             const invoked = invokeReactRowHandlers();
-            return { ok: invoked > 0, strategy: "react_props", invoked };
+            return { ok: invoked > 0, strategy: "react_props", invoked, hadHitInRow: !!hitInRow };
           }
           fireMainClick(best);
-          return { ok: true, strategy: "span_direct" };
+          return { ok: true, strategy: "span_direct", hadHitInRow: !!hitInRow };
         },
       })
       .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))

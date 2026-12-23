@@ -282,6 +282,8 @@ class WhatsAppClient:
             return blocked
 
         res: dict = {"ok": False, "error": "WhatsApp dispatch did not complete"}
+        t0 = time.monotonic()
+        via_label = ""
         try:
             hub_st = bridge_hub.peer_status("whatsapp")
             if hub_st.get("connected"):
@@ -320,6 +322,14 @@ class WhatsAppClient:
                 res,
                 resolved_title=str(res.get("resolved_title") or ""),
                 extra_kwargs=key_kwargs,
+            )
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            log.info(
+                f"WA_TRACE action={action} client={client_name} alert_id={alert_id} "
+                f"stage_id={res.get('stage_id') or stage_id} ok={bool(res.get('ok'))} "
+                f"dup={bool(res.get('duplicateBlocked'))} attempted={bool(res.get('sendAttempted'))} "
+                f"ms={elapsed_ms} via={'hub' if via_label == 'Sent via Chrome WA Bridge' else 'pw'} "
+                f"title={res.get('resolved_title') or ''} timings={res.get('timings')} err={res.get('error')}"
             )
 
         if res.get("ui_report"):

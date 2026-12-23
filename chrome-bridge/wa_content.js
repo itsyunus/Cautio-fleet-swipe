@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.11";
+const WA_CONTENT_VERSION = "1.8.12";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -459,6 +459,7 @@ function clearEditableViaMainWorld(targetKind = "caption") {
 
 async function clearContentEditableStrict(el) {
   const targetKind = el && el.closest("#main footer") ? "footer" : "caption";
+  if ((el.textContent || "").trim().length === 0) return true;
   for (let attempt = 0; attempt < 3; attempt++) {
     el.focus();
     try {
@@ -472,16 +473,19 @@ async function clearContentEditableStrict(el) {
       document.execCommand("selectAll", false, null);
       document.execCommand("delete", false, null);
     } catch {}
+    if ((el.textContent || "").trim().length === 0) return true;
     await sleep(25);
     if ((el.textContent || "").trim().length === 0) return true;
 
     try {
       el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteContentBackward", data: null }));
     } catch {}
+    if ((el.textContent || "").trim().length === 0) return true;
     await sleep(25);
     if ((el.textContent || "").trim().length === 0) return true;
 
     await clearEditableViaMainWorld(targetKind);
+    if ((el.textContent || "").trim().length === 0) return true;
     await sleep(35);
     if ((el.textContent || "").trim().length === 0) return true;
   }
@@ -496,7 +500,9 @@ async function setInputValue(el, text) {
       document.execCommand("selectAll", false, null);
       document.execCommand("delete", false, null);
     } catch {}
-    await sleep(15);
+    if ((el.value || "") !== "") {
+      await sleep(15);
+    }
 
     if (!text) {
       if ((el.value || "") !== "") {
@@ -547,18 +553,24 @@ async function setInputValue(el, text) {
           clipboardData: dt,
         })
       );
-      await sleep(25);
-      if ((el.textContent || "").trim().length === 0) {
-        await sleep(55);
-      }
       if ((el.textContent || "").trim().length > 0) {
         pasteAccepted = true;
+      } else {
+        await sleep(25);
+        if ((el.textContent || "").trim().length === 0) {
+          await sleep(55);
+        }
+        if ((el.textContent || "").trim().length > 0) {
+          pasteAccepted = true;
+        }
       }
     } catch {}
 
     if (!pasteAccepted) {
       document.execCommand("insertText", false, text);
-      await sleep(30);
+      if ((el.textContent || "").trim().length === 0) {
+        await sleep(30);
+      }
     }
 
     const actualNorm = normalizeName(el.textContent || "");
@@ -693,23 +705,30 @@ function clickChatViaMainWorld(groupName, strategyIdx = 0) {
   });
 }
 
-async function clickChatSpan(span, expectedName = "") {
+async function clickChatSpan(span, expectedName = "", trace = null) {
   const targetName = expectedName || (span?.getAttribute("title") || "").trim();
+  const clickSteps = trace ? (trace.clickSteps || (trace.clickSteps = [])) : null;
 
   // Strategy 1: Execute click & React handler invocation in MAIN world with live DOM lookup each step
   for (let sIdx = 0; sIdx < 4; sIdx++) {
+    const ts = Date.now();
     const mainRes = await clickChatViaMainWorld(targetName, sIdx);
     if (mainRes && mainRes.ok) {
+      const waitMs = sIdx === 2 ? 750 : (sIdx === 0 ? 650 : 550);
       const switched = await waitForFn(() => {
         const cur = getActiveChatTitle();
         if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
         return cur || null;
-      }, sIdx === 0 || sIdx === 2 ? 1400 : 1000);
+      }, waitMs);
+      if (clickSteps) {
+        clickSteps.push(`m${sIdx}:${mainRes.strategy || "?"}:hit=${mainRes.hadHitInRow ? 1 : 0}:${Date.now() - ts}ms:${switched ? "OK" : "no"}`);
+      }
       if (expectedName && switched) {
-        await sleep(60);
         return switched;
       }
       if (!expectedName && switched) return switched;
+    } else if (clickSteps) {
+      clickSteps.push(`m${sIdx}:skip:${mainRes?.reason || "fail"}:${Date.now() - ts}ms`);
     }
   }
 
@@ -733,24 +752,28 @@ async function clickChatSpan(span, expectedName = "") {
     const target = selectors[i](liveSpan);
     if (!target || !target.isConnected || !isVisible(target) || target.closest("#main") || seen.has(target)) continue;
     seen.add(target);
+    const ts = Date.now();
     dispatchRealClick(target);
     const switched = await waitForFn(() => {
       const cur = getActiveChatTitle();
       if (expectedName) return titleMatches(cur, expectedName) ? cur : null;
       return cur || null;
-    }, 850);
+    }, 500);
+    if (clickSteps) {
+      clickSteps.push(`i${i}:${target.tagName}:${Date.now() - ts}ms:${switched ? "OK" : "no"}`);
+    }
     if (expectedName && switched) {
-      await sleep(60);
       return switched;
     }
   }
-  await sleep(120);
   return getActiveChatTitle();
 }
 
 async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
+  const t0 = Date.now();
+  const timings = { mode: "cache", steps: [] };
   const st = getStatus();
-  if (!st.connected) return { ok: false, opened: false, state: st.state };
+  if (!st.connected) return { ok: false, opened: false, state: st.state, timings };
 
   const stored = loadInviteMap();
   const seen = new Set();
@@ -768,7 +791,8 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
   for (const cand of candidates) {
     if (titleMatches(current, cand)) {
       if (invite_code && current) saveInviteTitle(invite_code, current);
-      return { ok: true, opened: true, title: current };
+      timings.steps.push(`already_open:${Date.now() - t0}ms`);
+      return { ok: true, opened: true, title: current, timings };
     }
   }
 
@@ -777,26 +801,33 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
   for (const cand of candidates) {
     const span = findVisibleChatSpan(cand);
     if (span) {
-      const openedTitle = await clickChatSpan(span, cand);
+      const tc = Date.now();
+      const openedTitle = await clickChatSpan(span, cand, timings);
+      timings.steps.push(`visible_click:${cand}:${Date.now() - tc}ms:${titleMatches(openedTitle, cand) ? "OK" : "no"}`);
       if (titleMatches(openedTitle, cand)) {
         if (invite_code && openedTitle) saveInviteTitle(invite_code, openedTitle);
-        return { ok: true, opened: true, title: openedTitle };
+        return { ok: true, opened: true, title: openedTitle, timings };
       }
     }
   }
 
   // Search WhatsApp sidebar silently in the background before resorting to accept?code= navigation
   for (const cand of candidates) {
+    const ts = Date.now();
     try {
-      const openedTitle = await openGroupChat(cand);
+      const openedTitle = await openGroupChat(cand, timings);
+      timings.steps.push(`search_open:${cand}:${Date.now() - ts}ms:${titleMatches(openedTitle, cand) ? "OK" : "no"}`);
       if (titleMatches(openedTitle, cand)) {
         if (invite_code && openedTitle) saveInviteTitle(invite_code, openedTitle);
-        return { ok: true, opened: true, title: openedTitle };
+        return { ok: true, opened: true, title: openedTitle, timings };
       }
-    } catch {}
+    } catch (e) {
+      timings.steps.push(`search_err:${cand}:${Date.now() - ts}ms:${String(e?.message || e).slice(0, 80)}`);
+    }
   }
 
-  return { ok: false, opened: false };
+  timings.totalMs = Date.now() - t0;
+  return { ok: false, opened: false, timings };
 }
 
 async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
@@ -923,37 +954,46 @@ async function findChatByScrollingPane(groupName) {
   return null;
 }
 
-async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 2600) {
+async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs = 2600, trace = null) {
+  const searchSteps = trace ? (trace.searchSteps || (trace.searchSteps = [])) : null;
   const isNativeInput = searchBox && (searchBox.tagName === "INPUT" || searchBox.tagName === "TEXTAREA");
   if (isNativeInput) {
     // Run MAIN-world value + _valueTracker update FIRST so isolated world doesn't desync React's tracker
+    const ts = Date.now();
     const usedMain = await setSearchViaMainWorld(queryText);
     if (usedMain) {
-      await sleep(220);
       const m1 = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+      if (searchSteps) searchSteps.push(`main_q:${queryText}:${Date.now() - ts}ms:${m1 ? "OK" : "miss"}`);
       if (m1) return m1;
+      // If MAIN-world already wrote the exact query into the native <input>, avoid a redundant second full wait.
+      const liveVal = String((findSearchBox() || searchBox)?.value || "").trim();
+      if (liveVal === String(queryText || "").trim()) {
+        return null;
+      }
     }
   }
 
+  const ts2 = Date.now();
   await setInputValue(searchBox, queryText);
-  await sleep(220);
   let match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+  if (searchSteps) searchSteps.push(`iso_q:${queryText}:${Date.now() - ts2}ms:${match ? "OK" : "miss"}`);
   if (!match && !isNativeInput) {
+    const ts3 = Date.now();
     const usedMain = await setSearchViaMainWorld(queryText);
     if (usedMain) {
-      await sleep(220);
       match = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
+      if (searchSteps) searchSteps.push(`main_fb:${queryText}:${Date.now() - ts3}ms:${match ? "OK" : "miss"}`);
     }
   }
   return match;
 }
 
-async function openGroupChat(groupName) {
+async function openGroupChat(groupName, trace = null) {
   if (titleMatches(getActiveChatTitle(), groupName)) return getActiveChatTitle();
 
   const directSpan = findVisibleChatSpan(groupName);
   if (directSpan) {
-    const directTitle = await clickChatSpan(directSpan, groupName);
+    const directTitle = await clickChatSpan(directSpan, groupName, trace);
     if (titleMatches(directTitle, groupName)) return directTitle;
   }
 
@@ -1011,12 +1051,12 @@ async function openGroupChat(groupName) {
   }
   if ((searchBox.value || searchBox.textContent || "").trim()) {
     await setSearchViaMainWorld("");
-    await setInputValue(searchBox, "");
-    await sleep(60);
+    if ((searchBox.value || searchBox.textContent || "").trim()) {
+      await setInputValue(searchBox, "");
+    }
   }
 
   searchBox.click();
-  await sleep(40);
   if (
     document.activeElement &&
     (document.activeElement.tagName === "INPUT" || document.activeElement.isContentEditable) &&
@@ -1025,17 +1065,17 @@ async function openGroupChat(groupName) {
     searchBox = document.activeElement;
   }
 
-  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 4500);
+  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 3200, trace);
   if (!match) {
     const shortQuery = groupName.split(/<>|:/)[0].trim();
     if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
-      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 3200);
+      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 2200, trace);
     }
     if (!match) {
       const words = shortQuery.split(/\s+/).filter(Boolean);
       const twoWordQuery = words.length >= 3 ? words.slice(0, 2).join(" ") : "";
       if (twoWordQuery.length >= 7 && normalizeName(twoWordQuery) !== normalizeName(shortQuery)) {
-        match = await applySearchQueryAndFind(searchBox, twoWordQuery, groupName, 2800);
+        match = await applySearchQueryAndFind(searchBox, twoWordQuery, groupName, 1800, trace);
       }
     }
   }
@@ -1043,11 +1083,12 @@ async function openGroupChat(groupName) {
     const clr = findSideSearchClearButton();
     if (clr) {
       clr.click();
-      await sleep(150);
+      await waitForFn(() => !((findSearchBox()?.value || findSearchBox()?.textContent || "").trim()) ? true : null, 400);
     } else if (searchBox) {
       await setSearchViaMainWorld("");
-      await setInputValue(searchBox, "");
-      await sleep(150);
+      if ((searchBox.value || searchBox.textContent || "").trim()) {
+        await setInputValue(searchBox, "");
+      }
     }
     match = await findChatByScrollingPane(groupName);
   }
@@ -1057,11 +1098,11 @@ async function openGroupChat(groupName) {
   }
 
   const matchedTitle = (match.getAttribute("title") || "").trim();
-  let active = await clickChatSpan(match, groupName);
+  let active = await clickChatSpan(match, groupName, trace);
   if (!titleMatches(active, groupName)) {
     // Re-query in case virtualized search row re-mounted
     match = findVisibleChatSpan(groupName) || match;
-    active = await clickChatSpan(match, groupName);
+    active = await clickChatSpan(match, groupName, trace);
   }
   if (!titleMatches(active, groupName) && searchBox && titleMatches(matchedTitle, groupName)) {
     // Keyboard navigation fallback if search list didn't respond to pointer click
@@ -1320,7 +1361,6 @@ async function attachImagesToWhatsApp(images) {
   if (attachBtn) {
     if (attachBtn.getAttribute("aria-expanded") !== "true") {
       attachBtn.click();
-      await sleep(80);
     }
     fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
   } else {
@@ -1524,27 +1564,31 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     return { ok: false, busy: true, error: "WhatsApp tab is busy with another send — please wait a second." };
   }
   window.__waExecBusy = true;
+  const tStart = Date.now();
+  const timings = { ver: WA_CONTENT_VERSION, vis: document.visibilityState || "unknown" };
   let finalRes = null;
   try {
     const st = getStatus();
     if (!st.connected) {
-      return { ok: false, error: `WhatsApp Web not logged in (${st.state})` };
+      return { ok: false, timings, error: `WhatsApp Web not logged in (${st.state})` };
     }
 
     const code = invite_code || extractInviteCode(group_link) || extractInviteCode(group_name);
     let resolvedTitle = getActiveChatTitle();
 
+    const tOpen = Date.now();
     if (skip_group_open) {
       if (!code && group_name && !titleMatches(resolvedTitle, group_name)) {
-        return { ok: false, error: `ABORTED: Active chat '${resolvedTitle}' does not match '${group_name}'.` };
+        return { ok: false, timings, error: `ABORTED: Active chat '${resolvedTitle}' does not match '${group_name}'.` };
       }
     } else if (via_invite_url || code) {
       resolvedTitle = await resolveInviteLinkAndWait(code, group_name);
     } else if (group_name) {
-      resolvedTitle = await openGroupChat(group_name);
+      resolvedTitle = await openGroupChat(group_name, timings);
     } else {
-      return { ok: false, error: "No WhatsApp group name or invite link mapped for this client" };
+      return { ok: false, timings, error: "No WhatsApp group name or invite link mapped for this client" };
     }
+    timings.openMs = Date.now() - tOpen;
 
     if (!code && group_name && !titleMatches(getActiveChatTitle(), group_name)) {
       return {
@@ -1580,34 +1624,45 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     if (images && images.length > 0) {
       const hasVideo = images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
       // Attach media FIRST (do not put text in #main footer text bar, paste straight into Media Caption!)
+      const tAttach = Date.now();
       const opened = await attachImagesToWhatsApp(images);
+      timings.attachMs = Date.now() - tAttach;
       if (!opened) {
+        timings.totalMs = Date.now() - tStart;
         return {
           ok: false,
+          timings,
           error: "Could not open WhatsApp Media Preview (Photos & videos input not matched). Click 'Analyse WA UI' in Connections so we can inspect the exact Attach menu.",
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
+      const tCapFind = Date.now();
       const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 8000 : 5000);
+      timings.capFindMs = Date.now() - tCapFind;
       if (!capBox) {
+        timings.totalMs = Date.now() - tStart;
         return {
           ok: false,
+          timings,
           error: "Preview opened without a caption box (aborted before sending). Click 'Analyse WA UI' in Connections to inspect DOM.",
           ui_report: analyseWhatsAppUI(),
         };
       }
 
       if (message) {
+        const tCapSet = Date.now();
         const capOk = await setInputValue(capBox, message);
+        timings.capSetMs = Date.now() - tCapSet;
         if (!capOk) {
           await closeMediaPreviewIfOpen();
+          timings.totalMs = Date.now() - tStart;
           return {
             ok: false,
+            timings,
             error: "Aborted staging: could not cleanly set caption without duplicating/concatenating text in WhatsApp.",
             ui_report: analyseWhatsAppUI(),
           };
         }
-        await sleep(25);
       }
 
       const titleAfter = resolvedTitle || getActiveChatTitle();
@@ -1616,13 +1671,15 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
       const dupCheck = checkAndRecordOutgoingGuard(titleAfter, message, effSig);
       if (dupCheck.blocked) {
         await closeMediaPreviewIfOpen();
-        return { ok: false, duplicateBlocked: true, error: dupCheck.reason };
+        timings.totalMs = Date.now() - tStart;
+        return { ok: false, duplicateBlocked: true, timings, error: dupCheck.reason };
       }
 
       if (action === "stage") {
         const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 3500 : 800);
         const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: effSig, consumed: false, at: Date.now() };
+        timings.totalMs = Date.now() - tStart;
         return (finalRes = {
           ok: true,
           staged: true,
@@ -1630,6 +1687,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           has_media: images.length,
           send_button_found: !!sendMediaBtn,
           resolved_title: titleAfter,
+          timings,
         });
       }
 
@@ -1661,20 +1719,23 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: analyseWhatsAppUI(),
         });
       }
-      return (finalRes = { ok: true, sent_with_media: images.length, resolved_title: titleAfter });
+      return (finalRes = { ok: true, sent_with_media: images.length, resolved_title: titleAfter, timings: { ...timings, totalMs: Date.now() - tStart } });
     }
 
     // Text-only message: paste ONCE into #main footer composer
     if (message) {
+      const tMsgSet = Date.now();
       const msgOk = await setInputValue(msgBox, message);
+      timings.msgSetMs = Date.now() - tMsgSet;
       if (!msgOk) {
+        timings.totalMs = Date.now() - tStart;
         return {
           ok: false,
+          timings,
           error: "Aborted: could not cleanly set message text without concatenating.",
           ui_report: analyseWhatsAppUI(),
         };
       }
-      await sleep(25);
     }
 
     const titleAfter = resolvedTitle || getActiveChatTitle();
@@ -1684,6 +1745,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     if (action === "stage") {
       const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: "", consumed: false, at: Date.now() };
+      timings.totalMs = Date.now() - tStart;
       return (finalRes = {
         ok: true,
         staged: true,
@@ -1691,6 +1753,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
         has_media: 0,
         send_button_found: !!sendBtn,
         resolved_title: titleAfter,
+        timings,
       });
     }
 
@@ -1712,8 +1775,10 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     await sleep(700);
     return (finalRes = { ok: true, sent_with_media: 0, resolved_title: titleAfter });
   } catch (err) {
+    timings.totalMs = Date.now() - tStart;
     return {
       ok: false,
+      timings,
       error: err?.message || String(err),
       ui_report: analyseWhatsAppUI(),
     };
@@ -1732,6 +1797,8 @@ async function confirmStagedSend(opts = {}) {
     return { ok: false, busy: true, error: "WhatsApp tab is busy confirming a send — please wait a moment." };
   }
   window.__waExecBusy = true;
+  const tStart = Date.now();
+  const timings = { ver: WA_CONTENT_VERSION, vis: document.visibilityState || "unknown" };
   let finalRes = null;
   try {
     const st = getStatus();
@@ -1807,7 +1874,7 @@ async function confirmStagedSend(opts = {}) {
           });
         }
       }
-      return (finalRes = { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title });
+      return (finalRes = { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title, timings: { ...timings, totalMs: Date.now() - tStart } });
     }
 
     if (previewOpen) {

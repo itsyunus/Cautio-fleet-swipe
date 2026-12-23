@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.11";
+const REQUIRED_BRIDGE_VERSION = "1.8.12";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -712,6 +712,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       sendAttempted: !!res?.sendAttempted,
       ms: Date.now() - t0,
       wa_ver: state.connections?.whatsapp?.wa_ver || state.bridgeVersion || "",
+      timings: res?.timings || null,
       error: res?.error || null,
     });
     if (res.ui_report || !res.ok) {
