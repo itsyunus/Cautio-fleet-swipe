@@ -1,5 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.10";
+(() => {
+const WA_CONTENT_VERSION = "1.8.11";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -123,6 +124,51 @@ function fastMediaDigest(val) {
   return `h_${s.length}_${(h >>> 0).toString(36)}_${s.slice(-24)}`;
 }
 
+const WA_DOM_REQ_KEY = "cautio_wa_dom_reqs_v1";
+const WA_DOM_SENT_KEY = "cautio_wa_dom_sent_v1";
+
+function readDomGuardStore(key, ttlMs) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    const out = {};
+    for (const [k, v] of Object.entries(parsed || {})) {
+      const ts = typeof v === "number" ? v : v?.at;
+      if (typeof ts === "number" && now - ts < ttlMs) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeDomGuardStore(key, obj, maxEntries = 200) {
+  try {
+    const entries = Object.entries(obj || {}).sort((a, b) => {
+      const ta = typeof a[1] === "number" ? a[1] : (a[1]?.at || 0);
+      const tb = typeof b[1] === "number" ? b[1] : (b[1]?.at || 0);
+      return tb - ta;
+    }).slice(0, maxEntries);
+    localStorage.setItem(key, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
+
+function persistConsumedDomKey(key) {
+  if (!key) return;
+  const store = readDomGuardStore(WA_DOM_REQ_KEY, 600000);
+  store[key] = { status: "done", at: Date.now(), ok: true };
+  writeDomGuardStore(WA_DOM_REQ_KEY, store, 200);
+}
+
+function hasConsumedDomKey(key) {
+  if (!key) return false;
+  const store = readDomGuardStore(WA_DOM_REQ_KEY, 600000);
+  const hit = store[key];
+  return Boolean(hit && hit.status === "done" && Date.now() - (hit.at || 0) < 600000);
+}
+
 function isRequestDuplicateOrRecord(requestId, markDone = false, cachedRes = null) {
   const rid = String(requestId || "").trim();
   if (!rid) return null;
@@ -137,8 +183,15 @@ function isRequestDuplicateOrRecord(requestId, markDone = false, cachedRes = nul
       return { ok: false, duplicateBlocked: true, error: "Guardrail: identical request was already completed in WhatsApp tab." };
     }
   }
+  if (hasConsumedDomKey(`req:${rid}`)) {
+    map.set(rid, { status: "done", at: now, ok: true });
+    return { ok: false, duplicateBlocked: true, error: "Guardrail: identical request was already completed in WhatsApp tab." };
+  }
   if (markDone) {
     map.set(rid, { status: "done", at: now, ok: Boolean(cachedRes?.ok) });
+    if (cachedRes?.ok || cachedRes?.sendAttempted || cachedRes?.duplicateBlocked) {
+      persistConsumedDomKey(`req:${rid}`);
+    }
   } else {
     map.set(rid, { status: "inflight", at: now });
   }
@@ -154,10 +207,9 @@ function releaseInflightRequest(requestId, finalRes = null) {
   const rid = String(requestId || "").trim();
   if (!rid) return;
   const map = window.__waHandledRequests || (window.__waHandledRequests = new Map());
-  if (finalRes?.ok) {
+  if (finalRes?.ok || finalRes?.sendAttempted || finalRes?.duplicateBlocked) {
     map.set(rid, { status: "done", at: Date.now(), ok: true });
-  } else if (finalRes?.duplicateBlocked) {
-    map.set(rid, { status: "done", at: Date.now(), ok: true });
+    persistConsumedDomKey(`req:${rid}`);
   } else {
     map.delete(rid);
   }
@@ -751,7 +803,7 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
   await sleep(600);
   const start = Date.now();
   let sawModal = false;
-  while (Date.now() - start < 18000) {
+  while (Date.now() - start < 35000) {
     const modal = Array.from(
       document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-animate-modal-popup="true"]')
     ).find(isVisible);
@@ -973,17 +1025,17 @@ async function openGroupChat(groupName) {
     searchBox = document.activeElement;
   }
 
-  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 2800);
+  let match = await applySearchQueryAndFind(searchBox, groupName, groupName, 4500);
   if (!match) {
     const shortQuery = groupName.split(/<>|:/)[0].trim();
     if (shortQuery.length >= 4 && normalizeName(shortQuery) !== normalizeName(groupName)) {
-      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 2400);
+      match = await applySearchQueryAndFind(searchBox, shortQuery, groupName, 3200);
     }
     if (!match) {
       const words = shortQuery.split(/\s+/).filter(Boolean);
       const twoWordQuery = words.length >= 3 ? words.slice(0, 2).join(" ") : "";
       if (twoWordQuery.length >= 7 && normalizeName(twoWordQuery) !== normalizeName(shortQuery)) {
-        match = await applySearchQueryAndFind(searchBox, twoWordQuery, groupName, 2200);
+        match = await applySearchQueryAndFind(searchBox, twoWordQuery, groupName, 2800);
       }
     }
   }
@@ -1278,7 +1330,7 @@ async function attachImagesToWhatsApp(images) {
   if (fileInput) {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 22000 : 14000);
+    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 25000 : 18000);
     if (opened || isMediaPreviewOpen()) return true;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
     await sleep(150);
@@ -1329,37 +1381,90 @@ function makeWaSendKey(chatTitle, message, mediaSig = "") {
   return `${c}||${m}||${fastMediaDigest(mediaSig)}`;
 }
 
-function getLastOutgoingTexts(limit = 4) {
+function parsePrePlainAgeMs(prePlainText) {
+  const m = String(prePlainText || "").match(/\[(\d{1,2}):(\d{2})(?:\s*([ap]m))?(?:,\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4}))?/i);
+  if (!m) return null;
+  let hh = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  const ap = (m[3] || "").toLowerCase();
+  if (ap === "pm" && hh < 12) hh += 12;
+  else if (ap === "am" && hh === 12) hh = 0;
+
+  const now = new Date();
+  if (m[4] && m[5] && m[6]) {
+    const a = parseInt(m[4], 10);
+    const b = parseInt(m[5], 10);
+    let yr = parseInt(m[6], 10);
+    if (yr < 100) yr += 2000;
+    const nd = now.getDate();
+    const nm = now.getMonth() + 1;
+    const ny = now.getFullYear();
+    const exactToday = yr === ny && ((a === nd && b === nm) || (a === nm && b === nd));
+    if (!exactToday && now.getHours() > 0) return Infinity;
+  }
+
+  let diffMin = (now.getHours() * 60 + now.getMinutes()) - (hh * 60 + mm);
+  if (diffMin < -720) diffMin += 1440;
+  if (diffMin < -2) return Infinity;
+  return Math.max(0, diffMin) * 60000;
+}
+
+function getRecentOutgoingBubbles(limit = 5) {
   const outs = Array.from(document.querySelectorAll('#main .message-out'));
   return outs
     .slice(-limit)
-    .map((el) => stripWaFormatting(el.textContent || ""))
-    .filter(Boolean);
+    .map((el, idx, arr) => {
+      const preNode = el.matches?.("[data-pre-plain-text]") ? el : el.querySelector?.("[data-pre-plain-text]");
+      const preAttr = preNode?.getAttribute?.("data-pre-plain-text") || "";
+      const ageMs = parsePrePlainAgeMs(preAttr);
+      const isPending = Boolean(
+        el.querySelector?.('[data-icon*="msg-time" i], [data-icon*="status-time" i], [aria-label*="Pending" i]')
+      );
+      return {
+        text: stripWaFormatting(el.textContent || ""),
+        ageMs,
+        isPending,
+        isLast: idx === arr.length - 1,
+      };
+    })
+    .filter((b) => b.text);
 }
 
 function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig = "") {
   const map = window.__waRecentSent || (window.__waRecentSent = new Map());
+  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
   const key = makeWaSendKey(chatTitle, message, mediaSig);
   const now = Date.now();
-  const prev = map.get(key);
-  if (prev && now - prev < 120000) {
+  const prev = Math.max(map.get(key) || 0, typeof domStore[key] === "number" ? domStore[key] : 0);
+  if (prev && now - prev < 180000) {
     return { blocked: true, reason: "Guardrail: identical message already sent in this WhatsApp chat seconds ago." };
   }
   const mDigest = fastMediaDigest(mediaSig);
   if (mDigest) {
     const mediaKey = `${normalizeName(chatTitle)}||MEDIA||${mDigest}`;
-    const prevMedia = map.get(mediaKey);
-    if (prevMedia && now - prevMedia < 90000) {
+    const prevMedia = Math.max(map.get(mediaKey) || 0, typeof domStore[mediaKey] === "number" ? domStore[mediaKey] : 0);
+    if (prevMedia && now - prevMedia < 120000) {
       return { blocked: true, reason: "Guardrail: identical media attachment was already sent to this WhatsApp chat seconds ago." };
     }
   }
   const msgPlain = stripWaFormatting(message);
   if (msgPlain.length >= 12) {
     const bareKey = makeWaSendKey(chatTitle, message, "");
-    const barePrev = map.get(bareKey);
-    const recentOuts = getLastOutgoingTexts(4);
-    if (barePrev && now - barePrev < 90000 && recentOuts.some((txt) => txt.includes(msgPlain))) {
-      return { blocked: true, reason: "Guardrail: matching outgoing bubble is already present in this WhatsApp chat." };
+    const barePrev = Math.max(map.get(bareKey) || 0, typeof domStore[bareKey] === "number" ? domStore[bareKey] : 0);
+    if (barePrev && now - barePrev < 90000) {
+      return { blocked: true, reason: "Guardrail: matching caption was already sent in this WhatsApp chat seconds ago." };
+    }
+    const recentBubbles = getRecentOutgoingBubbles(5);
+    if (msgPlain.length >= 16) {
+      const domHit = recentBubbles.find((b) => {
+        if (!b.text.includes(msgPlain)) return false;
+        if (b.isPending) return true;
+        if (b.ageMs !== null) return b.ageMs <= 240000;
+        return b.isLast;
+      });
+      if (domHit) {
+        return { blocked: true, reason: "Guardrail: identical outgoing bubble is already present in this WhatsApp chat (DOM check)." };
+      }
     }
   }
   return { blocked: false, key };
@@ -1367,18 +1472,45 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig = "") {
 
 function commitOutgoingGuardRecord(chatTitle, message, mediaSig = "") {
   const map = window.__waRecentSent || (window.__waRecentSent = new Map());
+  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
   const now = Date.now();
-  map.set(makeWaSendKey(chatTitle, message, mediaSig), now);
-  map.set(makeWaSendKey(chatTitle, message, ""), now);
+  const fullKey = makeWaSendKey(chatTitle, message, mediaSig);
+  const bareKey = makeWaSendKey(chatTitle, message, "");
+  map.set(fullKey, now);
+  map.set(bareKey, now);
+  domStore[fullKey] = now;
+  domStore[bareKey] = now;
   const mDigest = fastMediaDigest(mediaSig);
   if (mDigest) {
-    map.set(`${normalizeName(chatTitle)}||MEDIA||${mDigest}`, now);
+    const mKey = `${normalizeName(chatTitle)}||MEDIA||${mDigest}`;
+    map.set(mKey, now);
+    domStore[mKey] = now;
   }
   if (map.size > 150) {
     for (const [k, t] of map.entries()) {
-      if (now - t > 300000) map.delete(k);
+      if (now - t > 900000) map.delete(k);
     }
   }
+  writeDomGuardStore(WA_DOM_SENT_KEY, domStore, 200);
+}
+
+function checkAndArmClickSendDebounce(chatTitle, message) {
+  const nowClick = Date.now();
+  const sendTextSig = `${normalizeName(chatTitle)}||${stripWaFormatting(message)}`;
+  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
+  const domClickTs = typeof domStore[`click:${sendTextSig}`] === "number" ? domStore[`click:${sendTextSig}`] : 0;
+  const lastAt = Math.max(
+    window.__waLastClickSendSig === sendTextSig ? (window.__waLastClickSendAt || 0) : 0,
+    domClickTs
+  );
+  if (lastAt && nowClick - lastAt < 15000) {
+    return { blocked: true, reason: "Guardrail: blocked rapid double-click of WhatsApp Send." };
+  }
+  window.__waLastClickSendSig = sendTextSig;
+  window.__waLastClickSendAt = nowClick;
+  domStore[`click:${sendTextSig}`] = nowClick;
+  writeDomGuardStore(WA_DOM_SENT_KEY, domStore, 200);
+  return { blocked: false };
 }
 
 async function execSend({ group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, media_sig = "", request_id = "", action = "send" }) {
@@ -1456,7 +1588,7 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: await analyseWhatsAppWithAttachProbe(),
         };
       }
-      const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 6000 : 4000);
+      const capBox = await waitForFn(findMediaCaptionBox, hasVideo ? 8000 : 5000);
       if (!capBox) {
         return {
           ok: false,
@@ -1510,19 +1642,24 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
           ui_report: analyseWhatsAppUI(),
         };
       }
+      const clickDup = checkAndArmClickSendDebounce(titleAfter, message);
+      if (clickDup.blocked) {
+        return (finalRes = { ok: false, duplicateBlocked: true, error: clickDup.reason });
+      }
       const outBefore = document.querySelectorAll('#main .message-out').length;
       commitOutgoingGuardRecord(titleAfter, message, effSig);
       sendMediaBtn.click();
       await waitForFn(
         () => (!isMediaPreviewOpen() || document.querySelectorAll('#main .message-out').length > outBefore ? true : null),
-        3500
+        hasVideo ? 9000 : 6500
       );
       if (isMediaPreviewOpen() && document.querySelectorAll('#main .message-out').length <= outBefore) {
-        return {
+        return (finalRes = {
           ok: false,
-          error: "WhatsApp Media Preview did not close after Send — inspect WhatsApp tab before retrying.",
+          sendAttempted: true,
+          error: "WhatsApp Media Preview did not close after Send — check WhatsApp before retrying so it does not double-send.",
           ui_report: analyseWhatsAppUI(),
-        };
+        });
       }
       return (finalRes = { ok: true, sent_with_media: images.length, resolved_title: titleAfter });
     }
@@ -1560,6 +1697,10 @@ async function execSend({ group_name, group_link, invite_code, skip_group_open, 
     const dupTextCheck = checkAndRecordOutgoingGuard(titleAfter, message, "");
     if (dupTextCheck.blocked) {
       return (finalRes = { ok: false, duplicateBlocked: true, error: dupTextCheck.reason });
+    }
+    const clickTextDup = checkAndArmClickSendDebounce(titleAfter, message);
+    if (clickTextDup.blocked) {
+      return (finalRes = { ok: false, duplicateBlocked: true, error: clickTextDup.reason });
     }
     commitOutgoingGuardRecord(titleAfter, message, "");
 
@@ -1601,7 +1742,7 @@ async function confirmStagedSend(opts = {}) {
     const consumedStages = window.__waConsumedStages || (window.__waConsumedStages = new Set());
     const reqStageId = String(opts.stage_id || "").trim();
     if (
-      (reqStageId && consumedStages.has(reqStageId)) ||
+      (reqStageId && (consumedStages.has(reqStageId) || hasConsumedDomKey(`stage:${reqStageId}`))) ||
       (lastStage && lastStage.consumed && (!reqStageId || reqStageId === lastStage.id) && Date.now() - lastStage.at < 600000)
     ) {
       return (finalRes = { ok: false, duplicateBlocked: true, error: "Guardrail: blocked duplicate confirm on already-sent staged alert." });
@@ -1634,31 +1775,36 @@ async function confirmStagedSend(opts = {}) {
       return (finalRes = { ok: false, duplicateBlocked: true, error: dupCheck.reason });
     }
 
-    if (sendBtn) {
-      const nowClick = Date.now();
-      const sendTextSig = `${normalizeName(title)}||${stripWaFormatting(effMsg)}`;
-      if (window.__waLastClickSendSig === sendTextSig && nowClick - (window.__waLastClickSendAt || 0) < 4000) {
-        return (finalRes = { ok: false, duplicateBlocked: true, error: "Guardrail: blocked rapid double-click of WhatsApp Send." });
+    const markStageConsumed = () => {
+      if (reqStageId) {
+        consumedStages.add(reqStageId);
+        persistConsumedDomKey(`stage:${reqStageId}`);
       }
-      window.__waLastClickSendSig = sendTextSig;
-      window.__waLastClickSendAt = nowClick;
-      const outBefore = document.querySelectorAll('#main .message-out').length;
-      if (reqStageId) consumedStages.add(reqStageId);
       if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+    };
+
+    if (sendBtn) {
+      const clickDup = checkAndArmClickSendDebounce(title, effMsg);
+      if (clickDup.blocked) {
+        return (finalRes = { ok: false, duplicateBlocked: true, error: clickDup.reason });
+      }
+      const outBefore = document.querySelectorAll('#main .message-out').length;
+      markStageConsumed();
       commitOutgoingGuardRecord(title, effMsg, effSig);
       sendBtn.click();
       await sleep(150);
       if (previewOpen) {
         await waitForFn(
           () => (!isMediaPreviewOpen() || document.querySelectorAll('#main .message-out').length > outBefore ? true : null),
-          5000
+          8000
         );
         if (isMediaPreviewOpen() && document.querySelectorAll('#main .message-out').length <= outBefore) {
-          return {
+          return (finalRes = {
             ok: false,
-            error: "WhatsApp Media Preview did not close after clicking Send — inspect WhatsApp tab (and click Already Sent Manually if it already went out).",
+            sendAttempted: true,
+            error: "WhatsApp Media Preview did not close after clicking Send — check WhatsApp and click 'Already Sent Manually' if it went out.",
             ui_report: analyseWhatsAppUI(),
-          };
+          });
         }
       }
       return (finalRes = { ok: true, sent_with_media: previewOpen ? 1 : 0, resolved_title: title });
@@ -1667,15 +1813,24 @@ async function confirmStagedSend(opts = {}) {
     if (previewOpen) {
       const capBox = findMediaCaptionBox();
       if (capBox) {
-        if (reqStageId) consumedStages.add(reqStageId);
-        if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+        const clickDup = checkAndArmClickSendDebounce(title, effMsg);
+        if (clickDup.blocked) {
+          return (finalRes = { ok: false, duplicateBlocked: true, error: clickDup.reason });
+        }
+        markStageConsumed();
         commitOutgoingGuardRecord(title, effMsg, effSig);
         capBox.focus();
         capBox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
-        await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 1200);
+        await waitForFn(() => (!isMediaPreviewOpen() ? true : null), 2000);
         if (!isMediaPreviewOpen()) {
           return (finalRes = { ok: true, sent_with_media: 1, resolved_title: title });
         }
+        return (finalRes = {
+          ok: false,
+          sendAttempted: true,
+          error: "WhatsApp Media Preview did not close after Enter — check WhatsApp and hit 'Already Sent Manually' if it went out.",
+          ui_report: analyseWhatsAppUI(),
+        });
       }
       return {
         ok: false,
@@ -1686,8 +1841,11 @@ async function confirmStagedSend(opts = {}) {
 
     const composer = findFooterComposer();
     if (composer && (composer.textContent || "").trim()) {
-      if (reqStageId) consumedStages.add(reqStageId);
-      if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;
+      const clickDup = checkAndArmClickSendDebounce(title, effMsg);
+      if (clickDup.blocked) {
+        return (finalRes = { ok: false, duplicateBlocked: true, error: clickDup.reason });
+      }
+      markStageConsumed();
       commitOutgoingGuardRecord(title, effMsg, effSig);
       composer.focus();
       composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
@@ -1773,3 +1931,4 @@ async function confirmStagedSend(opts = {}) {
     });
   }
 }
+})();

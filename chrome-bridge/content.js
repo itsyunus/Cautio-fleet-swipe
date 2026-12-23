@@ -1,5 +1,8 @@
 // Bridges window.postMessage from Fleet Swipe UI to Chrome extension background service worker
-if (!window.__cautioBridgeContentInstalled) {
+(() => {
+  if (typeof window.__cautioBridgeContentCleanup === "function") {
+    try { window.__cautioBridgeContentCleanup(); } catch {}
+  }
   window.__cautioBridgeContentInstalled = true;
 
   const BRIDGE_EPOCH = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -16,7 +19,7 @@ if (!window.__cautioBridgeContentInstalled) {
         document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
       }
     } catch {}
-    let ver = "1.8.10";
+    let ver = "1.8.11";
     try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
     window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
@@ -137,4 +140,5 @@ if (!window.__cautioBridgeContentInstalled) {
   };
 
   window.addEventListener("message", onWindowMessage);
-}
+  window.__cautioBridgeContentCleanup = () => window.removeEventListener("message", onWindowMessage);
+})();

@@ -157,7 +157,7 @@ class WhatsAppClient:
         with self._send_lock:
             if req_id:
                 self._inflight_requests.discard(req_id)
-            if not res.get("ok"):
+            if not res.get("ok") and not res.get("sendAttempted"):
                 return
             self._prune_ledger_locked(now)
             if req_id:

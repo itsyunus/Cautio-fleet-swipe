@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.10";
+const REQUIRED_BRIDGE_VERSION = "1.8.11";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -660,12 +660,26 @@ function markPostSent(postParams) {
   savePersistedSentLedger();
 }
 
+function reportWaTrace(payload) {
+  try {
+    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (ac) setTimeout(() => ac.abort(), 3000);
+    fetch(withApiBase("/api/whatsapp/trace"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+      ...(ac ? { signal: ac.signal } : {}),
+    }).catch(() => {});
+  } catch {}
+}
+
 async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
   const cleanMessage = ensureBoldTeamMention(message);
   const reqId = String(request_id || makeWaRequestId(action));
   const effMediaSig = media_sig || String((images || [])[0] || "");
   const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
+    const t0 = Date.now();
     const groupName = state.overview?.mapping?.whatsapp_group || "";
     const groupLink = state.overview?.mapping?.whatsapp_link || "";
     const dataUrls = [];
@@ -688,6 +702,18 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         images: dataUrls,
       },
     }, 120000);
+    reportWaTrace({
+      action,
+      client,
+      alert_id,
+      stage_id: res?.stage_id || stage_id || "",
+      ok: !!res?.ok,
+      duplicateBlocked: !!res?.duplicateBlocked,
+      sendAttempted: !!res?.sendAttempted,
+      ms: Date.now() - t0,
+      wa_ver: state.connections?.whatsapp?.wa_ver || state.bridgeVersion || "",
+      error: res?.error || null,
+    });
     if (res.ui_report || !res.ok) {
       reportWaTelemetry({
         ...(res.ui_report || {}),
@@ -696,7 +722,13 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
         client,
       });
     }
-    if (!res.ok) throw new Error(res.error || "WhatsApp Chrome Bridge send failed");
+    if (!res.ok) {
+      const err = new Error(res.error || "WhatsApp Chrome Bridge send failed");
+      err.duplicateBlocked = !!res.duplicateBlocked;
+      err.sendAttempted = !!res.sendAttempted;
+      err.busy = !!res.busy;
+      throw err;
+    }
     if (action === "stage") {
       return { ok: true, staged: true, ...res };
     }
@@ -833,9 +865,14 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
       action: "send",
       request_id: makeWaRequestId("send"),
     });
-    if (res && res.ok) markPostSent(postParams);
+    if (res && (res.ok || res.sendAttempted)) markPostSent(postParams);
     await onCompleted(res);
     return res;
+  } catch (err) {
+    if (err?.sendAttempted || err?.duplicateBlocked) {
+      markPostSent(postParams);
+    }
+    throw err;
   } finally {
     state.waConfirmInFlight = false;
   }
@@ -905,7 +942,11 @@ async function api(url, opts = {}) {
       opts.signal || null,
     );
     if (!data || data.ok === false) {
-      throw new Error(data?.error || "Chrome Bridge API failed");
+      const err = new Error(data?.error || "Chrome Bridge API failed");
+      err.duplicateBlocked = !!data?.duplicateBlocked;
+      err.sendAttempted = !!data?.sendAttempted;
+      err.busy = !!data?.busy;
+      throw err;
     }
     return data;
   };
@@ -951,7 +992,11 @@ async function api(url, opts = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.duplicateBlocked = !!data?.duplicateBlocked;
+    err.sendAttempted = !!data?.sendAttempted;
+    err.busy = !!data?.busy;
+    throw err;
   }
   return data;
 }
@@ -2702,7 +2747,10 @@ async function handlePost() {
     }
   } catch (e) {
     state.postActionInFlight = false;
-    toast(e.message, "err");
+    if (e?.sendAttempted || e?.duplicateBlocked) {
+      markPostSent(postParams);
+    }
+    toast(e.message, e?.duplicateBlocked || e?.sendAttempted ? "warn" : "err");
   } finally {
     if (swipeBtn) swipeBtn.disabled = false;
     updatePostButtonLabel();
@@ -4040,9 +4088,17 @@ function bindUI() {
       await pending.onCompleted(res);
     } catch (e) {
       const msg = String(e?.message || e || "");
-      const wasDup = /duplicate|already sent/i.test(msg);
+      const wasDup = Boolean(e?.duplicateBlocked) || /duplicate|already sent/i.test(msg);
       if (wasDup) {
+        markPostSent(pending.postParams);
         closeWaConfirm();
+        toast(msg, "warn");
+      } else if (e?.sendAttempted) {
+        markPostSent(pending.postParams);
+        state.pendingWaConfirm = pending;
+        btn.disabled = true;
+        btn.textContent = "Already Clicked Send — Check WA";
+        $("wa-confirm-status").textContent = "Send was already triggered in WhatsApp. Check WhatsApp tab and click 'Already Sent Manually' if it went through.";
         toast(msg, "warn");
       } else {
         state.pendingWaConfirm = pending;

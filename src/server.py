@@ -430,6 +430,16 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 log.warning(f"Chrome WA Bridge error logged: {body.get('error')}")
             return self._send_json({"ok": True})
 
+        if path == "/api/whatsapp/trace":
+            log.info(
+                f"WA_TRACE action={body.get('action')} client={body.get('client')} "
+                f"alert_id={body.get('alert_id')} stage_id={body.get('stage_id')} "
+                f"ok={body.get('ok')} dup={body.get('duplicateBlocked')} "
+                f"attempted={body.get('sendAttempted')} ms={body.get('ms')} "
+                f"ver={body.get('wa_ver')} err={body.get('error')}"
+            )
+            return self._send_json({"ok": True})
+
         if path == "/api/whatsapp/flush-queue":
             return self._handle_wa_flush(body)
 
