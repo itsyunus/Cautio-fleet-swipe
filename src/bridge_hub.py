@@ -20,7 +20,7 @@ class BridgeHub:
         self._waiters: dict[str, dict] = {}
 
     def _prune_stale_locked(self):
-        cutoff = time.time() - 35.0
+        cutoff = time.time() - 120.0
         stale = [pid for pid, info in self._peers.items() if info.get("last_seen", 0) < cutoff]
         for pid in stale:
             self._peers.pop(pid, None)
@@ -91,8 +91,15 @@ class BridgeHub:
                 return {"ok": False, "error": f"Chrome {role} bridge timed out"}
         return holder.get("result", {"ok": False, "error": "Empty bridge reply"})
 
-    def submit_reply(self, task_id: str, result: dict) -> bool:
+    def submit_reply(self, task_id: str, result: dict, peer_id: str = "") -> bool:
         with self._cond:
+            now = time.time()
+            if peer_id and peer_id in self._peers:
+                self._peers[peer_id]["last_seen"] = now
+            elif not peer_id:
+                for info in self._peers.values():
+                    if info.get("whatsapp") or info.get("crm"):
+                        info["last_seen"] = now
             w = self._waiters.get(task_id)
             if not w:
                 return False

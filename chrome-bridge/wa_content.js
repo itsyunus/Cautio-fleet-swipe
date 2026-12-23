@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.9";
+const WA_CONTENT_VERSION = "1.8.10";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1635,6 +1635,13 @@ async function confirmStagedSend(opts = {}) {
     }
 
     if (sendBtn) {
+      const nowClick = Date.now();
+      const sendTextSig = `${normalizeName(title)}||${stripWaFormatting(effMsg)}`;
+      if (window.__waLastClickSendSig === sendTextSig && nowClick - (window.__waLastClickSendAt || 0) < 4000) {
+        return (finalRes = { ok: false, duplicateBlocked: true, error: "Guardrail: blocked rapid double-click of WhatsApp Send." });
+      }
+      window.__waLastClickSendSig = sendTextSig;
+      window.__waLastClickSendAt = nowClick;
       const outBefore = document.querySelectorAll('#main .message-out').length;
       if (reqStageId) consumedStages.add(reqStageId);
       if (lastStage && (!reqStageId || reqStageId === lastStage.id)) lastStage.consumed = true;

@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.9";
+const REQUIRED_BRIDGE_VERSION = "1.8.10";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -891,7 +891,7 @@ function getBridgeTimeoutMs(url) {
   if (url === "/api/health") return 3500;
   if (url.startsWith("/api/client/snapshots") && !url.includes("/status")) return 180000;
   if (url.startsWith("/api/whatsapp/flush-queue")) return 180000;
-  if (url.startsWith("/api/client/overview") || url.startsWith("/api/whatsapp/send")) return 90000;
+  if (url.startsWith("/api/client/overview") || url.startsWith("/api/whatsapp/send")) return 125000;
   return 45000;
 }
 

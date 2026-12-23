@@ -754,7 +754,7 @@ async function runBridgeLoop() {
           await fetch(`${LOCAL_BASE}/api/bridge/reply`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: task.id, result }),
+            body: JSON.stringify({ id: task.id, peer_id: PEER_ID, result }),
           });
         }
       } catch {

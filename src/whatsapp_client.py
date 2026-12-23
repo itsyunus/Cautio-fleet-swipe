@@ -301,7 +301,7 @@ class WhatsAppClient:
                         "message": text,
                         "images": data_urls,
                     },
-                    timeout=90.0,
+                    timeout=120.0,
                 )
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "Invalid response from Chrome Bridge."}

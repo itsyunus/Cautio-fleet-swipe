@@ -393,7 +393,11 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "task": task})
 
         if path == "/api/bridge/reply":
-            accepted = bridge_hub.submit_reply(str(body.get("id") or ""), body.get("result") or {})
+            accepted = bridge_hub.submit_reply(
+                str(body.get("id") or ""),
+                body.get("result") or {},
+                peer_id=str(body.get("peer_id") or ""),
+            )
             return self._send_json({"ok": accepted})
 
         if path == "/api/connect/cautio/login":
