@@ -1,5 +1,5 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
-const WA_CONTENT_VERSION = "1.8.8";
+const WA_CONTENT_VERSION = "1.8.9";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;

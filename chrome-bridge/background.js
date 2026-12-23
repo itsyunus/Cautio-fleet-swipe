@@ -537,19 +537,16 @@ async function sendWaViaTab(payload, callerTabId = null) {
     };
 
     if (action === "confirm") {
-      // Never auto-retry WA_CONFIRM_SEND after wakeAndEnsureTabContent, or a transient SW disconnect can double-click Send.
+      // Never auto-retry WA_CONFIRM_SEND and never steal Chrome focus when clicking Confirm/Send.
       const ready = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
       tab = ready.tab || rawTab;
       if (!ready.ping || ready.ping._commError) {
         return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
       }
-      const res = await runWithWaWake(
-        sendTabMessage(tab.id, {
-          type: "WA_CONFIRM_SEND",
-          payload: payload || {},
-        }),
-        1800
-      );
+      const res = await sendTabMessage(tab.id, {
+        type: "WA_CONFIRM_SEND",
+        payload: payload || {},
+      });
       if (!res || res._commError) {
         return {
           ok: false,
@@ -583,25 +580,25 @@ async function sendWaViaTab(payload, callerTabId = null) {
             group_name: payload?.group_name || "",
           },
         }),
-        1100
+        6000
       );
       if (fast && fast.opened) {
         skipGroupOpen = true;
         if (fast.title) persistInviteTitle(inviteCode, fast.title);
       } else {
         await prepareWaTabForBackgroundNav(tab.id);
-        if (occluded() && !didFocusWa) {
-          // Navigating an occluded tab to /accept?code= stalls WhatsApp boot until focused.
-          didFocusWa = true;
-          await focusWindowAndTab(tab.id);
-        }
         const acceptUrl = `https://web.whatsapp.com/accept?code=${encodeURIComponent(inviteCode)}`;
         await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: acceptUrl }));
-        const ready = await waitForWaTabReady(tab.id, 30000);
+        // Stay silent in background first; only wake WA if /accept?code= stalls >8.5s in Chrome throttling.
+        const ready = await runWithWaWake(waitForWaTabReady(tab.id, 30000), 8500);
         if (!ready.ok) return { ok: false, error: ready.error };
         viaInviteUrl = true;
       }
     }
+
+    const hasMedia = Array.isArray(payload?.images) && payload.images.length > 0;
+    const hasVideo = hasMedia && payload.images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
+    const execGraceMs = hasVideo ? 12000 : hasMedia ? 8500 : 6500;
 
     const execPayload = {
       ...(payload || {}),
@@ -615,7 +612,7 @@ async function sendWaViaTab(payload, callerTabId = null) {
         type: "WA_EXEC_SEND",
         payload: execPayload,
       }),
-      action === "stage" ? 900 : 1500
+      execGraceMs
     );
     if (!res || res._commError) {
       return { ok: false, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
