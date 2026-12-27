@@ -19,7 +19,7 @@
         document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
       }
     } catch {}
-    let ver = "1.8.17";
+    let ver = "1.8.12";
     try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
     window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
@@ -131,7 +131,7 @@
       }
       forward({ type: "WA_SEND", payload });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_DISCARD") {
-      forward({ type: "WA_DISCARD", payload: event.data.payload });
+      forward({ type: "WA_DISCARD" });
     } else if (event.data.type === "CAUTIO_BRIDGE_WA_ANALYSE") {
       forward({ type: "WA_ANALYSE" });
     } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {

@@ -34,8 +34,7 @@ function persistInviteTitle(code, title) {
 
 async function prepareWaTabForBackgroundNav(tabId) {
   if (!tabId) return;
-  const prep = await sendTabMessage(tabId, { type: "WA_PREPARE_NAVIGATE" }).catch(() => null);
-  if (prep?.ok === false) throw new Error(prep.error);
+  await sendTabMessage(tabId, { type: "WA_PREPARE_NAVIGATE" }).catch(() => {});
   if (chrome.scripting?.executeScript) {
     await chrome.scripting
       .executeScript({ target: { tabId }, world: "MAIN", files: ["wa_unload_guard.js"] })
@@ -51,7 +50,6 @@ async function prepareWaTabForBackgroundNav(tabId) {
       })
       .catch(() => {});
   }
-  return prep?.previousChat;
 }
 
 let swActiveOps = 0;
@@ -300,7 +298,7 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
           st = await sendTabMessage(tabId, { type: "WA_CHECK_STATUS" });
         }
         if (st && !st._commError) {
-          if (st.connected && st.wa_ver === chrome.runtime.getManifest().version) return { ok: true };
+          if (st.connected) return { ok: true };
           if (st.state === "qr_needed") {
             return { ok: false, error: "WhatsApp Web requires QR scan." };
           }
@@ -316,7 +314,7 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
 
 let waSendInFlight = false;
 const WA_SENT_LEDGER_KEY = "cautio_wa_sent_ledger_v1";
-const WA_LEDGER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const WA_LEDGER_MAX_AGE_MS = 15 * 60 * 1000;
 let waLedgerLoaded = false;
 const waSentLedger = new Map();
 const inFlightWaRequests = new Set();
@@ -344,45 +342,32 @@ function fastWaMediaDigest(val) {
 
 async function ensureWaSentLedgerLoaded() {
   if (waLedgerLoaded) return;
-  const storage = await chrome.storage.local.get([WA_SENT_LEDGER_KEY, "waPending"]);
-  for (const [key, at] of Object.entries({...storage[WA_SENT_LEDGER_KEY], ...storage.waPending})) {
-    if (typeof at === "number" && Date.now() - at < WA_LEDGER_MAX_AGE_MS) waSentLedger.set(key, at);
-  }
   waLedgerLoaded = true;
+  try {
+    const res = await chrome.storage.local.get(WA_SENT_LEDGER_KEY);
+    const saved = res?.[WA_SENT_LEDGER_KEY] || {};
+    const now = Date.now();
+    for (const [k, ts] of Object.entries(saved)) {
+      if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) {
+        waSentLedger.set(k, ts);
+      }
+    }
+  } catch {}
 }
 
 async function persistWaSentLedger() {
   const now = Date.now();
-  for (const [k, ts] of waSentLedger) {
-    const ttl = k.startsWith("media:") ? 120000 : k.startsWith("fp:") ? 180000 : WA_LEDGER_MAX_AGE_MS;
-    if (now - ts >= ttl) waSentLedger.delete(k);
+  for (const [k, ts] of waSentLedger.entries()) {
+    if (now - ts >= WA_LEDGER_MAX_AGE_MS) waSentLedger.delete(k);
   }
-  await chrome.storage.local.set({[WA_SENT_LEDGER_KEY]:Object.fromEntries(waSentLedger), waPending:{}});
-}
-
-// Persist intent before the tab receives a click-capable request. A suspended
-// worker must treat an unanswered operation as attempted on the next startup.
-async function dispatchWaOnce(tabId, type, payload) {
-  const sending = ["send","confirm"].includes(payload.action || "send");
-  if (sending) {
-    const k = getWaLedgerKeys(payload);
-    const keys = [...k.alertKeys, ...k.fpKeys, ...k.mediaKeys];
-    if (k.requestId) keys.push("req:" + k.requestId);
-    if (k.stageId) keys.push("stage:" + k.stageId);
-    await chrome.storage.local.set({
-      [WA_SENT_LEDGER_KEY]:Object.fromEntries(waSentLedger),
-      waPending:Object.fromEntries(keys.map(key => [key,Date.now()]))
-    });
+  if (waSentLedger.size > 250) {
+    const sorted = Array.from(waSentLedger.entries()).sort((a, b) => b[1] - a[1]).slice(0, 250);
+    waSentLedger.clear();
+    for (const [k, ts] of sorted) waSentLedger.set(k, ts);
   }
-  let res;
-  try { res = await sendTabMessage(tabId, {type, payload}); } catch {}
-  if (!res || res._commError || (sending && res.ok && !res.verified))
-    res = {ok:false, sendAttempted:sending, error:"WhatsApp response unverified. Inspect the chat before retrying."};
-  if (sending) {
-    if (res.ok || res.sendAttempted) await recordWaSentLedger(payload, res);
-    else await persistWaSentLedger();
-  }
-  return res;
+  try {
+    await chrome.storage.local.set({ [WA_SENT_LEDGER_KEY]: Object.fromEntries(waSentLedger.entries()) });
+  } catch {}
 }
 
 function waTargetAliases(payload, extraTitle = "") {
@@ -501,44 +486,57 @@ async function sendWaViaTab(payload) {
     await ensureInviteTitleCacheLoaded();
     await ensureWaSentLedgerLoaded();
 
-    if (!["send","stage","confirm","manual","cancel"].includes(action)) throw new Error("Unknown WhatsApp action");
     const dup = checkWaSentDuplicate(payload, { skipInFlightCheck: true });
-    if (dup && action !== "cancel" && action !== "manual") return dup;
+    if (dup) return dup;
 
-    const stageKey = "waStage:" + String(payload.stage_id || "");
-    const stagedTab = payload.stage_id ? (await chrome.storage.session.get(stageKey))[stageKey] : null;
-    const rawTab = stagedTab ? await chrome.tabs.get(stagedTab).catch(() => null) : await findWhatsAppTab();
-    if (!rawTab || !rawTab.url?.startsWith("https://web.whatsapp.com/"))
-      return {ok:false,error:"The required WhatsApp tab is unavailable."};
+    const rawTab = await findWhatsAppTab();
+    if (!rawTab) return { ok: false, error: "WhatsApp Web tab not open in Chrome." };
 
     if (rawTab.id && rawTab.autoDiscardable !== false) {
       await chrome.tabs.update(rawTab.id, { autoDiscardable: false }).catch(() => {});
     }
 
-    const tWake = Date.now();
-    const ready = await wakeAndEnsureTabContent(rawTab, {type:"WA_CHECK_STATUS"}, "wa_content.js");
-    timings.wakeMs = Date.now() - tWake;
-    tab = ready.tab || rawTab;
-    if (ready.ping?.wa_ver !== chrome.runtime.getManifest().version)
-      return {ok:false, error:"Refresh WhatsApp Web to load the updated extension."};
-    if (action === "cancel" || action === "manual") {
-      const res = await dispatchWaOnce(tab.id, "WA_DISCARD_STAGE", payload);
-      if (action === "manual" && res.ok) await recordWaSentLedger(payload, res);
-      if (res.ok) await chrome.storage.session.remove(stageKey);
-      return res;
-    }
     if (action === "confirm") {
-      const res = await dispatchWaOnce(tab.id, "WA_CONFIRM_SEND", payload);
-      if (res.ok || res.sendAttempted) await chrome.storage.session.remove(stageKey);
-      return res;
+      // Never auto-retry WA_CONFIRM_SEND and never steal Chrome focus when confirming.
+      const tWake = Date.now();
+      const ready = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
+      timings.wakeMs = Date.now() - tWake;
+      tab = ready.tab || rawTab;
+      if (!ready.ping || ready.ping._commError) {
+        return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+      }
+      const tExec = Date.now();
+      const res = await sendTabMessage(tab.id, {
+        type: "WA_CONFIRM_SEND",
+        payload: payload || {},
+      });
+      timings.execMs = Date.now() - tExec;
+      if (!res || res._commError) {
+        return {
+          ok: false,
+          timings: { ...timings, totalMs: Date.now() - tStart },
+          error: "Lost connection to WhatsApp tab while confirming — verify in WhatsApp before retrying (click 'Already Sent Manually' if it went through).",
+        };
+      }
+      if (res.ok || res.sendAttempted) {
+        await recordWaSentLedger(payload, res);
+      }
+      timings.totalMs = Date.now() - tStart;
+      return { ...res, timings: { ...timings, wa: res.timings || null } };
     }
-    if (ready.ping.pendingStage) return {ok:false,error:"Confirm or cancel the open WhatsApp draft first."};
+
+    const tWake = Date.now();
+    const readyTab = await wakeAndEnsureTabContent(rawTab, { type: "WA_CHECK_STATUS" }, "wa_content.js");
+    timings.wakeMs = Date.now() - tWake;
+    tab = readyTab.tab || rawTab;
+    if (!readyTab.ping || readyTab.ping._commError) {
+      return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+    }
 
     const inviteCode = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
     let skipGroupOpen = false;
     let viaInviteUrl = false;
 
-    let previousChat;
     if (inviteCode) {
       const tCache = Date.now();
       const fast = await sendTabMessage(tab.id, {
@@ -557,7 +555,7 @@ async function sendWaViaTab(payload) {
         if (fast.title) persistInviteTitle(inviteCode, fast.title);
       } else {
         const tNav = Date.now();
-        previousChat = await prepareWaTabForBackgroundNav(tab.id);
+        await prepareWaTabForBackgroundNav(tab.id);
         const acceptUrl = `https://web.whatsapp.com/accept?code=${encodeURIComponent(inviteCode)}`;
         await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: acceptUrl }));
         timings.acceptNavMs = Date.now() - tNav;
@@ -579,13 +577,46 @@ async function sendWaViaTab(payload) {
       invite_code: inviteCode,
       skip_group_open: skipGroupOpen,
       via_invite_url: viaInviteUrl,
-      previous_chat: previousChat,
     };
     const tExec = Date.now();
-    const res = await dispatchWaOnce(tab.id, "WA_EXEC_SEND", execPayload);
+    let res = await sendTabMessage(tab.id, {
+      type: "WA_EXEC_SEND",
+      payload: execPayload,
+    });
     timings.execMs = Date.now() - tExec;
-    if (res.ok && res.stage_id) await chrome.storage.session.set({[ "waStage:" + res.stage_id ]:tab.id});
-    if (res.ok && inviteCode && res.resolved_title) persistInviteTitle(inviteCode, res.resolved_title);
+    if (!res || res._commError) {
+      return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
+    }
+
+    // Retry once quietly in the background if throttling prevented chat switch before any send/attach
+    if (
+      !res.ok &&
+      !res.duplicateBlocked &&
+      !res.busy &&
+      !res.sendAttempted &&
+      !viaInviteUrl &&
+      !skipGroupOpen &&
+      /Could not switch WhatsApp chat|WhatsApp group .* not found|search box not found/i.test(String(res.error || ""))
+    ) {
+      timings.didRetry = true;
+      const tRetry = Date.now();
+      await sleep(550);
+      const retryRes = await sendTabMessage(tab.id, {
+        type: "WA_EXEC_SEND",
+        payload: execPayload,
+      });
+      timings.retryMs = Date.now() - tRetry;
+      if (retryRes && !retryRes._commError) {
+        res = retryRes;
+      }
+    }
+
+    if (res.ok && inviteCode && res.resolved_title) {
+      persistInviteTitle(inviteCode, res.resolved_title);
+    }
+    if ((res.ok || res.sendAttempted) && action === "send") {
+      await recordWaSentLedger(payload, res);
+    }
     timings.totalMs = Date.now() - tStart;
     return { ...res, timings: { ...timings, wa: res.timings || null } };
   } finally {
@@ -651,7 +682,7 @@ async function runBridgeLoop() {
         const r = await fetch(`${LOCAL_BASE}/api/bridge/poll`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ peer_id: PEER_ID, wa_protocol:2, ...caps }),
+          body: JSON.stringify({ peer_id: PEER_ID, ...caps }),
         });
         if (!r.ok) {
           await sleep(3000);
@@ -1485,12 +1516,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const senderTabId = sender?.tab?.id || null;
     (async () => {
       // Always prefer local headless Python backend when running so zero Chrome windows ever open
-      const waWrite = /^\/api\/whatsapp\/(send|flush-queue|release)$/.test(msg.path);
-      // Only choose a route before the write, never replay a failed POST.
-      const backendRes = waWrite && !await isLocalServerReachable()
-        ? null : await proxyToLocalBackend(msg.path, msg.method, msg.body);
-      if (waWrite && backendRes?._proxyUnreachable)
-        return {ok:false, sendAttempted:true, error:"WhatsApp backend response lost. Verify the chat."};
+      const backendRes = await proxyToLocalBackend(msg.path, msg.method, msg.body);
       if (backendRes && !backendRes._proxyUnreachable) {
         return backendRes;
       }
@@ -1562,8 +1588,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "WA_DISCARD") {
-    sendWaViaTab({...msg.payload, action:msg.payload?.action === "manual" ? "manual" : "cancel"}).then(sendResponse)
-      .catch(err => sendResponse({ok:false, error:String(err)}));
+    findWhatsAppTab()
+      .then((tab) => (tab?.id ? sendTabMessage(tab.id, { type: "WA_DISCARD_STAGE" }) : { ok: true }))
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: true }));
     return true;
   }
   if (msg.type === "WA_MAIN_CLEAR_EDITABLE" && sender?.tab?.id && chrome.scripting?.executeScript) {
@@ -1765,7 +1793,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         args: [targetName, strategyIdx],
         func: (groupName, sIdx) => {
           const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
-          const scoreTitle = (actual, target) => norm(target) && norm(actual) === norm(target) ? 100 : 0;
+          const scoreTitle = (actual, target) => {
+            const a = norm(actual);
+            const t = norm(target);
+            if (!a || !t) return 0;
+            if (a === t) return 100;
+            const ca = a.replace(/[^a-z0-9]/g, "");
+            const ct = t.replace(/[^a-z0-9]/g, "");
+            if (!ca || !ct) return 0;
+            if (ca === ct) return 95;
+            if (ca.length >= 6 && ct.length >= 6 && (a.includes(t) || ca.includes(ct))) return 85;
+            const minP = Math.max(10, Math.floor(ct.length * 0.55));
+            if ((t.startsWith(a) && a.length >= minP) || (ct.startsWith(ca) && ca.length >= minP)) return 75;
+            const tp = norm(target.split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+            if (tp.length >= 6 && (ca === tp || ca.startsWith(tp))) return 70;
+            const ap = norm(String(actual || "").split(/<>|:/)[0]).replace(/[^a-z0-9]/g, "");
+            if (
+              ap.length >= 9 &&
+              /[<>:]|cautio/i.test(String(actual || "")) &&
+              /[<>:]|cautio/i.test(String(target || "")) &&
+              tp.startsWith(ap)
+            ) return 68;
+            return 0;
+          };
           const isVis = (el) => {
             if (!el || !el.isConnected) return false;
             const r = el.getBoundingClientRect();
@@ -1773,18 +1823,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           };
           const findRow = (sp) => {
             const r0 = sp.closest('[role="listitem"], [role="row"]');
-            // Prefer a tight inner clickable sub-group container when wrapped inside a tall Community card
-            if (r0 && r0.getBoundingClientRect().height > 100) {
-              let inner = sp.parentElement;
-              while (inner && inner !== r0 && !inner.closest("#main")) {
-                const ri = inner.getBoundingClientRect();
-                if (ri.height >= 32 && ri.height <= 120 && inner.matches('[role="gridcell"], [role="button"], [tabindex="0"], [tabindex="-1"]')) {
-                  return inner;
-                }
-                inner = inner.parentElement;
-              }
-              return r0;
-            }
             if (r0) return r0;
             let cur = sp.parentElement;
             while (cur && cur !== document.body && !cur.closest("#main")) {
@@ -1798,52 +1836,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return sp;
           };
 
-          const isPreviewSpan = (sp) => {
-            if (!sp) return true;
-            const raw = sp.getAttribute("title") || "";
-            if (/^[\u202a\u202b\u202d\u202e\u2066-\u2069]/.test(raw)) return true;
-            return Boolean(sp.closest('[data-testid*="last-msg"], [data-testid*="msg-text"]'));
-          };
-
-          const allSpans = Array.from(document.querySelectorAll(
+          const rowMap = new Map();
+          const spans = Array.from(document.querySelectorAll(
             '#pane-side span[title], [aria-label="Chat list"] span[title], [aria-label*="Search results" i] span[title], #side [role="listitem"] span[title], #side [role="row"] span[title], #side [role="button"] span[title]'
           )).filter((s) => {
             if (!isVis(s) || s.closest("#main")) return false;
             const t = (s.getAttribute("title") || "").trim();
-            return Boolean(t && !/^(All|Unread|Favourites|Favorites|Groups|Chats|Contacts|Messages)$/i.test(t));
-          });
-
-          const rowMap = new Map();
-          const primarySpans = allSpans.filter((s) => {
+            if (!t || /^(All|Unread|Favourites|Favorites|Groups|Chats|Contacts|Messages)$/i.test(t)) return false;
             const rw = findRow(s);
             if (rw && rw !== s) {
-              const rwRect = rw.getBoundingClientRect();
-              const hasOuter = Boolean(rw.parentElement?.closest?.('[role="listitem"], [role="row"]'));
-              if (rwRect.height < (hasOuter ? 32 : 42)) return false;
-              const sTop = s.getBoundingClientRect().top;
-              const isTall = rwRect.height > 100;
-              const st = rowMap.get(rw);
-              if (!st) {
-                rowMap.set(rw, { firstTop: sTop, keptTops: [sTop] });
-                return true;
-              }
-              if (isPreviewSpan(s)) return false;
-              if (!isTall) {
-                if (sTop >= st.firstTop + 8) return false;
-                st.keptTops.push(sTop);
-                if (sTop < st.firstTop) st.firstTop = sTop;
-                return true;
-              }
-              if (st.keptTops.some((y) => Math.abs(sTop - y) < 14)) return false;
-              st.keptTops.push(sTop);
+              if (rw.getBoundingClientRect().height < 42) return false;
+              const prev = rowMap.get(rw);
+              if (prev && prev !== s && s.getBoundingClientRect().top >= prev.getBoundingClientRect().top + 8) return false;
+              rowMap.set(rw, s);
             }
             return true;
           });
 
           let best = null;
           let bestScore = 0;
-          let bestPass = 1;
-          for (const s of primarySpans) {
+          for (const s of spans) {
             const sc = scoreTitle(s.getAttribute("title"), groupName);
             if (sc > bestScore) {
               bestScore = sc;
@@ -1851,52 +1863,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               if (sc === 100) break;
             }
           }
-          // Pass 2: match non-bidi exact/normalized full titles even inside compact Community rows, <32px wrappers, or last-msg slots
-          if (bestScore < 95) {
-            for (const s of allSpans) {
-              const raw = s.getAttribute("title") || "";
-              if (/^[\u202a\u202b\u202d\u202e\u2066-\u2069]/.test(raw)) continue;
-              if (s.closest('[data-testid*="msg-text"], [data-testid="msg-container"]')) continue;
-              const sc = scoreTitle(raw, groupName);
-              if (sc >= 95 && sc > bestScore) {
-                bestScore = sc;
-                best = s;
-                bestPass = 2;
-                if (sc === 100) break;
-              }
-            }
-          }
           if (!best) return { ok: false, reason: "span_not_found" };
 
-          const containsOtherTitle = (el) => {
-            if (!el) return false;
-            const tNorm = norm(best.getAttribute("title") || "");
-            const bTop = best.getBoundingClientRect().top;
-            for (const o of el.querySelectorAll("span[title]")) {
-              if (o === best || !isVis(o)) continue;
-              const ot = (o.getAttribute("title") || "").trim();
-              if (!ot || /^[\u202a\u202b\u202d\u202e\u2066-\u2069]/.test(ot)) continue;
-              if (norm(ot) !== tNorm && Math.abs(o.getBoundingClientRect().top - bTop) >= 8) return true;
-            }
-            return false;
-          };
-
           const row = findRow(best);
-          const isMultiRow = Boolean(
-            bestPass === 2 ||
-            (row && row !== best && (row.getBoundingClientRect().height > 100 || containsOtherTitle(row)))
-          );
-          try { (isMultiRow ? best : (row || best)).scrollIntoView({ block: "center", inline: "nearest" }); } catch {}
+          try { (row || best).scrollIntoView({ block: "center", inline: "nearest" }); } catch {}
 
-          const box = (isMultiRow ? best : (row || best)).getBoundingClientRect();
+          const box = (row || best).getBoundingClientRect();
           const cx = Math.max(4, Math.round(box.left + Math.max(8, Math.min(box.width * 0.45, 160))));
-          const cy = Math.max(4, Math.round(box.top + Math.max(3, box.height / 2)));
+          const cy = Math.max(4, Math.round(box.top + Math.max(4, box.height / 2)));
           const hit = document.elementFromPoint(cx, cy);
-          const hitInRow = hit && !hit.closest("#main") && (
-            isMultiRow
-              ? (hit !== row && !containsOtherTitle(hit) && (hit === best || best.contains(hit) || (row?.contains(hit) && hit.getBoundingClientRect().height <= 120)))
-              : (row?.contains(hit) || hit === row)
-          ) ? hit : null;
+          const hitInRow = hit && !hit.closest("#main") && (row?.contains(hit) || hit === row) ? hit : null;
 
           const makeClickMouse = (type, buttons) => new MouseEvent(type, {
             bubbles: true,
@@ -1940,12 +1916,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             push(hitInRow);
             let cur = best;
             while (cur && cur !== document.body && !cur.closest("#main")) {
-              if (isMultiRow && (cur === row || containsOtherTitle(cur))) break;
               push(cur);
               if (cur === row) break;
               cur = cur.parentElement;
             }
-            if (row && !isMultiRow) {
+            if (row) {
               row.querySelectorAll('[role="button"], button, a, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]').forEach(push);
             }
             let invoked = 0;
@@ -2006,30 +1981,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return invoked;
           };
 
-          const stratTag = (base) => (bestPass === 2 ? `${base}_p2` : base);
           if (sIdx === 0) {
-            const tightCell = best.closest('[role="gridcell"]');
-            const tightRow = best.closest('[role="row"]');
-            const target = isMultiRow
-              ? (hitInRow || (tightCell && tightCell !== row && !containsOtherTitle(tightCell) && tightCell.getBoundingClientRect().height <= 120 ? tightCell : null) || best)
-              : (hitInRow || tightCell || tightRow || row || best);
+            const target = hitInRow || best.closest('[role="gridcell"]') || best.closest('[role="row"]') || row || best;
             fireMainClick(target);
-            return { ok: true, strategy: stratTag("hit_or_gridcell"), hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
+            return { ok: true, strategy: "hit_or_gridcell", hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
           }
           if (sIdx === 1) {
-            const tightInteractive = best.closest('[role="button"], [tabindex="0"], [tabindex="-1"]');
-            const target = isMultiRow
-              ? ((tightInteractive && tightInteractive !== row && !containsOtherTitle(tightInteractive) && tightInteractive.getBoundingClientRect().height <= 120) ? tightInteractive : (hitInRow || best))
-              : (row?.querySelector?.('[role="button"], button, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]') || best.closest('[role="button"], [tabindex="0"], [tabindex="-1"], [role="row"]') || best);
+            const innerBtn = row?.querySelector?.('[role="button"], button, [tabindex="0"], [tabindex="-1"], [role="row"], [role="gridcell"]');
+            const target = innerBtn || best.closest('[role="button"], [tabindex="0"], [tabindex="-1"], [role="row"]') || best;
             fireMainClick(target);
-            return { ok: true, strategy: stratTag("interactive_child"), hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
+            return { ok: true, strategy: "interactive_child", hadHitInRow: !!hitInRow, tag: target?.tagName || "" };
           }
           if (sIdx === 2) {
             const invoked = invokeReactRowHandlers();
-            return { ok: invoked > 0, strategy: stratTag("react_props"), invoked, hadHitInRow: !!hitInRow };
+            return { ok: invoked > 0, strategy: "react_props", invoked, hadHitInRow: !!hitInRow };
           }
           fireMainClick(best);
-          return { ok: true, strategy: stratTag("span_direct"), hadHitInRow: !!hitInRow };
+          return { ok: true, strategy: "span_direct", hadHitInRow: !!hitInRow };
         },
       })
       .then((resArr) => sendResponse(resArr?.[0]?.result || { ok: false }))

@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.17";
+const REQUIRED_BRIDGE_VERSION = "1.8.12";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -517,7 +517,7 @@ async function shouldUseChromeWaBridge() {
 }
 
 const WA_LEDGER_STORAGE_KEY = "cautio_wa_sent_ledger_v1";
-const WA_ALERT_TTL_MS = 24 * 60 * 60 * 1000;
+const WA_ALERT_TTL_MS = 15 * 60 * 1000;
 const WA_FP_TTL_MS = 3 * 60 * 1000;
 
 function stripWaMsgFormatting(text) {
@@ -567,7 +567,7 @@ function savePersistedSentLedger() {
     localStorage.setItem(
       WA_LEDGER_STORAGE_KEY,
       JSON.stringify({
-        alerts: Object.fromEntries(Array.from(state.sentAlertMap.entries())),
+        alerts: Object.fromEntries(Array.from(state.sentAlertMap.entries()).slice(-200)),
         fps: Object.fromEntries(Array.from(state.recentWaSendMap.entries()).slice(-200)),
       })
     );
@@ -673,38 +673,15 @@ function reportWaTrace(payload) {
   } catch {}
 }
 
-function freezeDestination(client) {
-  const mapping = state.overview?.mapping;
-  if (!client || state.activeClient !== client || state.overviewClient !== client ||
-      (mapping?.crm_name && mapping.crm_name.trim().toLowerCase() !== client.trim().toLowerCase()))
-    throw new Error("Client changed. Wait for the correct client overview.");
-  return Object.freeze({client, whatsapp_group:mapping?.whatsapp_group || "",
-    whatsapp_link:mapping?.whatsapp_link || "", dry_run:!!state.settings.dry_run});
-}
-
-function checkReceipt(res, destination) {
-  if (res?.dry_run && destination.dry_run) return;
-  const key = value => String(value || "").normalize("NFC").replace(/[\u200e\u200f]/g,"").replace(/\s+/g," ").trim();
-  const hasInvite = !!destination.whatsapp_link || /chat\.whatsapp\.com\/|web\.whatsapp\.com\/accept/.test(destination.whatsapp_group);
-  if (!res?.verified || !key(res.resolved_title) ||
-      (hasInvite ? !res.invite_verified : key(res.resolved_title) !== key(destination.whatsapp_group)))
-    throw Object.assign(new Error("Unverified send. Check WhatsApp before retrying."), {sendAttempted:true});
-  toast("WhatsApp confirmed in " + res.resolved_title);
-}
-
-async function dispatchWhatsAppPost({ client, destination, route, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
-  if (!destination || destination.client !== client || destination.dry_run !== !!state.settings.dry_run)
-    throw new Error("Client or sending mode changed. Review this post.");
-  if (state.bridgeAvailable && compareSemver(state.bridgeVersion || "0", REQUIRED_BRIDGE_VERSION) < 0 && !destination.dry_run)
-    throw new Error("Reload the updated Chrome extension and refresh Fleet Swipe first.");
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
   const cleanMessage = ensureBoldTeamMention(message);
   const reqId = String(request_id || makeWaRequestId(action));
   const effMediaSig = media_sig || String((images || [])[0] || "");
-  const useChromeWa = route ? route === "direct" : await shouldUseChromeWaBridge();
+  const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const t0 = Date.now();
-    const {whatsapp_group:groupName, whatsapp_link:groupLink} = destination;
-    if (destination.dry_run) throw new Error("Dry run cannot dispatch to WhatsApp.");
+    const groupName = state.overview?.mapping?.whatsapp_group || "";
+    const groupLink = state.overview?.mapping?.whatsapp_link || "";
     const dataUrls = [];
     if (action !== "confirm") {
       for (const u of images || []) {
@@ -714,7 +691,6 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
     const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
       payload: {
         action,
-        client,
         alert_id,
         stage_id,
         request_id: reqId,
@@ -725,7 +701,7 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
         message: cleanMessage,
         images: dataUrls,
       },
-    }, 120000).catch(err => { err.sendAttempted = action !== "stage"; throw err; });
+    }, 120000);
     reportWaTrace({
       action,
       client,
@@ -755,9 +731,8 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
       throw err;
     }
     if (action === "stage") {
-      return { ok: true, staged: true, ...res, route:"direct" };
+      return { ok: true, staged: true, ...res };
     }
-    checkReceipt(res, destination);
     api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
@@ -768,7 +743,7 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
         alert_id,
         message: cleanMessage,
         images,
-        result: `Verified in WhatsApp (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
+        result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
       }),
     })
       .then(() => refreshOutboxCount())
@@ -776,10 +751,9 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
     return { ok: true, dry_run: false, outboxQueued: true, ...res };
   }
 
-  const result = await api("/api/whatsapp/send", {
+  return api("/api/whatsapp/send", {
     method: "POST",
     body: JSON.stringify({
-      ...destination,
       client,
       alert_id,
       stage_id,
@@ -792,9 +766,6 @@ async function dispatchWhatsAppPost({ client, destination, route, alert_id = nul
       expected_title,
     }),
   });
-  if (action === "stage") return {...result, route:"api"};
-  checkReceipt(result, destination);
-  return result;
 }
 
 function shouldStageBeforeSend() {
@@ -804,9 +775,7 @@ function shouldStageBeforeSend() {
 function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("modal-misalign").classList.add("hidden");
   $("modal-prompts")?.classList.add("hidden");
-  if (!stageRes.stage_id) throw new Error("Stage not verified. Check WhatsApp.");
   state.pendingWaConfirm = { postParams, stageRes, onCompleted };
-  $("btn-wa-confirm-cancel").textContent = "Cancel";
   const targetName = stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client;
   const statusEl = $("wa-confirm-status");
   const hasMedia = (postParams.images || []).length > 0;
@@ -850,14 +819,15 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("btn-wa-confirm-send").disabled = false;
   $("btn-wa-confirm-send").textContent = "🚀 Confirm & Send Now";
   $("modal-wa-confirm").classList.remove("hidden");
-  $("btn-wa-confirm-send")?.focus?.({ preventScroll: true });
+  setTimeout(() => {
+    try { $("btn-wa-confirm-send")?.focus?.({ preventScroll: true }); } catch {}
+  }, 30);
 }
 
 let _waStagingInFlight = false;
 
 async function executeWithConfirmFlow(postParams, onCompleted) {
-  if (state.pendingWaConfirm || _waStagingInFlight || state.waConfirmInFlight) throw new Error("Finish the pending WhatsApp post first.");
-  postParams = { ...postParams, destination:postParams.destination || freezeDestination(postParams.client), message: ensureBoldTeamMention(postParams?.message || "") };
+  postParams = { ...postParams, message: ensureBoldTeamMention(postParams?.message || "") };
   const dupReason = wasRecentlySentDuplicate(postParams);
   if (dupReason) {
     toast(`Guardrail blocked double send: ${dupReason}`, "warn");
@@ -911,8 +881,8 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
 
 async function flushWhatsAppQueue(items) {
   if (!items.length) return { ok: true, dry_run: state.settings.dry_run, sent: 0 };
-  if (state.inFlightActions.has("flush_queue") || state.pendingWaConfirm || state.waConfirmInFlight || _waStagingInFlight) {
-    throw new Error("Finish the pending WhatsApp operation first.");
+  if (state.inFlightActions.has("flush_queue")) {
+    return { ok: false, busy: true, error: "Queue flush already in progress." };
   }
   state.inFlightActions.add("flush_queue");
   try {
@@ -921,31 +891,26 @@ async function flushWhatsAppQueue(items) {
       message: ensureBoldTeamMention(item?.message || ""),
       request_id: item?.request_id || item?.id || makeWaRequestId("q"),
     }));
-    let sent = 0;
-    for (const item of batch) {
-      if (!state.queue.some(q => q.id === item.id)) continue;
-      const reason = wasRecentlySentDuplicate(item);
-      if (reason) throw new Error(reason + " Review the queue.");
-      if (shouldStageBeforeSend()) {
-        const staged = await executeWithConfirmFlow(item, async () => {});
-        if (!staged?.staged) throw new Error("Queue stopped before confirmation.");
-        const confirmed = await new Promise(resolve => { state.pendingWaConfirm.finishQueue = resolve; });
-        if (!confirmed) throw new Error("Queue stopped. Remaining posts were not sent.");
-      } else {
-        try {
-          await dispatchWhatsAppPost(item);
-          markPostSent(item);
-        } catch (err) {
-          if (err.sendAttempted) markPostSent(item);
-          throw err;
-        }
+    const useChromeWa = await shouldUseChromeWaBridge();
+    if (useChromeWa) {
+      let sent = 0;
+      for (const item of batch) {
+        const dupReason = wasRecentlySentDuplicate(item);
+        if (dupReason) continue;
+        await dispatchWhatsAppPost(item);
+        markPostSent(item);
+        sent++;
       }
-      state.queue = state.queue.filter(q => q.id !== item.id);
-      state.postedCount++;
-      sent++;
-      renderQueueDrawer();
+      return { ok: true, dry_run: false, sent };
     }
-    return {ok:true, sent};
+    const res = await api("/api/whatsapp/flush-queue", {
+      method: "POST",
+      body: JSON.stringify({ items: batch }),
+    });
+    if (res?.ok) {
+      batch.forEach((item) => markPostSent(item));
+    }
+    return res;
   } finally {
     state.inFlightActions.delete("flush_queue");
   }
@@ -976,10 +941,7 @@ async function api(url, opts = {}) {
       { path: url, method: opts.method || "GET", body: parsedBody },
       getBridgeTimeoutMs(url),
       opts.signal || null,
-    ).catch(err => {
-      if (url === "/api/whatsapp/send" && parsedBody?.action !== "stage") err.sendAttempted = true;
-      throw err;
-    });
+    );
     if (!data || data.ok === false) {
       const err = new Error(data?.error || "Chrome Bridge API failed");
       err.duplicateBlocked = !!data?.duplicateBlocked;
@@ -1011,10 +973,6 @@ async function api(url, opts = {}) {
     });
   } catch (err) {
     if (localTimer) clearTimeout(localTimer);
-    if (url.startsWith("/api/whatsapp/")) {
-      err.sendAttempted = url.endsWith("/send") && JSON.parse(opts.body || "{}").action !== "stage";
-      throw err;
-    }
     if (err && err.name === "AbortError" && opts.signal?.aborted) throw err;
     if (!state.bridgeAvailable) {
       await detectBridge();
@@ -1300,8 +1258,6 @@ function renderClientList() {
 // ---- CLIENT SELECTION & WORKFLOW ROUTING ----
 
 async function selectClient(clientName, { preserveDeckView = false } = {}) {
-  if (state.waConfirmInFlight || state.pendingWaConfirm || _waStagingInFlight || state.inFlightActions.has("flush_queue"))
-    return toast("Finish the current WhatsApp operation before switching clients.", "warn");
   const seq = ++state.overviewSeq;
   if (state.overviewAbort) {
     try { state.overviewAbort.abort(); } catch {}
@@ -1309,7 +1265,6 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
   const ac = new AbortController();
   state.overviewAbort = ac;
 
-  state.overviewClient = null;
   state.activeClient = clientName;
   state.deckIndex = 0;
   state.skippedIds = new Set();
@@ -1364,7 +1319,6 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     const data = await api(`/api/client/overview?${qs.toString()}`, { signal: ac.signal });
     if (seq !== state.overviewSeq) return;
     state.overview = data;
-    state.overviewClient = clientName;
     state.templatesCache = {
       alert_messages: data.alert_templates || {},
       status_messages: data.status_templates || {},
@@ -2686,7 +2640,7 @@ function handleSkip() {
 }
 
 async function handlePost() {
-  if (state.postActionInFlight || _waStagingInFlight || state.waConfirmInFlight || state.pendingWaConfirm || state.inFlightActions.has("flush_queue")) return;
+  if (state.postActionInFlight || _waStagingInFlight || state.waConfirmInFlight) return;
   const alerts = getFilteredAlerts();
   if (state.deckIndex >= alerts.length) return;
   const al = alerts[state.deckIndex];
@@ -2756,7 +2710,6 @@ async function handlePost() {
     }
     recordMisalignIfNeeded();
     state.queue.push({
-      destination:freezeDestination(state.activeClient),
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       client: state.activeClient,
       alert_id: al.id,
@@ -2826,7 +2779,6 @@ function renderQueueDrawer() {
       <button class="btn btn-icon btn-sm" title="Remove">✕</button>
     `;
     row.querySelector("button").onclick = () => {
-      if (state.inFlightActions.has("flush_queue")) return toast("Queue is processing.", "warn");
       if (q.is_fatigue && state.fatiguePostedCount > 0) state.fatiguePostedCount--;
       state.queue.splice(idx, 1);
       updateDonePill();
@@ -2954,7 +2906,7 @@ async function confirmMisalign(sendWa) {
         if (wasRecentlySentDuplicate(qItem) || isQueuedDuplicate(qItem)) {
           toast(`Guardrail: duplicate misalignment alert skipped (${info.vehicleNumber}).`, "warn");
         } else {
-          state.queue.push({...qItem, destination:freezeDestination(qItem.client)});
+          state.queue.push(qItem);
           toast(`Flagged ${info.vehicleNumber} (${typeLabel}) & queued WA alert`);
         }
       } else {
@@ -3075,7 +3027,8 @@ async function submitCrmSave() {
   try {
     if (state.queue.length > 0) {
       await flushWhatsAppQueue(state.queue);
-      if (state.queue.length) throw new Error("Check remaining queued posts before saving.");
+      state.postedCount += state.queue.length;
+      state.queue = [];
     }
 
     const form = {
@@ -3410,7 +3363,7 @@ function renderPromptsLibrary() {
             return;
           }
           flagIfMisalign();
-          state.queue.push({...qItem, destination:freezeDestination(qItem.client)});
+          state.queue.push(qItem);
           updateDonePill();
           toast(`Queued prompt for ${state.activeClient}`);
           return;
@@ -3497,7 +3450,6 @@ function bindUI() {
   // Top toggles
   $("btn-source-toggle").onclick = async () => {
     try {
-      if (state.waConfirmInFlight || state.pendingWaConfirm || _waStagingInFlight || state.inFlightActions.has("flush_queue")) return;
       const next = state.settings.data_source === "demo" ? "live" : "demo";
       const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ data_source: next }) });
       state.settings = data.settings;
@@ -4096,17 +4048,7 @@ function bindUI() {
   };
 
   // WhatsApp Staged Confirmation Modal
-  const releaseStage = async (pending, action) => {
-    const {postParams:post, stageRes:stage} = pending;
-    const payload = {action, stage_id:stage.stage_id, client:post.client, message:post.message,
-      group_name:post.destination.whatsapp_group, group_link:post.destination.whatsapp_link,
-      media_sig:post.media_sig || post.images?.[0] || "", alert_id:post.alert_id};
-    const result = stage.route === "direct"
-      ? await bridgeCall("CAUTIO_BRIDGE_WA_DISCARD", {payload}, 12000)
-      : await api("/api/whatsapp/release", {method:"POST", body:JSON.stringify(payload)});
-    if (action === "cancel" && !result?.cancelled) throw new Error(result?.error || "Draft removal unconfirmed.");
-  };
-  const closeWaConfirm = () => {
+  const closeWaConfirm = (discardRemote = false) => {
     state.pendingWaConfirm = null;
     const vidEl = $("wa-confirm-video");
     if (vidEl) {
@@ -4114,35 +4056,12 @@ function bindUI() {
       vidEl.removeAttribute("src");
     }
     $("modal-wa-confirm").classList.add("hidden");
-  };
-  const setSubmitting = busy => {
-    state.waConfirmInFlight = busy;
-    for (const id of ["cancel","close","manual"]) $("btn-wa-confirm-" + id).disabled = busy;
-  };
-  $("btn-wa-confirm-close").onclick = $("btn-wa-confirm-cancel").onclick = async () => {
-    const pending = state.pendingWaConfirm;
-    if (!pending || state.waConfirmInFlight) return;
-    setSubmitting(true);
-    $("btn-wa-confirm-send").disabled = true;
-    try {
-      if (!pending.attempted) {
-        await releaseStage(pending, "cancel");
-        toast("Cancelled. WhatsApp draft removed.");
-      }
-    } catch (err) {
-      toast("Confirmation stopped. Check WhatsApp for a remaining draft. " + err.message, "warn");
-    } finally {
-      closeWaConfirm();
-      setSubmitting(false);
-      if (pending.finishQueue && !pending.attempted) {
-        state.queue = state.queue.filter(q => q.id !== pending.postParams.id);
-        if (pending.postParams.is_fatigue && state.fatiguePostedCount > 0) state.fatiguePostedCount--;
-        renderQueueDrawer();
-        $("modal-crm-review").classList.add("hidden");
-      }
-      pending.finishQueue?.(false);
+    if (discardRemote && state.bridgeAvailable) {
+      bridgeCall("CAUTIO_BRIDGE_WA_DISCARD", {}, 4000).catch(() => {});
     }
   };
+  $("btn-wa-confirm-close").onclick = () => closeWaConfirm(true);
+  $("btn-wa-confirm-cancel").onclick = () => closeWaConfirm(true);
   $("btn-wa-confirm-send").onclick = async () => {
     const pending = state.pendingWaConfirm;
     if (!pending || state.waConfirmInFlight) return;
@@ -4150,17 +4069,16 @@ function bindUI() {
     btn.disabled = true;
     const dupReason = wasRecentlySentDuplicate(pending.postParams);
     if (dupReason) {
-      $("btn-wa-confirm-cancel").click();
+      closeWaConfirm();
       toast(`Guardrail blocked double send: ${dupReason}`, "warn");
       return;
     }
-    setSubmitting(true);
+    state.waConfirmInFlight = true;
     state.pendingWaConfirm = null;
     btn.textContent = "Sending...";
     try {
       const res = await dispatchWhatsAppPost({
         ...pending.postParams,
-        route: pending.stageRes.route,
         action: "confirm",
         request_id: makeWaRequestId("confirm"),
         stage_id: pending.stageRes?.stage_id || "",
@@ -4168,26 +4086,20 @@ function bindUI() {
       });
       markPostSent(pending.postParams);
       closeWaConfirm();
-      pending.finishQueue?.(true);
-      try { await pending.onCompleted(res); }
-      catch (err) { toast("WhatsApp sent. UI update failed: " + err.message, "warn"); }
+      await pending.onCompleted(res);
     } catch (e) {
       const msg = String(e?.message || e || "");
       const wasDup = Boolean(e?.duplicateBlocked) || /duplicate|already sent/i.test(msg);
       if (wasDup) {
         markPostSent(pending.postParams);
-        try { await releaseStage(pending,"cancel"); } catch { toast("Inspect the WhatsApp draft.", "warn"); }
         closeWaConfirm();
-        pending.finishQueue?.(false);
         toast(msg, "warn");
       } else if (e?.sendAttempted) {
         markPostSent(pending.postParams);
         state.pendingWaConfirm = pending;
         btn.disabled = true;
-        pending.attempted = true;
-        $("btn-wa-confirm-cancel").textContent = "Close";
-        btn.textContent = "Check WhatsApp";
-        $("wa-confirm-status").textContent = "Send status is uncertain. Check the intended group in WhatsApp before marking this sent.";
+        btn.textContent = "Already Clicked Send — Check WA";
+        $("wa-confirm-status").textContent = "Send was already triggered in WhatsApp. Check WhatsApp tab and click 'Already Sent Manually' if it went through.";
         toast(msg, "warn");
       } else {
         state.pendingWaConfirm = pending;
@@ -4196,20 +4108,15 @@ function bindUI() {
         toast(msg, "err");
       }
     } finally {
-      setSubmitting(false);
+      state.waConfirmInFlight = false;
     }
   };
   $("btn-wa-confirm-manual").onclick = async () => {
     const pending = state.pendingWaConfirm;
     if (!pending || state.waConfirmInFlight) return;
     const { postParams, stageRes, onCompleted } = pending;
-    setSubmitting(true);
-    try { if (!pending.attempted) await releaseStage(pending, "manual"); }
-    catch { toast("Check the WhatsApp draft manually.", "warn"); }
-    finally { setSubmitting(false); }
     markPostSent(postParams);
     closeWaConfirm();
-    pending.finishQueue?.(true);
     api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
@@ -4291,7 +4198,6 @@ function bindUI() {
   document.addEventListener("keydown", (e) => {
     if (e.repeat) return;
     if (!$("modal-wa-confirm").classList.contains("hidden")) {
-      if (e.key === "Enter" && e.target.closest?.("button")) return;
       if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled && !state.waConfirmInFlight) {
         e.preventDefault();
         $("btn-wa-confirm-send").click();

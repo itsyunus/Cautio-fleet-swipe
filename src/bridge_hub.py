@@ -87,10 +87,8 @@ class BridgeHub:
             self._waiters.pop(task_id, None)
             if not ok:
                 # Clean from queue if unpicked
-                picked = not any(t["id"] == task_id for t in self._queues[role])
                 self._queues[role] = deque(t for t in self._queues[role] if t["id"] != task_id)
-                return {"ok": False, "sendAttempted": picked and role == "whatsapp" and payload.get("action") in ("send", "confirm"),
-                        "error": f"Chrome {role} bridge timed out. Verify before retrying."}
+                return {"ok": False, "error": f"Chrome {role} bridge timed out"}
         return holder.get("result", {"ok": False, "error": "Empty bridge reply"})
 
     def submit_reply(self, task_id: str, result: dict, peer_id: str = "") -> bool:

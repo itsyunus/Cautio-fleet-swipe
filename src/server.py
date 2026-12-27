@@ -385,7 +385,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             task = bridge_hub.poll(
                 peer_id=str(body.get("peer_id") or "default"),
                 has_crm=bool(body.get("has_crm")),
-                has_wa=bool(body.get("has_wa")) and body.get("wa_protocol") == 2,
+                has_wa=bool(body.get("has_wa")),
                 crm_user=body.get("crm_user"),
                 wa_state=str(body.get("wa_state") or ""),
                 wait_seconds=10.0,
@@ -416,10 +416,6 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/client/snapshots/stop":
             return self._handle_snapshot_stop(body)
-
-        if path == "/api/whatsapp/release":
-            result = whatsapp.release_stage(body)
-            return self._send_json(result, 200 if result.get("ok") else 400)
 
         if path == "/api/whatsapp/send":
             return self._handle_wa_send(body)
@@ -803,10 +799,6 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         group_name = body.get("whatsapp_group") or mapping.get("whatsapp_group") or ""
         group_link = body.get("whatsapp_link") or mapping.get("whatsapp_link") or ""
         action = (body.get("action") or "send").strip()
-        if action not in ("send", "stage", "confirm") or (not dry_run and (
-                body.get("dry_run") or not mapping or group_name != (mapping.get("whatsapp_group") or "")
-                or group_link != (mapping.get("whatsapp_link") or ""))):
-            return self._send_json({"ok": False, "error": "Invalid action or changed WhatsApp mapping/mode."}, 400)
 
         res = whatsapp.send(
             group_name=group_name,
@@ -837,9 +829,6 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             mapping = ConfigStore.find_client_mapping(client_name) or {}
             group_name = item.get("whatsapp_group") or mapping.get("whatsapp_group") or ""
             group_link = item.get("whatsapp_link") or mapping.get("whatsapp_link") or ""
-            if not dry_run and (item.get("dry_run") or not mapping or group_name != (mapping.get("whatsapp_group") or "")
-                                or group_link != (mapping.get("whatsapp_link") or "")):
-                return self._send_json({"ok": False, "error": "Queued mapping changed.", "results": results}, 400)
             r = whatsapp.send(
                 group_name=group_name,
                 group_link=group_link,
