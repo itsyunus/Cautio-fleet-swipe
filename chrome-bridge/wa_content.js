@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.16";
+const WA_CONTENT_VERSION = "1.8.17";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -244,7 +244,7 @@ function messageIds(row) {
     .filter(value => /^(true|false)_[^_]+_.+/.test(value || ""));
 }
 
-function groupId() {
+function nativeGroupId() {
   const main = document.querySelector("#main");
   if (!main) return "";
   const ids = new Set();
@@ -258,8 +258,38 @@ function groupId() {
   for (const row of main.querySelectorAll(messageSelector)) {
     for (const key of messageIds(row)) ids.add(key.split("_")[1]);
   }
+  // null means absent. Empty string means conflicting or non-group metadata.
+  if (!ids.size) return null;
   const [remote] = ids;
   return ids.size === 1 && /^\d+(?:-\d+)?@g\.us$/.test(remote) ? remote : "";
+}
+
+// Some builds omit serialized IDs altogether. Require independent, exact
+// evidence from the header, composer and chat list. Never persist this as a WhatsApp ID.
+const visiblePrefix = "visible-group:";
+let visibleSession = null;
+
+function visibleEvidence() {
+  const title = getActiveChatTitle();
+  const header = document.querySelector("#main header");
+  const composer = document.querySelector('#main footer [contenteditable="true"][aria-label^="Type a message to group " i]');
+  const label = composer?.getAttribute("aria-label")?.replace(/^Type a message to group\s+/i, "");
+  if (!header || !titleMatches(label, title)) return null;
+  const matches = [...document.querySelectorAll('#pane-side [role="row"] span[title], #pane-side [role="listitem"] span[title]')]
+    .filter(el => isVisible(el) && !isPreviewChatSpan(el) && titleMatches(el.title, title));
+  if (matches.length !== 1) return null;
+  return {title, header, composer, row:matches[0], key:visiblePrefix + title};
+}
+
+function groupId() {
+  const native = nativeGroupId();
+  if (native !== null) return native;
+  const evidence = visibleEvidence();
+  if (!evidence) return "";
+  if (visibleSession && (visibleSession.header !== evidence.header ||
+      visibleSession.composer !== evidence.composer || visibleSession.row !== evidence.row ||
+      visibleSession.title !== evidence.title)) return "";
+  return evidence.key;
 }
 
 function invitePin(code) {
@@ -292,7 +322,7 @@ function draftText(el) {
 
 function checkDraft(draft) {
   assertRecipient(draft.chat, draft.group);
-  if (draft.code && invitePin(draft.code) !== draft.group)
+  if (draft.code && !draft.visibleOnly && invitePin(draft.code) !== draft.group)
     throw new Error("Invite destination changed. Review the group again.");
   const editor = draft.media ? findMediaCaptionBox() : findFooterComposer();
   if (!editor || editor !== draft.editor || draft.media !== isMediaPreviewOpen() ||
@@ -325,6 +355,7 @@ async function sendVerified(draft, timings) {
   const guard = dup.blocked ? dup : checkAndArmClickSendDebounce(draft.chat, draft.msg);
   if (guard.blocked) return {ok:false, duplicateBlocked:true, error:guard.reason};
   const before = new Set(outgoingRows().map(r => r.id));
+  const existing = new Set(document.querySelectorAll("#main .message-out"));
   const key = "cautio_wa_alerts_v2";
   const alerts = readDomGuardStore(key, 86400000);
   if (draft.alert) {
@@ -343,13 +374,16 @@ async function sendVerified(draft, timings) {
     button.click();
     const receipt = await waitForFn(() => {
       if (!titleMatches(getActiveChatTitle(), draft.chat) || groupId() !== draft.group) return uncertain;
-      for (const {el,id} of outgoingRows()) {
-        if (before.has(id) || !id.startsWith("true_" + draft.group + "_")) continue;
+      const rows = draft.visibleOnly
+        ? [...document.querySelectorAll("#main .message-out")].map(el => ({el}))
+        : outgoingRows();
+      for (const {el,id} of rows) {
+        if (draft.visibleOnly ? existing.has(el) : before.has(id) || !id.startsWith("true_" + draft.group + "_")) continue;
         const body = el.querySelector(".selectable-text, [data-testid='msg-text']");
         if (draft.msg && (!body || stripWaFormatting(draftText(body)) !== stripWaFormatting(draft.msg))) continue;
         if (draft.media && !el.querySelector("img, video, [data-icon*='video'], [data-testid*='media']")) continue;
         if (!el.querySelector('[data-icon="msg-check"], [data-icon="msg-dblcheck"], [data-icon="msg-dblcheck-ack"], [aria-label="Sent"], [aria-label="Delivered"], [aria-label="Read"]')) continue;
-        return {ok:true, verified:true, invite_verified:!!draft.code && invitePin(draft.code) === draft.group, resolved_title:draft.chat, sent_with_media:draft.count, timings};
+        return {ok:true, verified:true, invite_verified:!!draft.code && (draft.visibleOnly ? draft.viaInvite : invitePin(draft.code) === draft.group), resolved_title:draft.chat, sent_with_media:draft.count, timings};
       }
     }, 10000);
     return receipt || uncertain;
@@ -563,7 +597,8 @@ function analyseWhatsAppUI() {
     status: st,
     activeChatTitle: getActiveChatTitle(),
     groupIdentity: {
-      verified: !!groupId(),
+      verified: !!nativeGroupId(),
+      visibleGroupEvidence: !!visibleEvidence(),
       serializedRows: [...document.querySelectorAll("#main " + messageSelector.split(", ").join(", #main "))]
         .filter(row => messageIds(row).length).length,
       headerMetadata: !!document.querySelector("#main[data-chat-id], #main header[data-jid], #main header[data-chat-id]")
@@ -1018,7 +1053,7 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
   const current = getActiveChatTitle();
   if (current && groupId() === pinned)
     return {ok:true, opened:true, title:current, timings};
-  const target = inviteAlias(invite_code) || group_name;
+  const target = inviteAlias(invite_code);
   const candidates = target && !extractInviteCode(target) ? [target] : [];
 
   if (isMediaPreviewOpen()) return {ok:false, opened:false};
@@ -1055,7 +1090,10 @@ async function tryOpenCachedChat({ invite_code, cached_title, group_name }) {
   return { ok: false, opened: false, timings };
 }
 
-async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
+async function resolveInviteLinkAndWait(inviteCode, previousChat) {
+  const navigation = performance.getEntriesByType("navigation")[0]?.name || "";
+  const fresh = extractInviteCode(navigation) === inviteCode;
+  let candidate = null;
   const start = Date.now();
   let previewTitle = "";
   let clicked = false;
@@ -1088,15 +1126,18 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
       const elapsed = Date.now() - start;
       if (title && id && findFooterComposer()) {
         if (pinned && id === pinned) return {title, id};
-        if (!pinned && (titleMatches(title, previewTitle) ||
-            (!previewTitle && titleMatches(title, groupName) && elapsed >= 500)))
-          return {title, id};
-        // An auto-redirect can leave the previous chat visible during load.
-        // Never adopt it based on elapsed time or the old title cache alone.
-        if (elapsed >= 3000) {
+        if (!pinned && titleMatches(title, previewTitle)) return {title, id};
+        // Auto-redirects may restore the prior chat briefly. Only accept a
+        // stable, newly opened group on a document loaded for this exact code.
+        const changed = previousChat && previousChat.id !== id && !titleMatches(previousChat.title, title);
+        if (!pinned && !previewTitle && fresh && changed) {
+          if (candidate?.title !== title || candidate.id !== id) candidate = {title, id, since:Date.now()};
+          else if (Date.now() - candidate.since >= 600) return {title, id};
+        } else candidate = null;
+        if (elapsed >= 4500) {
           if (pinned) throw new Error("Invite opened a different group ID. Send blocked.");
           if (previewTitle) throw new Error("Invite preview and active WhatsApp group disagree.");
-          return {title, id, review:true};
+          throw new Error("Invite did not open a distinct group. Close the active chat and try the link again.");
         }
       }
     }
@@ -1557,7 +1598,7 @@ async function discardStagedPreview({stage_id, action} = {}) {
 async function prepareForBackgroundNav() {
   if (isMediaPreviewOpen() || draftText(findFooterComposer()) || getStatus().pendingStage)
     return {ok:false,error:"An existing WhatsApp draft needs attention."};
-  return { ok: true };
+  return { ok: true, previousChat:{title:getActiveChatTitle(),id:groupId()} };
 }
 
 async function attachImagesToWhatsApp(images) {
@@ -1794,10 +1835,7 @@ function checkAndArmClickSendDebounce(chatTitle, message) {
   return { blocked: false };
 }
 
-// Approval is one-use, local to this document, and expires on navigation.
-let pendingInvite = null;
-
-async function execSend({ invite_approval, alert_id, client, group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, media_sig = "", request_id = "", action = "send" }) {
+async function execSend({ previous_chat, alert_id, client, group_name, group_link, invite_code, skip_group_open, via_invite_url, message, images, media_sig = "", request_id = "", action = "send" }) {
   if (message) {
     message = String(message).replace(/(?<!\*)(@(?:Team|TEAM))\b(?!\*)/g, "*$1*");
   }
@@ -1817,12 +1855,13 @@ async function execSend({ invite_approval, alert_id, client, group_name, group_l
       return { ok: false, timings, error: `WhatsApp Web not logged in (${st.state})` };
     }
 
+    if (!getStatus().pendingStage) visibleSession = null;
     const code = extractInviteCode(group_link) || extractInviteCode(group_name);
     if ((invite_code && invite_code !== code) || (group_link && !extractInviteCode(group_link)) ||
-        ((via_invite_url || invite_approval) && !code))
+        (via_invite_url && !code))
       throw new Error("Invalid or inconsistent WhatsApp invite. Check the mapping.");
     const tOpen = Date.now();
-    const configured = extractInviteCode(group_name) ? "" : titleKey(group_name);
+    const configured = code ? "" : titleKey(group_name);
     const pinned = invitePin(code);
     if (!["stage","send"].includes(action) || (!configured && !code))
       throw new Error("Configure the WhatsApp group title or invite before sending.");
@@ -1830,25 +1869,13 @@ async function execSend({ invite_approval, alert_id, client, group_name, group_l
     if (isMediaPreviewOpen() && !via_invite_url) throw new Error("Check the existing WhatsApp preview first.");
     const previousId = groupId();
     let expectedId = pinned;
-    let review = false;
+
     group_name = inviteAlias(code) || configured;
     const previousTitle = getActiveChatTitle();
-    if (invite_approval) {
-      const pending = pendingInvite;
-      pendingInvite = null;
-      if (!pending || pending.token !== invite_approval || pending.client !== client ||
-          pending.code !== code || pending.configured !== configured || pending.action !== action ||
-          pending.request !== request_id || pending.message !== message || pending.alert !== alert_id ||
-          pending.media !== media_sig || Date.now() > pending.until || pinned)
-        throw new Error("Invite verification expired or changed. Review again.");
-      group_name = pending.title;
-      expectedId = pending.id;
-      assertRecipient(group_name, expectedId);
-    } else if (via_invite_url) {
-      const result = await resolveInviteLinkAndWait(code, configured);
+    if (via_invite_url) {
+      const result = await resolveInviteLinkAndWait(code, previous_chat);
       group_name = result.title;
       expectedId = result.id;
-      review = result.review;
     } else if (code && !pinned) {
       throw new Error("Open the mapped invite to establish its group ID.");
     } else if (pinned && previousId === pinned) {
@@ -1862,30 +1889,35 @@ async function execSend({ invite_approval, alert_id, client, group_name, group_l
       return id && titleMatches(getActiveChatTitle(), group_name) &&
         (!expectedId || expectedId === id) && (!switching || id !== previousId) && id;
     }, 5000);
-    if (!group) throw new Error("Cannot verify a unique WhatsApp group ID. Wait for chat history to load and check the selected group.");
+    if (!group) throw new Error(nativeGroupId() === null
+      ? "WhatsApp hid the group ID. Search for the exact group and keep one matching chat visible."
+      : "WhatsApp group identity conflicts with the destination. Send blocked.");
     assertRecipient(group_name, group);
     const resolvedTitle = getActiveChatTitle();
     const titleBinding = "cautio.group.title:" + titleKey(resolvedTitle);
     const known = localStorage.getItem(titleBinding);
-    if (known && known !== group) throw new Error("Another WhatsApp group has this same title.");
+    const visibleOnly = group.startsWith(visiblePrefix);
+    if (!visibleOnly && known && known !== group) throw new Error("Another WhatsApp group has this same title.");
+    if (visibleOnly && known) throw new Error("Cannot verify the previously saved group ID.");
+    if (visibleOnly) {
+      visibleSession = visibleEvidence();
+      if (!visibleSession || visibleSession.key !== group || pinned ||
+          (code ? !via_invite_url : !titleMatches(configured, resolvedTitle)))
+        throw new Error("Cannot independently verify the selected group.");
+    }
     if (code) {
       const ownerKey = "cautio.invite.client:" + code;
       const owner = localStorage.getItem(ownerKey);
       if (owner && owner !== titleKey(client)) throw new Error("This invite is already associated with a different client.");
       const currentPin = invitePin(code);
       if (currentPin && currentPin !== group) throw new Error("Invite destination changed.");
-      if (review) {
-        const token = crypto.randomUUID();
-        pendingInvite = {token, code, configured, action, client, request:request_id, message, alert:alert_id, media:media_sig,
-          title:resolvedTitle, id:group, until:Date.now() + 120000};
-        return {ok:false, invite_review:{token, title:resolvedTitle},
-          error:"Verify the WhatsApp group opened by this invite before posting."};
+      if (!visibleOnly) {
+        if (client && !owner) localStorage.setItem(ownerKey, titleKey(client));
+        if (!currentPin) localStorage.setItem("cautio.group.v1:" + code, group);
+        localStorage.setItem("cautio.invite.name:" + code, resolvedTitle);
       }
-      if (client && !owner) localStorage.setItem(ownerKey, titleKey(client));
-      if (!currentPin) localStorage.setItem("cautio.group.v1:" + code, group);
-      localStorage.setItem("cautio.invite.name:" + code, resolvedTitle);
     }
-    if (!known) localStorage.setItem(titleBinding, group);
+    if (!known && !visibleOnly) localStorage.setItem(titleBinding, group);
     timings.openMs = Date.now() - tOpen;
 
     const effSig = fastMediaDigest(media_sig || (images && images[0] ? images[0] : ""));
@@ -1914,7 +1946,7 @@ async function execSend({ invite_approval, alert_id, client, group_name, group_l
 
     assertRecipient(group_name, group);
     if (draftText(msgBox)) throw new Error("Existing WhatsApp draft found. Clear it before sending.");
-    const draft = {chat:resolvedTitle, group, code, configured, client, alert:alert_id, msg:message || "", mediaSig:effSig,
+    const draft = {chat:resolvedTitle, group, visibleOnly, viaInvite:!!via_invite_url, code, configured, client, alert:alert_id, msg:message || "", mediaSig:effSig,
       count:images?.length || 0, media:!!images?.length, consumed:false, at:Date.now()};
     if (images && images.length > 0) {
       const hasVideo = images.some((m) => String(m || "").toLowerCase().startsWith("data:video/"));
@@ -2014,7 +2046,7 @@ async function confirmStagedSend(opts = {}) {
         String(draft.alert || "") !== String(opts.alert_id || "") ||
         !titleMatches(draft.chat, opts.expected_title) ||
         draft.code !== (extractInviteCode(opts.group_link) || extractInviteCode(opts.group_name)) ||
-        draft.configured !== (extractInviteCode(opts.group_name) ? "" : titleKey(opts.group_name)) ||
+        (!draft.code && draft.configured !== titleKey(opts.group_name)) ||
         draft.msg !== opts.message || (draft.media && draft.mediaSig !== fastMediaDigest(opts.media_sig)))
       throw new Error("Stage is stale, changed or already submitted. Verify WhatsApp.");
     return (finalRes = await sendVerified(draft, timings));

@@ -818,7 +818,6 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             dry_run=dry_run,
             action=action,
             expected_title=body.get("expected_title", ""),
-            invite_approval=body.get("invite_approval"),
             alert_id=body.get("alert_id"),
             stage_id=body.get("stage_id", ""),
             media_sig=body.get("media_sig", ""),

@@ -143,22 +143,16 @@ class Offline(unittest.TestCase):
         self.assertTrue(self.invite(request_id="r3", via_invite_url=False)["duplicateBlocked"])
         self.assertEqual(self.js("clicks"),1)
 
-    def test_unfamiliar_redirect_requires_approval(self):
+    def test_stale_chat_not_authorized_by_link(self):
         result = self.invite()
-        self.assertEqual(self.js("composer.innerText.trim()"),"")
+        self.assertFalse(result["ok"])
         self.assertEqual(self.js("clicks"),0)
-        token = result["invite_review"]["token"]
-        sent = self.invite(invite_approval=token,via_invite_url=False)
-        self.assertTrue(sent.get("invite_verified"),sent)
-        self.assertFalse(self.invite(invite_approval=token,request_id="other")["ok"])
-        self.assertEqual(self.js("clicks"),1)
 
-    def test_changed_chat_after_review(self):
-        token = self.invite()["invite_review"]["token"]
-        self.js("document.querySelector('[data-id]').dataset.id='false_222@g.us_other'")
-        self.assertFalse(self.invite(invite_approval=token)["ok"])
-        self.assertFalse(self.invite(invite_approval=token)["ok"])
-        self.assertEqual(self.js("clicks"),0)
+    def test_new_document_invite_redirect(self):
+        self.js("""performance.getEntriesByType=()=>[{name:'https://web.whatsapp.com/accept?code=ExampleCode1234'}]""")
+        result = self.invite(previous_chat=dict(title="Other", id="222@g.us"))
+        self.assertTrue(result.get("invite_verified"), result)
+        self.assertEqual(self.js("clicks"),1)
 
     def test_pinned_group_rename(self):
         self.js("localStorage.setItem('cautio.group.v1:ExampleCode1234','111@g.us')")
@@ -211,32 +205,57 @@ class Offline(unittest.TestCase):
         self.assertFalse(self.send()["ok"])
         self.assertEqual(self.js("clicks"),0)
 
-    def test_review_cancel_in_ui(self):
+    def test_link_receipt_does_not_require_configured_title(self):
         self.load_ui()
-        result = self.js("""async () => {
-          state.overview.mapping.whatsapp_link="https://chat.whatsapp.com/ExampleCode1234";
-          window.prompt=()=>null; reportWaTelemetry=()=>{};
-          bridgeCall=async(type,{payload})=>{trace.push(payload.request_id);
-            return {ok:false,invite_review:{title:"New",token:"nonce"}}};
-          try{await executeWithConfirmFlow({client:"Alpha",message:"Test"},async()=>{})}
-          catch(err){return err.message}
+        self.js("""() => {
+          window.prompt=()=>{throw Error("unexpected prompt")};
+          checkReceipt({verified:true,invite_verified:true,resolved_title:"Actual"},
+            {whatsapp_group:"Other",whatsapp_link:"https://chat.whatsapp.com/ExampleCode1234"});
         }""")
-        self.assertIn("cancelled",result)
-        self.assertEqual(self.js("trace.length"),1)
 
-    def test_review_receipt_in_ui(self):
-        self.load_ui()
-        result = self.js("""async () => {
-          state.overview.mapping.whatsapp_link="https://chat.whatsapp.com/ExampleCode1234";
-          window.prompt=()=>"New"; reportWaTelemetry=()=>{};
-          bridgeCall=async(type,{payload})=>{trace.push(payload.request_id);
-            if(payload.invite_approval==="nonce")return {ok:true,verified:true,invite_verified:true,resolved_title:"New"};
-            return {ok:false,invite_review:{title:"New",token:"nonce"}}};
-          return await executeWithConfirmFlow({client:"Alpha",message:"Test"},async()=>{})
+    def hidden_id_chat(self):
+        self.js("""() => {
+          document.querySelector('[data-id]').remove();
+          document.querySelector('header span').title="Example  <> Cautio : Command Centre";
+          composer.setAttribute("aria-label","Type a message to group Example  <> Cautio : Command Centre");
+          document.querySelector('#pane-side').innerHTML='<div role="row"><span title="Example&nbsp;&nbsp;&lt;&gt; Cautio : Command Centre">Example</span></div>';
+          const original=record;
+          window.record=m=>{original(m);delete document.querySelector('.message-out').dataset.id};
         }""")
-        self.assertTrue(result["ok"])
-        self.assertEqual(self.js("trace.length"),2)
-        self.assertTrue(self.js("trace[0]===trace[1]"))
+        return dict(group_name="Example  <> Cautio : Command Centre", client="Example",
+                    images=["data:image/png;base64,YWJj"], media_sig="status")
+
+    def test_hidden_id_group_media(self):
+        post=self.hidden_id_chat()
+        sent=self.send(**post)
+        self.assertTrue(sent.get("verified"),sent)
+        self.assertEqual(self.js("clicks"),1)
+        self.assertFalse(self.js("Object.keys(localStorage).some(k=>k.startsWith('cautio.group.'))"))
+
+    def test_hidden_id_chat_replaced(self):
+        post=self.hidden_id_chat()
+        staged=self.send(**post,action="stage")
+        self.assertTrue(staged.get("staged"), staged)
+        self.js("document.querySelector('header').replaceWith(document.querySelector('header').cloneNode(true))")
+        self.assertFalse(self.confirm({**POST,**post,"expected_title":post["group_name"],
+                                      "stage_id":staged["stage_id"],"request_id":"r2"})["ok"])
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_hidden_id_private_composer(self):
+        post=self.hidden_id_chat()
+        self.js("composer.setAttribute('aria-label','Type a message to Example')")
+        result=self.send(**post)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("invite_review",result)
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_hidden_id_cannot_override_conflict(self):
+        post=self.hidden_id_chat()
+        self.js("document.querySelector('header').dataset.jid='999@c.us'")
+        result=self.send(**post)
+        self.assertFalse(result["ok"])
+        self.assertNotIn("invite_review",result)
+        self.assertEqual(self.js("clicks"),0)
 
     def load_ui(self):
         self.page.set_content((ROOT / "web/index.html").read_text().split("<script src=")[0])

@@ -1574,9 +1574,13 @@ class PlaywrightWorker:
         import re
         match = re.search(r"(?:chat\.whatsapp\.com/(?:invite/)?|web\.whatsapp\.com/accept\?code=)([A-Za-z0-9_-]{8,})",
                           payload.get("group_link") or "")
-        if match and not payload.get("invite_approval"):
+        if match:
             code = match.group(1)
             if not page.evaluate("code => localStorage.getItem('cautio.group.v1:' + code)", code):
+                payload["previous_chat"] = page.evaluate("""() => ({
+                    title: document.querySelector('#main header span[title]')?.title || "",
+                    id: document.querySelector('#main [data-id*="@g.us_"]')?.dataset.id.split("_")[1] || ""
+                })""")
                 page.goto("https://web.whatsapp.com/accept?code=" + code, wait_until="domcontentloaded")
                 page.wait_for_selector("#pane-side", timeout=35000)
                 payload["via_invite_url"] = True

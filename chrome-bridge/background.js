@@ -51,6 +51,7 @@ async function prepareWaTabForBackgroundNav(tabId) {
       })
       .catch(() => {});
   }
+  return prep?.previousChat;
 }
 
 let swActiveOps = 0;
@@ -537,10 +538,8 @@ async function sendWaViaTab(payload) {
     let skipGroupOpen = false;
     let viaInviteUrl = false;
 
-    if (payload.invite_approval) {
-      // Recheck the exact tab and draft-free chat that issued the challenge.
-      skipGroupOpen = true;
-    } else if (inviteCode) {
+    let previousChat;
+    if (inviteCode) {
       const tCache = Date.now();
       const fast = await sendTabMessage(tab.id, {
         type: "WA_TRY_OPEN_BY_LINK_CACHE",
@@ -558,7 +557,7 @@ async function sendWaViaTab(payload) {
         if (fast.title) persistInviteTitle(inviteCode, fast.title);
       } else {
         const tNav = Date.now();
-        await prepareWaTabForBackgroundNav(tab.id);
+        previousChat = await prepareWaTabForBackgroundNav(tab.id);
         const acceptUrl = `https://web.whatsapp.com/accept?code=${encodeURIComponent(inviteCode)}`;
         await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: acceptUrl }));
         timings.acceptNavMs = Date.now() - tNav;
@@ -580,6 +579,7 @@ async function sendWaViaTab(payload) {
       invite_code: inviteCode,
       skip_group_open: skipGroupOpen,
       via_invite_url: viaInviteUrl,
+      previous_chat: previousChat,
     };
     const tExec = Date.now();
     const res = await dispatchWaOnce(tab.id, "WA_EXEC_SEND", execPayload);
@@ -670,7 +670,6 @@ async function runBridgeLoop() {
             } else {
               result = await sendWaViaTab({
                 action: task.action || "send",
-                invite_approval: task.invite_approval,
                 group_name: task.group_name || "",
                 group_link: task.group_link || "",
                 expected_title: task.expected_title || "",

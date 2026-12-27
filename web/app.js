@@ -299,7 +299,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.16";
+const REQUIRED_BRIDGE_VERSION = "1.8.17";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -692,30 +692,7 @@ function checkReceipt(res, destination) {
   toast("WhatsApp confirmed in " + res.resolved_title);
 }
 
-async function dispatchWhatsAppPost(post) {
-  const request = {...post, request_id:post.request_id || makeWaRequestId(post.action || "send")};
-  try {
-    return await dispatchWhatsAppAttempt(request);
-  } catch (err) {
-    const review = err.inviteReview;
-    if (!review?.token || !review.title || err.sendAttempted || err.duplicateBlocked ||
-        !["send","stage"].includes(request.action || "send")) throw err;
-    const next = request.action === "stage" ? "prepare the draft" : "send the message";
-    const answer = window.prompt([
-      "Verify the invite for " + request.client,
-      "WhatsApp opened “" + review.title + "”.",
-      "Check the group in WhatsApp. Type its exact title to remember this group and " + next + ".",
-      "Cancel stops this post without sending."
-    ].join("\n"));
-    if (answer?.trim() !== review.title || state.activeClient !== request.client)
-      throw new Error("Group verification cancelled or title did not match. Nothing sent.");
-    // The first attempt stopped before composing. Only that exact document,
-    // group and request can consume this approval, once.
-    return dispatchWhatsAppAttempt({...request, invite_approval:review.token});
-  }
-}
-
-async function dispatchWhatsAppAttempt({ client, destination, route, invite_approval, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
+async function dispatchWhatsAppPost({ client, destination, route, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
   if (!destination || destination.client !== client || destination.dry_run !== !!state.settings.dry_run)
     throw new Error("Client or sending mode changed. Review this post.");
   if (state.bridgeAvailable && compareSemver(state.bridgeVersion || "0", REQUIRED_BRIDGE_VERSION) < 0 && !destination.dry_run)
@@ -737,7 +714,6 @@ async function dispatchWhatsAppAttempt({ client, destination, route, invite_appr
     const res = await bridgeCall("CAUTIO_BRIDGE_WA_SEND", {
       payload: {
         action,
-        invite_approval,
         client,
         alert_id,
         stage_id,
@@ -776,7 +752,6 @@ async function dispatchWhatsAppAttempt({ client, destination, route, invite_appr
       err.duplicateBlocked = !!res.duplicateBlocked;
       err.sendAttempted = !!res.sendAttempted;
       err.busy = !!res.busy;
-      err.inviteReview = res.invite_review;
       throw err;
     }
     if (action === "stage") {
@@ -805,7 +780,6 @@ async function dispatchWhatsAppAttempt({ client, destination, route, invite_appr
     method: "POST",
     body: JSON.stringify({
       ...destination,
-      invite_approval,
       client,
       alert_id,
       stage_id,
@@ -1011,7 +985,6 @@ async function api(url, opts = {}) {
       err.duplicateBlocked = !!data?.duplicateBlocked;
       err.sendAttempted = !!data?.sendAttempted;
       err.busy = !!data?.busy;
-      err.inviteReview = data?.invite_review;
       throw err;
     }
     return data;
@@ -1066,7 +1039,6 @@ async function api(url, opts = {}) {
     err.duplicateBlocked = !!data?.duplicateBlocked;
     err.sendAttempted = !!data?.sendAttempted;
     err.busy = !!data?.busy;
-    err.inviteReview = data?.invite_review;
     throw err;
   }
   return data;
