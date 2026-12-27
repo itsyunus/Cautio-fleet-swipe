@@ -1564,59 +1564,26 @@ class PlaywrightWorker:
         time.sleep(1.5)
         return self.wa_status()
 
-    def wa_send(self, group_name: str, text: str, image_paths: list[str] | None = None) -> dict:
-        """Sends text + optional images to a WhatsApp group via WhatsApp Web."""
-        page = self.get_wa_page()
-        status = self.wa_status()
-        if not status.get("connected"):
-            return {"ok": False, "error": f"WhatsApp Web not connected (state: {status.get('state')}). Open WhatsApp & scan QR first."}
-
-        # Search for group in sidebar search box
-        search_box = page.locator('div[contenteditable="true"][data-tab="3"], div[role="textbox"][aria-label*="Search"]').first
-        search_box.click()
-        page.keyboard.press("Control+A")
-        page.keyboard.press("Backspace")
-        search_box.fill(group_name)
-        time.sleep(1.2)
-
-        # Click matching chat row
-        chat_row = page.locator(f'span[title="{group_name}"]').first
-        if chat_row.count() == 0:
-            chat_row = page.locator(f'#pane-side span[title*="{group_name}"]').first
-        if chat_row.count() == 0:
-            return {"ok": False, "error": f"WhatsApp group '{group_name}' not found in chat list."}
-        chat_row.click()
-        time.sleep(0.8)
-
-        valid_imgs = [p for p in (image_paths or []) if p and os.path.exists(p)]
-        if valid_imgs:
-            # Attach images via hidden file input under + / Attach button
-            attach_btn = page.locator('button[title="Attach"], span[data-icon="plus"], span[data-icon="clip"]').first
-            attach_btn.click()
-            time.sleep(0.5)
-            file_input = page.locator('input[type="file"][accept*="image"]').first
-            file_input.set_input_files(valid_imgs)
-            time.sleep(1.2)
-
-            caption_box = page.locator('div[contenteditable="true"][aria-label*="caption"], div[contenteditable="true"][data-tab="10"]').last
-            if caption_box.count() > 0 and text:
-                caption_box.click()
-                page.keyboard.insert_text(text)
-                time.sleep(0.4)
-
-            send_btn = page.locator('span[data-icon="send"], div[aria-label="Send"]').last
-            send_btn.click()
-            time.sleep(1.2)
-            return {"ok": True, "sent_with_media": len(valid_imgs)}
-
-        # Text-only message
-        msg_box = page.locator('footer div[contenteditable="true"][role="textbox"]').first
-        msg_box.click()
-        page.keyboard.insert_text(text)
-        time.sleep(0.3)
-        page.keyboard.press("Enter")
-        time.sleep(0.8)
-        return {"ok": True, "sent_with_media": 0}
+    def wa_send(self, payload: dict) -> dict:
+        """Run the same recipient, draft, duplicate and receipt checks as Chrome."""
+        if not self.wa_status().get("connected"):
+            return {"ok": False, "error": "Connect WhatsApp before sending."}
+        page = self._wa_page
+        if not page.url.startswith("https://web.whatsapp.com/"):
+            return {"ok": False, "error": "Unexpected WhatsApp page."}
+        import re
+        match = re.search(r"(?:chat\.whatsapp\.com/(?:invite/)?|web\.whatsapp\.com/accept\?code=)([A-Za-z0-9_-]{8,})",
+                          payload.get("group_link") or "")
+        if match:
+            code = match.group(1)
+            if not page.evaluate("code => localStorage.getItem('cautio.group.v1:' + code)", code):
+                page.goto("https://web.whatsapp.com/accept?code=" + code, wait_until="domcontentloaded")
+                page.wait_for_selector("#pane-side", timeout=35000)
+                payload["via_invite_url"] = True
+        script = os.path.join(os.path.dirname(__file__), "..", "chrome-bridge", "wa_content.js")
+        with open(script, encoding="utf-8") as source:
+            page.evaluate(source.read())
+        return page.evaluate("payload => window.__waApi.execSend(payload)", payload)
 
 
 worker = PlaywrightWorker()

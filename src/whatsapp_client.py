@@ -9,11 +9,12 @@ import hashlib
 import mimetypes
 import os
 import re
+import sqlite3
 import threading
 import time
 import urllib.parse
 from src.bridge_hub import bridge_hub
-from src.config import ConfigStore, CACHE_DIR
+from src.config import ConfigStore, CACHE_DIR, DATA_DIR
 from src.cautio_client import cache_remote_image, extract_video_thumbnail
 from src.playwright_worker import worker
 from src.logger import log
@@ -65,7 +66,7 @@ def _media_sig_digest(val: str) -> str:
 class WhatsAppClient:
     """High-level WhatsApp Web dispatcher."""
 
-    _ALERT_TTL_SEC = 15 * 60
+    _ALERT_TTL_SEC = 24 * 60 * 60
     _FP_TTL_SEC = 3 * 60
     _MEDIA_TTL_SEC = 2 * 60
     _REQ_TTL_SEC = 10 * 60
@@ -73,6 +74,8 @@ class WhatsAppClient:
     def __init__(self):
         self._send_lock = threading.Lock()
         self._inflight_requests: set[str] = set()
+        self._inflight_content: set[str] = set()
+        self._ledger_path = os.path.join(DATA_DIR, "wa_attempts.sqlite3")
         self._sent_ledger: dict[str, float] = {}
 
     @staticmethod
@@ -118,6 +121,27 @@ class WhatsAppClient:
         for k in stale:
             del self._sent_ledger[k]
 
+    def _reserve_disk(self, keys: dict) -> bool:
+        # Only hashed identifiers and expiration times persist across restarts.
+        now = time.time()
+        entries = [(k, self._ALERT_TTL_SEC) for k in keys["alert_keys"]]
+        entries += [(k, self._FP_TTL_SEC) for k in keys["fp_keys"]]
+        entries += [(k, self._MEDIA_TTL_SEC) for k in keys["media_keys"]]
+        if keys["request_id"]:
+            entries.append(("req:" + keys["request_id"], self._REQ_TTL_SEC))
+        if keys["stage_id"]:
+            entries.append(("stage:" + keys["stage_id"], self._ALERT_TTL_SEC))
+        rows = [(hashlib.sha256(k.encode()).hexdigest(), now + ttl) for k, ttl in entries]
+        try:
+            with sqlite3.connect(self._ledger_path) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, expires REAL)")
+                db.execute("DELETE FROM attempts WHERE expires <= ?", (now,))
+                db.executemany("INSERT INTO attempts VALUES (?, ?)", rows)
+        except sqlite3.IntegrityError:
+            return False
+        keys["reserved"] = rows
+        return True
+
     def _check_and_reserve_send(self, action: str, keys: dict) -> dict | None:
         now = time.time()
         req_id = keys["request_id"]
@@ -147,6 +171,12 @@ class WhatsAppClient:
                     ts = self._sent_ledger.get(mk)
                     if ts and now - ts < self._MEDIA_TTL_SEC:
                         return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: identical media attachment was already sent seconds ago."}
+            content = set(keys["alert_keys"] + keys["fp_keys"] + keys["media_keys"])
+            if content & self._inflight_content:
+                return {"ok": False, "busy": True, "error": "Matching WhatsApp post in progress."}
+            if action in ("send", "confirm") and not self._reserve_disk(keys):
+                return {"ok": False, "duplicateBlocked": True, "error": "Already attempted. Check WhatsApp."}
+            self._inflight_content.update(content)
             if req_id:
                 self._inflight_requests.add(req_id)
         return None
@@ -155,9 +185,13 @@ class WhatsAppClient:
         now = time.time()
         req_id = keys["request_id"]
         with self._send_lock:
+            self._inflight_content.difference_update(keys["alert_keys"] + keys["fp_keys"] + keys["media_keys"])
             if req_id:
                 self._inflight_requests.discard(req_id)
             if not res.get("ok") and not res.get("sendAttempted"):
+                if keys.get("reserved"):
+                    with sqlite3.connect(self._ledger_path) as db:
+                        db.executemany("DELETE FROM attempts WHERE id=? AND expires=?", keys["reserved"])
                 return
             self._prune_ledger_locked(now)
             if req_id:
@@ -214,6 +248,14 @@ class WhatsAppClient:
         except Exception as exc:
             log.warning(f"Failed writing wa_ui_analysis.json: {exc}")
 
+    def release_stage(self, body: dict) -> dict:
+        if not body.get("stage_id") or body.get("action") not in ("cancel", "manual"):
+            return {"ok": False, "error": "Invalid stage release."}
+        if not bridge_hub.peer_status("whatsapp").get("connected"):
+            return {"ok": False, "error": "WhatsApp bridge unavailable. Check the draft."}
+        safe = {k: body.get(k) for k in ("action", "stage_id", "client", "group_name", "group_link", "message", "alert_id", "media_sig")}
+        return bridge_hub.enqueue_and_wait("whatsapp", safe, timeout=12)
+
     def send(
         self,
         group_name: str,
@@ -237,7 +279,9 @@ class WhatsAppClient:
             group_name = ""
 
         target_label = group_name or group_link
-        local_paths = _resolve_local_paths(image_urls) if action != "confirm" else []
+        if action not in ("send", "confirm", "stage"):
+            return {"ok": False, "error": "Unknown WhatsApp operation."}
+        local_paths = _resolve_local_paths([u for u in image_urls or [] if u and not u.startswith("data:")]) if not dry_run and action != "confirm" else []
         if dry_run:
             if action == "stage":
                 return {
@@ -263,6 +307,10 @@ class WhatsAppClient:
         if action != "confirm" and not group_name and not group_link:
             return {"ok": False, "error": f"No WhatsApp group name or link configured for '{client_name}'."}
 
+        data_urls = [] if action == "confirm" else self._encode_data_urls(local_paths) + [
+            u for u in image_urls or [] if u and u.startswith("data:")]
+        if action != "confirm" and len(data_urls) != len(image_urls or []):
+            return {"ok": False, "error": "Missing WhatsApp attachment. Send stopped."}
         eff_media_sig = str(media_sig or (image_urls[0] if image_urls else "") or "")
         key_kwargs = {
             "group_name": group_name,
@@ -287,7 +335,6 @@ class WhatsAppClient:
         try:
             hub_st = bridge_hub.peer_status("whatsapp")
             if hub_st.get("connected"):
-                data_urls = self._encode_data_urls(local_paths) if action != "confirm" else []
                 res = bridge_hub.enqueue_and_wait(
                     "whatsapp",
                     {
@@ -306,15 +353,24 @@ class WhatsAppClient:
                     timeout=120.0,
                 )
                 if not isinstance(res, dict):
-                    res = {"ok": False, "error": "Invalid response from Chrome Bridge."}
-                via_label = "Sent via Chrome WA Bridge"
+                    res = {"ok": False, "sendAttempted": action != "stage", "error": "Invalid response from Chrome Bridge."}
+                via_label = "Verified via Chrome WA Bridge"
             else:
                 if action in ("stage", "confirm"):
                     return {"ok": False, "error": "Stage & Confirm requires Chrome Bridge connected to your WhatsApp tab."}
-                res = worker.submit(lambda w: w.wa_send(group_name, text, local_paths), timeout=45.0)
+                res = worker.submit(lambda w: w.wa_send({
+                    "group_name": group_name, "group_link": group_link, "client": client_name,
+                    "alert_id": alert_id, "request_id": request_id, "message": text,
+                    "media_sig": eff_media_sig, "images": data_urls, "action": action,
+                }), timeout=120.0)
                 if not isinstance(res, dict):
-                    res = {"ok": False, "error": "Invalid response from Playwright worker."}
-                via_label = "Sent live"
+                    res = {"ok": False, "sendAttempted": True, "error": "Invalid response from Playwright worker."}
+                via_label = "Verified via Playwright"
+            if action != "stage" and res.get("ok") and not res.get("verified"):
+                res = {"ok": False, "sendAttempted": True, "error": "No verified WhatsApp receipt."}
+        except Exception as exc:
+            res = {"ok": False, "sendAttempted": action != "stage",
+                   "error": f"WhatsApp response uncertain. Check the group before retrying. {exc}"}
         finally:
             self._release_and_record_send(
                 action,
@@ -328,7 +384,7 @@ class WhatsAppClient:
                 f"WA_TRACE action={action} client={client_name} alert_id={alert_id} "
                 f"stage_id={res.get('stage_id') or stage_id} ok={bool(res.get('ok'))} "
                 f"dup={bool(res.get('duplicateBlocked'))} attempted={bool(res.get('sendAttempted'))} "
-                f"ms={elapsed_ms} via={'hub' if via_label == 'Sent via Chrome WA Bridge' else 'pw'} "
+                f"ms={elapsed_ms} via={'hub' if via_label == 'Verified via Chrome WA Bridge' else 'pw'} "
                 f"title={res.get('resolved_title') or ''} timings={res.get('timings')} err={res.get('error')}"
             )
 

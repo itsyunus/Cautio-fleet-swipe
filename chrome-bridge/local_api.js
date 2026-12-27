@@ -1026,6 +1026,10 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     return { ok: true, dry_run: false, updatedAt: br.data.updatedAt, savePermit: br.data.savePermit || null, outbox: rec };
   }
 
+  if (m === "POST" && path === "/api/whatsapp/release") {
+    return helpers.sendWaViaTab({...body, action:body.action === "manual" ? "manual" : "cancel"});
+  }
+
   if (m === "POST" && path === "/api/whatsapp/send") {
     const settings = await getSettings();
     const dryRun = Boolean(settings.dry_run);
@@ -1035,6 +1039,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const mapping = findClientMapping(clientsMap, clientName) || {};
     const groupName = String(body?.whatsapp_group || mapping.whatsapp_group || "").trim();
     const groupLink = String(body?.whatsapp_link || mapping.whatsapp_link || "").trim();
+    if (!dryRun && (body?.dry_run || !mapping.crm_name || groupName !== String(mapping.whatsapp_group || "").trim() ||
+        groupLink !== String(mapping.whatsapp_link || "").trim())) return {ok:false, error:"WhatsApp mapping changed."};
     const targetLabel = groupName || groupLink;
 
     if (dryRun) {
@@ -1063,7 +1069,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       return { ok: false, error: `No WhatsApp group name or link configured for '${clientName}'.` };
     }
 
-    const dataUrls = action !== "confirm" ? await resolveImageDataUrls(body?.images || [], helpers) : [];
+    const dataUrls = ["send","stage"].includes(action) ? await resolveImageDataUrls(body?.images || [], helpers) : [];
     const res = await helpers.sendWaViaTab({
       action,
       group_name: groupName,
@@ -1078,7 +1084,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       images: dataUrls,
     });
     if (!res?.ok) return res || { ok: false, error: "WhatsApp Chrome Bridge send failed" };
-    if (action !== "stage") {
+    if (["send","confirm"].includes(action)) {
       await appendOutbox({
         kind: body?.kind || "whatsapp_alert",
         dry_run: false,
@@ -1104,6 +1110,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       const mapping = findClientMapping(clientsMap, clientName) || {};
       const groupName = String(item?.whatsapp_group || mapping.whatsapp_group || "").trim();
       const groupLink = String(item?.whatsapp_link || mapping.whatsapp_link || "").trim();
+      if (!dryRun && (body?.dry_run || !mapping.crm_name || groupName !== String(mapping.whatsapp_group || "").trim() ||
+          groupLink !== String(mapping.whatsapp_link || "").trim())) return {ok:false,error:"Queued mapping changed.",results};
       if (dryRun) {
         const rec = await appendOutbox({
           kind: item?.kind || "whatsapp_alert",
