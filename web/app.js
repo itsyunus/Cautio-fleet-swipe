@@ -819,9 +819,7 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("btn-wa-confirm-send").disabled = false;
   $("btn-wa-confirm-send").textContent = "🚀 Confirm & Send Now";
   $("modal-wa-confirm").classList.remove("hidden");
-  setTimeout(() => {
-    try { $("btn-wa-confirm-send")?.focus?.({ preventScroll: true }); } catch {}
-  }, 30);
+  $("btn-wa-confirm-send").focus({ preventScroll: true });
 }
 
 let _waStagingInFlight = false;
@@ -1228,7 +1226,9 @@ function renderClientList() {
   }
 
   filtered.forEach((c) => {
-    const div = document.createElement("div");
+    const div = document.createElement("button");
+    div.type = "button";
+    div.setAttribute("aria-current", String(state.activeClient === c.client));
     div.className = `client-item ${state.activeClient === c.client ? "active" : ""}`;
     const uClass = `u-${c.urgency || "yellow"}`;
     const statusPill = c.status
@@ -1250,7 +1250,13 @@ function renderClientList() {
         <span>${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
       </div>
     `;
-    div.onclick = () => selectClient(c.client);
+    div.onclick = () => {
+      if (state.queue.length && !window.confirm("Opening this client clears queued posts. Continue?")) return;
+      selectClient(c.client);
+      const stage = document.querySelector(".stage");
+      stage.focus({ preventScroll: true });
+      if (matchMedia("(max-width: 760px)").matches) stage.scrollIntoView();
+    };
     list.appendChild(div);
   });
 }
@@ -4195,31 +4201,112 @@ function bindUI() {
   };
 
   // Keyboard shortcuts for modals & Tinder deck
+  const search = $("client-search");
+  const help = $("key-help");
+  const stage = document.querySelector(".stage");
+  stage.tabIndex = -1;
+  $("show-keys").onclick = () => help.showModal();
+  const visible = el => el && el.getClientRects().length && !el.disabled;
+  const firstVisible = (...ids) => ids.map(id => $(id)).find(visible);
+
+  const topModal = () => [...document.querySelectorAll(".modal-backdrop:not(.hidden)")].pop();
+  const controls = modal => [...modal.querySelectorAll(
+    "button, input, select, textarea, a[href], video[controls], [tabindex]"
+  )].filter(el => visible(el) && el.tabIndex >= 0);
+  for (const modal of document.querySelectorAll(".modal-backdrop")) {
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    const heading = modal.querySelector("h3, h2");
+    if (heading) {
+      heading.id ||= modal.id + "-heading";
+      modal.setAttribute("aria-labelledby", heading.id);
+    }
+    new MutationObserver(() => {
+      const current = topModal();
+      if (current && !current.contains(document.activeElement)) controls(current)[0]?.focus();
+    }).observe(modal, { attributes: true, attributeFilter: ["class"] });
+  }
+
   document.addEventListener("keydown", (e) => {
-    if (e.repeat) return;
-    if (!$("modal-wa-confirm").classList.contains("hidden")) {
-      if (e.key === "Enter" && !$("btn-wa-confirm-send").disabled && !state.waConfirmInFlight) {
-        e.preventDefault();
-        $("btn-wa-confirm-send").click();
-      } else if (e.key === "Escape") {
-        $("btn-wa-confirm-cancel").click();
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || help.open) return;
+    const focused = document.activeElement;
+    const key = e.key;
+    if (e.repeat && (key === "Enter" || key === " ") && focused.matches("button")) {
+      e.preventDefault();
+      return;
+    }
+    // Let native Enter/Space activate only the focused dialog button.
+    const modal = topModal();
+    if (modal) {
+      if (key === "Tab") {
+        const items = controls(modal);
+        if (!modal.contains(focused) || focused === (e.shiftKey ? items[0] : items.at(-1))) {
+          e.preventDefault();
+          (e.shiftKey ? items.at(-1) : items[0])?.focus();
+        }
+      } else if (key === "Escape" && !e.repeat) {
+        const close = modal.querySelector("#btn-wa-confirm-cancel, [data-close]");
+        if (close) { e.preventDefault(); close.click(); }
       }
       return;
     }
-    if (e.key === "Escape") {
-      if (!$("modal-prompts").classList.contains("hidden")) {
-        $("modal-prompts").classList.add("hidden");
-        return;
+    if (!visible($("view-deck"))) return;
+    const row = focused.closest(".client-item");
+    const typing = focused.matches("input, textarea, select") || focused.isContentEditable;
+    if (key === "Escape" && (typing || row)) {
+      if (focused === search || row) {
+        search.value = "";
+        search.oninput({ target: search });
       }
-      if (!$("modal-misalign").classList.contains("hidden")) {
-        $("modal-misalign").classList.add("hidden");
-        return;
-      }
+      stage.focus({ preventScroll: true });
+      e.preventDefault();
+      return;
     }
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if ($("panel-tinder").classList.contains("hidden") || $("swipe-card-wrap")?.classList.contains("hidden")) return;
-    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+    if (typing && focused !== search) return;
+    if (focused === search && key === "Enter") {
+      e.preventDefault();
+      if (!e.repeat) $("client-list").querySelector(".client-item")?.click();
+      return;
+    }
+    if (e.shiftKey && key !== "?") return;
+    const browse = (row || focused === search) && ["ArrowDown", "ArrowUp"].includes(key);
+    if (browse || (!typing && (key === "j" || key === "k"))) {
+      e.preventDefault();
+      const items = [...$("client-list").querySelectorAll(".client-item")];
+      const index = items.indexOf(row || (focused !== search && items.find(item => item.matches(".active"))));
+      const step = key === "j" || key === "ArrowDown" ? 1 : -1;
+      const next = index < 0 ? (step > 0 ? items[0] : items.at(-1)) : items[index + step];
+      if (next) {
+        next.focus({ preventScroll: true });
+        next.scrollIntoView({ block: "nearest" });
+      } else if (row && step < 0) search.focus();
+      return;
+    }
+    if (typing || e.repeat) return;
+    if (key === "/") { e.preventDefault(); search.select(); search.focus(); return; }
+    if (key === "?") { e.preventDefault(); help.showModal(); return; }
+    if (row || focused.closest("video, audio, .sidebar")) return;
+    if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
+    if (!visible($("stage-active"))) return;
+    if (key === "d") {
+      e.preventDefault();
+      firstVisible("btn-done-client")?.click();
+      return;
+    }
+    if (key === "e") {
+      e.preventDefault();
+      firstVisible("card-caption", "offline-message-input", "allclear-message-input")?.focus();
+      return;
+    }
+    if (key === "c" || key === "s") {
+      e.preventDefault();
+      const action = key === "c"
+        ? firstVisible("btn-copy-alert", "btn-offline-copy", "btn-allclear-copy")
+        : firstVisible("btn-capture-offline-snap", "btn-capture-snapshots");
+      action?.click();
+      return;
+    }
+    if (!visible($("panel-tinder")) || !visible($("swipe-card-wrap"))) return;
 
     const templatePills = Array.from(document.querySelectorAll("#card-template-pills .tmpl-chip"));
     if (/^[1-8]$/.test(e.key) && templatePills.length) {
@@ -4243,7 +4330,6 @@ function bindUI() {
     if (e.key === "ArrowLeft") { e.preventDefault(); handleSkip(); }
     else if (e.key === "ArrowRight") { e.preventDefault(); handlePost(); }
     else if (e.key.toLowerCase() === "m") { e.preventDefault(); $("btn-flag-misaligned").click(); }
-    else if (e.key.toLowerCase() === "c") { e.preventDefault(); $("btn-copy-alert").click(); }
     else if (e.key.toLowerCase() === "r") { e.preventDefault(); $("btn-reset-caption").click(); toast("Reset to detected alert template"); }
     else if (e.key.toLowerCase() === "v") {
       const al = getFilteredAlerts()[state.deckIndex];

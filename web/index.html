@@ -14,14 +14,14 @@
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot"></span>
-      <span class="brand-title">Cautio <span class="muted">//</span> Fleet Swipe</span>
+      <span class="brand-title">Fleet Swipe</span>
     </div>
 
     <nav class="nav-tabs">
       <button class="nav-tab active" data-tab="deck">Swipe Deck</button>
-      <button class="nav-tab" data-tab="mappings">Client Mapping</button>
+      <button class="nav-tab" data-tab="mappings">Mapping</button>
       <button class="nav-tab" data-tab="templates">Templates</button>
-      <button class="nav-tab" data-tab="outbox">Outbox Log <span id="outbox-badge" class="badge">0</span></button>
+      <button class="nav-tab" data-tab="outbox">Outbox <span id="outbox-badge" class="badge">0</span></button>
     </nav>
 
     <div class="top-controls">
@@ -38,7 +38,7 @@
 
       <button id="btn-quick-prompts" class="btn btn-ghost btn-sm"
         title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
-        📋 Prompts
+        Prompts
       </button>
 
       <button id="btn-connections" class="btn btn-ghost btn-sm">
@@ -64,7 +64,10 @@
           </div>
           <button id="btn-refresh-clients" class="btn btn-icon" title="Reload client list">↻</button>
         </div>
-        <input id="client-search" class="input input-sm" type="text" placeholder="Filter clients..." />
+        <label class="search-box">
+          <input id="client-search" class="input" type="text" autocomplete="off" aria-label="Find a client" placeholder="Find a client" aria-keyshortcuts="/" />
+          <kbd>/</kbd>
+        </label>
         <div class="filter-pills">
           <button class="filter-pill active" data-filter="pending">Pending <span id="count-pending">0</span></button>
           <button class="filter-pill" data-filter="done">Done <span id="count-done">0</span></button>
@@ -72,16 +75,21 @@
         </div>
       </div>
       <div id="client-list" class="client-list"></div>
+      <footer class="key-guide">
+        <div><kbd>J</kbd> <kbd>K</kbd> Browse <kbd>Enter</kbd> Open</div>
+        <div><kbd>E</kbd> Edit <kbd>C</kbd> Copy <kbd>S</kbd> Capture</div>
+        <button id="show-keys" class="btn btn-ghost">Keyboard shortcuts <kbd>?</kbd></button>
+      </footer>
     </aside>
 
     <!-- RIGHT WORKSTAGE -->
     <section class="stage">
       <!-- Empty state when nothing selected -->
       <div id="stage-empty" class="empty-card">
-        <div class="empty-icon">🚛</div>
-        <h2>Pick a client on the left to start</h2>
-        <p class="muted">Currently in <strong id="empty-mode-hint">Demo + Safe Dry-Run</strong> mode. Test every swipe,
-          snapshot, and CRM review safely before connecting live credentials.</p>
+        <div class="eyebrow">Shift queue</div>
+        <h2>Choose a client to review</h2>
+        <p>Press <kbd>/</kbd> to search, then <kbd>Enter</kbd> to open the first match.</p>
+        <p class="muted" id="empty-mode-hint">Demo + Safe Dry-Run</p>
       </div>
 
       <!-- Active Client Workspace -->
@@ -120,7 +128,7 @@
               📸 Snapshot View
             </button>
             <button id="btn-done-client" class="btn btn-primary">
-              ✓ Done / CRM Review <span id="done-summary-pill" class="badge badge-dark">0</span>
+              CRM Review <kbd>D</kbd> <span id="done-summary-pill" class="badge badge-dark">0</span>
             </button>
           </div>
         </div>
@@ -851,6 +859,27 @@
   <!-- TOAST -->
   <div id="toast-host" class="toast-host"></div>
 
+  <dialog id="key-help" aria-labelledby="key-title">
+    <form method="dialog"><button class="btn btn-ghost" aria-label="Close shortcuts">Esc ×</button></form>
+    <h2 id="key-title">Keyboard shortcuts</h2>
+    <h3>Clients</h3>
+    <p>Find a client <span><kbd>/</kbd></span></p>
+    <p>Browse without opening <span><kbd>J</kbd> <kbd>K</kbd> or <kbd>↓</kbd> <kbd>↑</kbd> in list</span></p>
+    <p>Open selection <kbd>Enter</kbd></p>
+    <p>Leave search, list or editor <kbd>Esc</kbd></p>
+    <h3>Review</h3>
+    <p>Edit message <kbd>E</kbd></p>
+    <p>Copy message <kbd>C</kbd></p>
+    <p>Capture screenshot if available <kbd>S</kbd></p>
+    <p>Review CRM before saving <kbd>D</kbd></p>
+    <p>Open prompts <kbd>P</kbd></p>
+    <h3>Alert cards</h3>
+    <p>Skip <kbd>←</kbd></p>
+    <p>Post or queue <kbd>→</kbd></p>
+    <p>Choose template <span><kbd>1–8</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></span></p>
+    <p>Camera issue / Switch media / Reset text <span><kbd>M</kbd> <kbd>V</kbd> <kbd>R</kbd></span></p>
+    <div class="key-warning">In Instant Send mode, → can send immediately. Check your confirmation settings first.</div>
+  </dialog>
   <script src="/static/app.js"></script>
 </body>
 
