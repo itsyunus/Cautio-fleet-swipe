@@ -1224,6 +1224,12 @@ function renderClientList() {
   $("shift-done").textContent = done.length;
   $("shift-progress").max = state.clients.length || 1;
   $("shift-progress").value = done.length;
+  $("home-slot").textContent = formatSlot(state.slot);
+  $("completion").max = state.clients.length || 1;
+  $("completion").value = done.length;
+  $("completion-text").textContent = state.clients.length
+    ? Math.round(done.length * 100 / state.clients.length) + "% complete"
+    : "No clients";
   $("next-label").textContent = search ? "First match" : state.clientFilter === "pending" ? "Next pending client" : "First in queue";
   $("next-client").textContent = first?.client || (pending.length || search || !state.clients.length || state.clientFilter !== "pending" ? "No matching clients" : "All clients reviewed");
   $("next-info").textContent = first
@@ -1237,19 +1243,20 @@ function renderClientList() {
     return;
   }
 
-  filtered.forEach((c) => {
+  filtered.forEach((c, index) => {
     const div = document.createElement("button");
     div.type = "button";
     div.setAttribute("aria-current", String(state.activeClient === c.client));
     div.className = `client-item ${state.activeClient === c.client ? "active" : ""}`;
-    const uClass = `u-${c.urgency || "yellow"}`;
+    const uClass = `u-${escapeAttr(c.urgency || "yellow")}`;
     const statusPill = c.status
       ? `<span class="tag tag-green">${escapeHtml(c.status)}</span>`
       : c.mapped
-        ? `<span class="tag tag-muted">${c.vehicleCount}v</span>`
+        ? `<span class="tag tag-muted vehicle-count" title="Vehicles"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-truck"/></svg> ${escapeHtml(c.vehicleCount ?? "—")}</span>`
         : `<span class="tag tag-amber">Unmapped</span>`;
 
     div.innerHTML = `
+      <span class="client-index" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>
       <div class="client-item-top">
         <span class="client-item-name">
           <span class="urgency-dot ${uClass}"></span>
@@ -1258,7 +1265,7 @@ function renderClientList() {
         ${statusPill}
       </div>
       <div class="client-item-meta">
-        <span>${escapeHtml(c.lastUpdated || "Pending")}</span>
+        <span>${escapeHtml(c.lastUpdated || (c.status ? "Done" : "Pending"))}</span>
         <span>${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
       </div>
     `;
@@ -2600,7 +2607,7 @@ function renderTinderDeck() {
     vt.className = "thumb-item";
     vt.dataset.mkind = "video";
     vt.dataset.midx = String(vidx);
-    vt.style.cssText = "display:flex;align-items:center;justify-content:center;background:#171b22;font-weight:700;font-size:12px;color:#22c55e;";
+    vt.style.cssText = "display:flex;align-items:center;justify-content:center;background:var(--surface-2);font-weight:700;font-size:12px;color:var(--accent);";
     vt.textContent = vids.length > 1 ? `▶ Video ${vidx + 1}` : "▶ Video";
     vt.title = "Select & preview video clip (will send video on Right Arrow)";
     vt.onclick = () => {
