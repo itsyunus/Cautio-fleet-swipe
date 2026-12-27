@@ -3018,6 +3018,8 @@ function openCrmReviewModal() {
     : "Confirm & Save Live to CRM";
 
   $("modal-crm-review").classList.remove("hidden");
+  $("crm-review-title").tabIndex = -1;
+  $("crm-review-title").focus({ preventScroll: true });
 }
 
 async function submitCrmSave() {
@@ -4258,7 +4260,7 @@ function bindUI() {
   registerMenu("modal-crm-review", null, {
     1: "crm-inp-live", 2: "crm-inp-status", 3: "crm-inp-alerts", 4: "crm-inp-misaligned",
     5: "crm-inp-fatigue", 6: "crm-inp-fatigue-count", 7: "crm-inp-notes", s: "btn-crm-confirm-save"
-  }, "1–7 jump to fields · S focuses Save · Enter confirms");
+  }, "1–7 jump to fields · S focuses Save · Ctrl+Enter saves");
   registerMenu("modal-misalign", "[data-mtype], [data-mcam]", {
     e: "misalign-msg-input", f: "btn-misalign-flag-only", p: "btn-misalign-post"
   }, "V next template · C copy · E edit · F or P focuses an action · Enter confirms");
@@ -4269,7 +4271,11 @@ function bindUI() {
     if (!bindings || e.shiftKey) return false;
     if (focused.matches("input, textarea, select") || focused.isContentEditable) {
       if (e.key !== "Escape") return false;
-      if (!e.repeat) modal.querySelector("[data-close]").focus({ preventScroll: true });
+      if (!e.repeat) {
+        const target = modal.id === "modal-crm-review" ? $("crm-review-title") : modal.querySelector("[data-close]");
+        if (target.id === "crm-review-title") target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
       return true;
     }
     const key = e.key.toLowerCase();
@@ -4299,8 +4305,48 @@ function bindUI() {
     return false;
   }
 
+  // CSS keeps the hints in place when loading states replace button text.
+  function hint(el, text, shortcut) {
+    el.dataset.keyHint = text;
+    el.setAttribute("aria-keyshortcuts", shortcut);
+  }
+  const confirmations = new Map([
+    [$("modal-crm-review"), $("btn-crm-confirm-save")],
+    [$("modal-wa-confirm"), $("btn-wa-confirm-send")]
+  ]);
+  for (const button of confirmations.values()) {
+    hint(button, "Ctrl+Enter", "Control+Enter Meta+Enter");
+  }
+  $("btn-crm-confirm-save").setAttribute("aria-keyshortcuts", "s Control+Enter Meta+Enter");
+  const reviewKeys = {
+    x: ["btn-back-to-deck", "btn-toggle-snapshot-view", "btn-open-snap-empty"],
+    o: ["btn-capture-offline-list"],
+    w: ["btn-allclear-send", "btn-offline-send"],
+    s: ["btn-capture-snapshots", "btn-capture-offline-snap"],
+    c: ["btn-allclear-copy", "btn-offline-copy"]
+  };
+  for (const [key, ids] of Object.entries(reviewKeys)) {
+    for (const id of ids) hint($(id), key === "w" ? "W then Enter" : key.toUpperCase(), key);
+  }
+  hint($("btn-wa-confirm-cancel"), "Esc", "Escape");
+  const channels = [...document.querySelectorAll("[data-snapch]")];
+  channels.forEach((button, i) => hint(button, String(i + 1), String(i + 1)));
+
   document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || help.open) return;
+    if (e.defaultPrevented || e.isComposing || e.altKey || help.open) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key !== "Enter" || e.shiftKey) return;
+      const modal = topModal();
+      const confirm = confirmations.get(modal);
+      // Suppress native button activation too, including held keys across dialogs.
+      if (modal || document.activeElement.matches("button")) e.preventDefault();
+      if (e.repeat || !visible(confirm) || !modal.contains(document.activeElement)) return;
+      const editingCrm = modal.id === "modal-crm-review" &&
+        document.activeElement.matches("#crm-review-title, input, textarea, select");
+      if (!editingCrm && document.activeElement !== confirm) return;
+      confirm.click();
+      return;
+    }
     const focused = document.activeElement;
     const key = e.key;
     if (e.repeat && (key === "Enter" || key === " ") && focused.matches("button")) {
@@ -4366,6 +4412,27 @@ function bindUI() {
       firstVisible("btn-done-client")?.click();
       return;
     }
+    const snapshots = visible($("panel-snapshots"));
+    if (key === "x") {
+      e.preventDefault();
+      const button = snapshots ? firstVisible("btn-back-to-deck")
+        : firstVisible("btn-toggle-snapshot-view", "btn-open-snap-empty");
+      button?.click();
+      return;
+    }
+    if (snapshots && /^[1-5]$/.test(key)) {
+      e.preventDefault();
+      const channel = channels[Number(key) - 1];
+      if (!state.snapshotLoading && visible(channel) && !channel.classList.contains("active")) channel.click();
+      return;
+    }
+    if (key === "o" || key === "w") {
+      e.preventDefault();
+      const action = firstVisible(...reviewKeys[key]);
+      if (key === "o") action?.click();
+      else action?.focus();
+      return;
+    }
     if (key === "e") {
       e.preventDefault();
       firstVisible("card-caption", "offline-message-input", "allclear-message-input")?.focus();
@@ -4374,8 +4441,8 @@ function bindUI() {
     if (key === "c" || key === "s") {
       e.preventDefault();
       const action = key === "c"
-        ? firstVisible("btn-copy-alert", "btn-offline-copy", "btn-allclear-copy")
-        : firstVisible("btn-capture-offline-snap", "btn-capture-snapshots");
+        ? firstVisible("btn-copy-alert", ...reviewKeys.c)
+        : firstVisible(...reviewKeys.s);
       action?.click();
       return;
     }
