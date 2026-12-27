@@ -13,15 +13,15 @@
   <!-- TOP HEADER -->
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5ce7bf"/><path d="M6 23 14 8h5l-8 15zm8 0 8-15h5l-8 15z" fill="#0a2227"/></svg>
       <span class="brand-title">Fleet Swipe</span>
     </div>
 
     <nav class="nav-tabs">
-      <button class="nav-tab active" data-tab="deck">Swipe Deck</button>
-      <button class="nav-tab" data-tab="mappings">Mapping</button>
-      <button class="nav-tab" data-tab="templates">Templates</button>
-      <button class="nav-tab" data-tab="outbox">Outbox <span id="outbox-badge" class="badge">0</span></button>
+      <button class="nav-tab active" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe Deck</button>
+      <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
+      <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
+      <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
     </nav>
 
     <div class="top-controls">
@@ -59,11 +59,12 @@
       <div class="sidebar-head">
         <div class="sidebar-title-row">
           <div>
-            <div class="eyebrow">SHIFT CLIENTS</div>
+            <div class="eyebrow">Client queue</div>
             <div id="slot-label" class="slot-label">9:00 PM slot</div>
           </div>
           <button id="btn-refresh-clients" class="btn btn-icon" title="Reload client list">↻</button>
         </div>
+        <progress id="shift-progress" max="1" value="0" aria-label="Clients completed"></progress>
         <label class="search-box">
           <input id="client-search" class="input" type="text" autocomplete="off" aria-label="Find a client" placeholder="Find a client" aria-keyshortcuts="/" />
           <kbd>/</kbd>
@@ -85,11 +86,40 @@
     <!-- RIGHT WORKSTAGE -->
     <section class="stage">
       <!-- Empty state when nothing selected -->
-      <div id="stage-empty" class="empty-card">
-        <div class="eyebrow">Shift queue</div>
-        <h2>Choose a client to review</h2>
-        <p>Press <kbd>/</kbd> to search, then <kbd>Enter</kbd> to open the first match.</p>
-        <p class="muted" id="empty-mode-hint">Demo + Safe Dry-Run</p>
+      <div id="stage-empty" class="shift-home">
+        <div class="home-title"><div><div class="eyebrow">Fleet operations</div>
+          <h2>Shift overview</h2></div><span id="empty-mode-hint" class="muted">Demo + Safe Dry-Run</span></div>
+        <div class="shift-stats">
+          <div><span>Clients</span><strong id="shift-total">—</strong></div>
+          <div><span>Pending review</span><strong id="shift-pending">—</strong></div>
+          <div><span>Completed</span><strong id="shift-done">—</strong></div>
+        </div>
+        <div class="next-review">
+          <svg class="route-art" aria-hidden="true" viewBox="0 0 420 250" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <pattern id="streets" width="96" height="70" patternUnits="userSpaceOnUse" patternTransform="rotate(-28)">
+                <path d="M0 0H96V70H0Z M45 0V70M45 34H96" fill="none" stroke="#334459" stroke-width="3"/>
+                <rect x="5" y="5" width="34" height="60" rx="4" fill="#24364a"/>
+                <rect x="51" y="5" width="40" height="24" rx="3" fill="#273c4d"/>
+              </pattern>
+              <path id="route" d="M-12 195 104 133Q112 129 119 141L143 186Q149 195 162 188L257 138Q268 132 262 121L251 99Q246 89 257 83L323 48"/>
+            </defs>
+            <rect width="420" height="250" fill="url(#streets)"/>
+            <path d="M403 -20Q278 74 349 151T291 266" fill="none" stroke="#142336" stroke-width="30"/>
+            <use href="#route" fill="none" stroke="#092b31" stroke-width="12"/>
+            <use href="#route" fill="none" stroke="#5ce7bf" stroke-width="5"/>
+            <g stroke="#5ce7bf" stroke-width="3" fill="#10212d"><circle cx="110" cy="133" r="6"/><circle cx="259" cy="136" r="6"/></g>
+            <circle cx="323" cy="48" r="24" fill="#5ce7bf" opacity=".17"/><circle cx="323" cy="48" r="10" fill="#5ce7bf" stroke="#10212d" stroke-width="4"/>
+            <g transform="translate(203 166) rotate(16)"><circle r="23" fill="#112431" stroke="#5ce7bf" stroke-width="2"/><path d="M-10 10 0-13 10 10 0 5z" fill="#5ce7bf"/></g>
+          </svg>
+          <div class="review-content">
+            <div class="eyebrow" id="next-label">Client review</div>
+            <h3 id="next-client">Choose a client</h3>
+            <p class="muted" id="next-info">Use the queue to start a review.</p>
+            <button class="btn btn-primary" id="open-first" disabled>Open client <span aria-hidden="true">→</span></button>
+          </div>
+        </div>
+        <div class="home-help"><kbd>/</kbd> Search <kbd>J</kbd> <kbd>K</kbd> Browse <kbd>Enter</kbd> Open selection <kbd>?</kbd> Shortcuts</div>
       </div>
 
       <!-- Active Client Workspace -->
@@ -125,7 +155,7 @@
             </button>
             <button id="btn-toggle-snapshot-view" class="btn btn-ghost hidden"
               title="Open Live Snapshot View & Fleet Summary Screenshot">
-              📸 Snapshot View
+              Snapshot View
             </button>
             <button id="btn-done-client" class="btn btn-primary">
               CRM Review <kbd>D</kbd> <span id="done-summary-pill" class="badge badge-dark">0</span>
@@ -203,9 +233,8 @@
         <div id="panel-offline" class="card panel hidden">
           <div class="offline-hero">
             <div class="offline-badge">ALL VEHICLES OFFLINE</div>
-            <h2>0 Live Vehicles — Alerts Skipped</h2>
-            <p class="muted">All vehicles for this client are offline. Capture the Vehicle Status screenshot and post
-              the offline update to WhatsApp, then mark Done in CRM.</p>
+            <h2>No live vehicles</h2>
+            <p class="muted">Review the status screenshot and offline message before opening CRM.</p>
           </div>
           <div
             style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
@@ -213,12 +242,12 @@
               <input id="chk-offline-attach-img" type="checkbox" checked />
               <span>Attach Cautio <strong>Vehicle Status</strong> screenshot (recommended)</span>
             </label>
-            <button id="btn-capture-offline-snap" class="btn btn-ghost btn-sm">📸 Capture Vehicle Status</button>
+            <button id="btn-capture-offline-snap" class="btn btn-ghost btn-sm">Capture Vehicle Status</button>
           </div>
           <div id="offline-snap-status" class="muted text-xs" style="margin-bottom:10px;"></div>
           <div id="offline-snap-wrap" class="card hidden" style="padding:12px;margin-bottom:14px;background:#06080b;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong class="text-sm accent">Captured Vehicle Status Screenshot (Ready for WhatsApp)</strong>
+              <strong class="text-sm accent">Vehicle status preview</strong>
               <span id="offline-snap-meta" class="muted text-xs">—</span>
             </div>
             <img id="offline-snap-img" src="" alt="Offline Vehicle Status"
@@ -228,7 +257,7 @@
             <div class="prompt-toolbar">
               <div class="chip-row" id="offline-prompt-pills">
                 <button type="button" class="tmpl-chip active" data-offkey="all_offline">All Vehicles Offline</button>
-                <button type="button" class="tmpl-chip" data-offkey="offline_call_not_responding">📞 Tried Calling (Not Responding)</button>
+                <button type="button" class="tmpl-chip" data-offkey="offline_call_not_responding">Tried Calling (Not Responding)</button>
               </div>
               <div id="offline-veh-picker-wrap" class="hidden" style="display:flex;align-items:center;gap:6px;">
                 <span class="eyebrow">VEHICLE:</span>
@@ -240,7 +269,7 @@
             <textarea id="offline-message-input" class="input textarea" rows="3"></textarea>
           </div>
           <div class="panel-actions">
-            <button id="btn-offline-copy" class="btn btn-ghost">📋 Copy Text</button>
+            <button id="btn-offline-copy" class="btn btn-ghost">Copy Text</button>
             <button id="btn-offline-send" class="btn btn-amber">Send Offline Msg & Open CRM</button>
             <button id="btn-offline-skip" class="btn btn-primary">Skip Msg & Open CRM →</button>
           </div>
@@ -253,7 +282,7 @@
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span id="snapshot-mode-tag" class="tag tag-green">ONLINE • SNAPSHOT VIEW</span>
                 <button id="btn-back-to-deck" class="btn btn-ghost btn-sm hidden">← Back to Alert Deck</button>
-                <button id="btn-show-alerts-filters" class="btn btn-ghost btn-sm">🔍 Alert Filters</button>
+                <button id="btn-show-alerts-filters" class="btn btn-ghost btn-sm">Alert Filters</button>
               </div>
               <h2 id="snapshot-heading">Active Fleet Snapshot View</h2>
               <p id="snapshot-subtext" class="muted">Captures all live active vehicle snapshots together with Running
@@ -277,9 +306,9 @@
                 <option value="16">16 Vehicles</option>
                 <option value="22">22 Vehicles</option>
               </select>
-              <button id="btn-capture-snapshots" class="btn btn-primary">📸 Capture Live Snapshot View</button>
+              <button id="btn-capture-snapshots" class="btn btn-primary">Capture Live Snapshot View</button>
               <button id="btn-capture-offline-list" class="btn btn-ghost"
-                title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">📋 Offline Vehicles</button>
+                title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">Offline Vehicles</button>
             </div>
           </div>
 
@@ -314,14 +343,14 @@
                   <button type="button" class="tmpl-chip active" data-snapkey="auto">Fleet Summary / All Clear</button>
                   <button type="button" class="tmpl-chip" data-snapkey="vehicle_active_aligned">Vehicle Active &amp; Aligned</button>
                   <button type="button" class="tmpl-chip" data-snapkey="vehicle_online_position">Online &amp; Proper Position</button>
-                  <button type="button" class="tmpl-chip" data-snapkey="offline_call_not_responding">📞 Tried Calling Offline</button>
+                  <button type="button" class="tmpl-chip" data-snapkey="offline_call_not_responding">Tried Calling Offline</button>
                 </div>
               </div>
               <label>WhatsApp Fleet Snapshot Message</label>
               <textarea id="allclear-message-input" class="input textarea" rows="2"></textarea>
             </div>
             <div class="panel-actions">
-              <button id="btn-allclear-copy" class="btn btn-ghost">📋 Copy Message</button>
+              <button id="btn-allclear-copy" class="btn btn-ghost">Copy Message</button>
               <button id="btn-allclear-send" class="btn btn-primary">✓ Post Snapshot View to WA</button>
             </div>
           </div>
@@ -331,6 +360,7 @@
         <div id="panel-tinder" class="tinder-layout hidden">
           <!-- Alert Filter Bar (mirrors cautio.ai filters + dedupe) -->
           <div class="alert-filter-bar">
+            <details id="alert-types"><summary>Alert types <span id="type-summary"></span></summary>
             <div class="chip-row">
               <span class="eyebrow">ALERTS:</span>
               <button class="chip active" data-atype="5">Phone Call (5)</button>
@@ -346,6 +376,7 @@
               <button class="chip" data-atype="35">Trip Dev (35)</button>
               <button class="chip" data-atype="all">All Types</button>
             </div>
+            </details>
             <div class="filter-controls-row">
               <div class="chip-row">
                 <select id="filter-past-hours" class="input input-sm" style="width:auto;"
@@ -357,15 +388,15 @@
                   <option value="0">All Time</option>
                 </select>
                 <button id="filter-has-media" class="chip active"
-                  title="Only show alerts with attachments (photo/video)">📎 With Attachments</button>
-                <button id="filter-unack" class="chip" title="Only show unacknowledged alerts">🔔
+                  title="Only show alerts with attachments (photo/video)">With media</button>
+                <button id="filter-unack" class="chip" title="Only show unacknowledged alerts">
                   Unacknowledged</button>
                 <select id="filter-vehicle" class="input input-sm" style="width:auto;" title="Filter by vehicle plate">
                   <option value="">All Vehicles</option>
                 </select>
                 <button id="filter-dedupe" class="chip"
-                  title="Keep only 1 alert per vehicle + alert type so repeat alerts do not clutter deck">✨ Dedupe Same
-                  Alert</button>
+                  title="Keep only 1 alert per vehicle + alert type so repeat alerts do not clutter deck">Hide duplicate
+                  alerts</button>
               </div>
               <div class="deck-stats">
                 <span id="deck-progress" class="tag">0 / 0</span>
@@ -482,7 +513,7 @@
               <div class="panel-actions" style="justify-content:center; margin-top:14px;">
                 <button id="btn-reset-filters-inline" class="btn btn-ghost hidden">↻ Expand Filters (All Types ·
                   24h)</button>
-                <button id="btn-open-snap-empty" class="btn btn-ghost hidden">📸 Open Snapshot View</button>
+                <button id="btn-open-snap-empty" class="btn btn-ghost hidden">Open Snapshot View</button>
                 <button id="btn-reopen-deck" class="btn btn-ghost">↺ Review Again</button>
                 <button id="btn-finish-to-crm" class="btn btn-primary">Proceed to CRM Review →</button>
               </div>
@@ -506,14 +537,14 @@
   <section id="view-mappings" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2>Client Lookup Mapping</h2>
+        <h2>Client mapping</h2>
         <p class="muted">Connects CRM client names to Cautio Monitoring org IDs, WhatsApp group names, and custom
           @mentions.</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <input id="inp-import-mappings" type="file" accept=".json,application/json" class="hidden" />
-        <button id="btn-import-mappings" class="btn btn-ghost">📥 Import JSON</button>
-        <button id="btn-export-mappings" class="btn btn-ghost">📤 Export JSON</button>
+        <button id="btn-import-mappings" class="btn btn-ghost">Import JSON</button>
+        <button id="btn-export-mappings" class="btn btn-ghost">Export JSON</button>
         <button id="btn-add-mapping-row" class="btn btn-primary">+ Add Mapping</button>
       </div>
     </div>
@@ -539,21 +570,21 @@
   <section id="view-templates" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2>Universal Message Templates</h2>
+        <h2>Message templates</h2>
         <p class="muted">Saved to <code>config/messages.json</code>. Variables: <code>{mention}</code>,
           <code>{vehicle}</code>, <code>{location}</code>, <code>{speed}</code>, <code>{time}</code>,
           <code>{date}</code>, <code>{running}</code>, <code>{idle}</code>, <code>{live}</code>, <code>{total}</code>,
           <code>{alert_count}</code></p>
       </div>
-      <button id="btn-save-templates" class="btn btn-primary">💾 Save All Templates</button>
+      <button id="btn-save-templates" class="btn btn-primary">Save All Templates</button>
     </div>
     <div class="templates-filter-bar">
       <input id="templates-search" class="input input-sm" type="text" placeholder="Search templates by key or prompt text..." style="max-width:340px;" />
       <div id="templates-cat-pills" class="chip-row">
         <button type="button" class="chip active" data-tcat="all">All</button>
-        <button type="button" class="chip" data-tcat="misaligned">📐 Misaligned</button>
-        <button type="button" class="chip" data-tcat="blurred">💧 Blurred</button>
-        <button type="button" class="chip" data-tcat="blocked">🚫 Blocked</button>
+        <button type="button" class="chip" data-tcat="misaligned">Misaligned</button>
+        <button type="button" class="chip" data-tcat="blurred">Blurred</button>
+        <button type="button" class="chip" data-tcat="blocked">Blocked</button>
         <button type="button" class="chip" data-tcat="alerts">Alerts</button>
         <button type="button" class="chip" data-tcat="combos">Combos &amp; Calls</button>
         <button type="button" class="chip" data-tcat="status">Status</button>
@@ -566,7 +597,7 @@
   <section id="view-outbox" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2>Dry-Run & Live Outbox Log</h2>
+        <h2>Outbox history</h2>
         <p class="muted">Every WhatsApp post and CRM payload executed or simulated is logged here for inspection.</p>
       </div>
       <div class="panel-actions">
@@ -659,7 +690,7 @@
           <div class="panel-actions" style="margin-top:auto;">
             <button id="btn-wa-open" class="btn btn-primary btn-sm">Focus / Open WA Tab</button>
             <button id="btn-wa-check" class="btn btn-ghost btn-sm">Check Status</button>
-            <button id="btn-wa-analyse" class="btn btn-ghost btn-sm">🔍 Analyse WA UI</button>
+            <button id="btn-wa-analyse" class="btn btn-ghost btn-sm">Analyse WA UI</button>
           </div>
         </div>
       </div>
@@ -744,9 +775,9 @@
         <div class="field">
           <label>1. Misalignment Type</label>
           <div id="misalign-type-pills" class="issue-type-grid">
-            <button type="button" class="issue-type-btn active" data-mtype="misaligned">📐 Camera Misaligned</button>
-            <button type="button" class="issue-type-btn" data-mtype="blurred">💧 Camera Blurred</button>
-            <button type="button" class="issue-type-btn" data-mtype="blocked">🚫 Camera Blocked</button>
+            <button type="button" class="issue-type-btn active" data-mtype="misaligned">Camera Misaligned</button>
+            <button type="button" class="issue-type-btn" data-mtype="blurred">Camera Blurred</button>
+            <button type="button" class="issue-type-btn" data-mtype="blocked">Camera Blocked</button>
           </div>
         </div>
 
@@ -769,7 +800,7 @@
         <div class="field">
           <div class="label-row">
             <label>WhatsApp Message (Editable)</label>
-            <button type="button" id="btn-misalign-copy" class="link-btn">📋 Copy text</button>
+            <button type="button" id="btn-misalign-copy" class="link-btn">Copy text</button>
           </div>
           <textarea id="misalign-msg-input" class="input textarea" rows="3"></textarea>
         </div>
@@ -787,7 +818,7 @@
       <div class="modal-head">
         <div>
           <div class="eyebrow">READY-TO-PASTE CLIENT PROMPTS</div>
-          <h3>📋 Sheet Prompts Library</h3>
+          <h3>Sheet Prompts Library</h3>
         </div>
         <button class="btn btn-icon close-modal" data-close="modal-prompts">✕</button>
       </div>
@@ -808,9 +839,9 @@
         </div>
         <div id="prompts-cat-pills" class="chip-row">
           <button type="button" class="chip active" data-pcat="all">All</button>
-          <button type="button" class="chip" data-pcat="misaligned">📐 Misaligned</button>
-          <button type="button" class="chip" data-pcat="blurred">💧 Blurred</button>
-          <button type="button" class="chip" data-pcat="blocked">🚫 Blocked</button>
+          <button type="button" class="chip" data-pcat="misaligned">Misaligned</button>
+          <button type="button" class="chip" data-pcat="blurred">Blurred</button>
+          <button type="button" class="chip" data-pcat="blocked">Blocked</button>
           <button type="button" class="chip" data-pcat="dms">DMS Alerts</button>
           <button type="button" class="chip" data-pcat="adas">ADAS &amp; Fog</button>
           <button type="button" class="chip" data-pcat="combos">Combos</button>
@@ -851,7 +882,7 @@
       <div class="modal-foot" style="flex-wrap:wrap;">
         <button id="btn-wa-confirm-cancel" class="btn btn-ghost">Cancel</button>
         <button id="btn-wa-confirm-manual" class="btn btn-amber">✓ Already Sent in WA</button>
-        <button id="btn-wa-confirm-send" class="btn btn-primary">🚀 Confirm &amp; Send Now</button>
+        <button id="btn-wa-confirm-send" class="btn btn-primary">Confirm &amp; Send Now</button>
       </div>
     </div>
   </div>

@@ -817,7 +817,7 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   }
   $("wa-confirm-caption").value = postParams.message || "";
   $("btn-wa-confirm-send").disabled = false;
-  $("btn-wa-confirm-send").textContent = "🚀 Confirm & Send Now";
+  $("btn-wa-confirm-send").textContent = "Confirm & Send Now";
   $("modal-wa-confirm").classList.remove("hidden");
   $("btn-wa-confirm-send").focus({ preventScroll: true });
 }
@@ -1218,6 +1218,18 @@ function renderClientList() {
     return true;
   });
 
+  const first = filtered[0];
+  $("shift-total").textContent = state.clients.length;
+  $("shift-pending").textContent = pending.length;
+  $("shift-done").textContent = done.length;
+  $("shift-progress").max = state.clients.length || 1;
+  $("shift-progress").value = done.length;
+  $("next-label").textContent = search ? "First match" : state.clientFilter === "pending" ? "Next pending client" : "First in queue";
+  $("next-client").textContent = first?.client || (pending.length || search || !state.clients.length || state.clientFilter !== "pending" ? "No matching clients" : "All clients reviewed");
+  $("next-info").textContent = first
+    ? [first.vehicleCount != null ? first.vehicleCount + " vehicles" : "", first.mapping?.whatsapp_group || "Check client mapping"].filter(Boolean).join(" · ")
+    : "Change the queue filter or refresh the client list.";
+  $("open-first").disabled = !first;
   const list = $("client-list");
   list.innerHTML = "";
   if (!filtered.length) {
@@ -1350,7 +1362,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     const toggleSnapBtn = $("btn-toggle-snapshot-view");
     if (toggleSnapBtn) {
       toggleSnapBtn.classList.toggle("hidden", isZeroLiveOffline);
-      toggleSnapBtn.textContent = "📸 Snapshot View";
+      toggleSnapBtn.textContent = "Snapshot View";
     }
 
     if (isZeroLiveOffline) {
@@ -1558,7 +1570,7 @@ function renderOfflineSnapshotBox() {
   const btn = $("btn-capture-offline-snap");
   if (btn) {
     btn.disabled = state.offlineSnapshotLoading;
-    btn.textContent = state.offlineSnapshotLoading ? "Capturing Status..." : "📸 Capture Vehicle Status";
+    btn.textContent = state.offlineSnapshotLoading ? "Capturing Status..." : "Capture Vehicle Status";
   }
   if (state.offlineSnapshotLoading) {
     if (statusEl) statusEl.textContent = "⏳ Opening Cautio Vehicle Status panel to capture offline fleet list...";
@@ -1635,7 +1647,7 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
   const alertCount = (data.alerts || []).length;
   $("btn-back-to-deck")?.classList.toggle("hidden", alertCount === 0);
   if ($("btn-toggle-snapshot-view")) {
-    $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alert Deck" : "📸 Snapshot View";
+    $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alert Deck" : "Snapshot View";
   }
 
   updateSnapshotBannerCount();
@@ -1979,7 +1991,7 @@ async function captureLiveSnapshotView(mode = "live") {
       state.snapshotJobId = null;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "📸 Capture Live Snapshot View";
+        btn.textContent = "Capture Live Snapshot View";
       }
       if (offBtn) {
         offBtn.disabled = false;
@@ -2069,7 +2081,7 @@ function renderSnapshotGrid() {
         state.snapshotJobId = null;
         if (jid) api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: jid, cancel: true }) }).catch(() => {});
         const capBtn = $("btn-capture-snapshots");
-        if (capBtn) { capBtn.disabled = false; capBtn.textContent = "📸 Capture Live Snapshot View"; }
+        if (capBtn) { capBtn.disabled = false; capBtn.textContent = "Capture Live Snapshot View"; }
         renderSnapshotGrid();
         toast("Snapshot scan cancelled");
       };
@@ -3516,6 +3528,16 @@ function bindUI() {
     };
   });
 
+  $("open-first").onclick = () => $("client-list").querySelector(".client-item")?.click();
+  const types = $("alert-types");
+  function updateTypeSummary() {
+    const active = [...types.querySelectorAll("[data-atype].active")];
+    $("type-summary").textContent = active.some(el => el.dataset.atype === "all")
+      ? "All types" : active.map(el => el.textContent.replace(/ *\(\d+\)$/, "")).join(" · ") || "None selected";
+  }
+  new MutationObserver(updateTypeSummary).observe(types, { subtree: true, attributes: true, attributeFilter: ["class"] });
+  updateTypeSummary();
+
   // Sidebar search & filters
   $("client-search").oninput = (e) => { state.clientSearch = e.target.value; renderClientList(); };
   document.querySelectorAll(".filter-pill").forEach((p) => {
@@ -3619,7 +3641,7 @@ function bindUI() {
     const snapVisible = !$("panel-snapshots").classList.contains("hidden");
     if (snapVisible && (state.overview.alerts || []).length > 0) {
       $("panel-snapshots").classList.add("hidden");
-      $("btn-toggle-snapshot-view").textContent = "📸 Snapshot View";
+      $("btn-toggle-snapshot-view").textContent = "Snapshot View";
       renderTinderDeck();
     } else {
       $("panel-tinder").classList.add("hidden");
@@ -3628,11 +3650,12 @@ function bindUI() {
   };
   $("btn-back-to-deck").onclick = () => {
     $("panel-snapshots").classList.add("hidden");
-    if ($("btn-toggle-snapshot-view")) $("btn-toggle-snapshot-view").textContent = "📸 Snapshot View";
+    if ($("btn-toggle-snapshot-view")) $("btn-toggle-snapshot-view").textContent = "Snapshot View";
     renderTinderDeck();
   };
   if ($("btn-show-alerts-filters")) {
     $("btn-show-alerts-filters").onclick = () => {
+      $("alert-types").open = true;
       $("panel-snapshots").classList.add("hidden");
       renderTinderDeck();
     };
@@ -4112,7 +4135,7 @@ function bindUI() {
       } else {
         state.pendingWaConfirm = pending;
         btn.disabled = false;
-        btn.textContent = "🚀 Confirm & Send Now";
+        btn.textContent = "Confirm & Send Now";
         toast(msg, "err");
       }
     } finally {
@@ -4404,7 +4427,7 @@ function bindUI() {
     if (typing || e.repeat) return;
     if (key === "/") { e.preventDefault(); search.select(); search.focus(); return; }
     if (key === "?") { e.preventDefault(); help.showModal(); return; }
-    if (row || focused.closest("video, audio, .sidebar")) return;
+    if (row || focused.closest("video, audio, .sidebar, #alert-types summary")) return;
     if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
     if (!visible($("stage-active"))) return;
     if (key === "d") {
