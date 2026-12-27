@@ -537,7 +537,10 @@ async function sendWaViaTab(payload) {
     let skipGroupOpen = false;
     let viaInviteUrl = false;
 
-    if (inviteCode) {
+    if (payload.invite_approval) {
+      // Recheck the exact tab and draft-free chat that issued the challenge.
+      skipGroupOpen = true;
+    } else if (inviteCode) {
       const tCache = Date.now();
       const fast = await sendTabMessage(tab.id, {
         type: "WA_TRY_OPEN_BY_LINK_CACHE",
@@ -667,6 +670,7 @@ async function runBridgeLoop() {
             } else {
               result = await sendWaViaTab({
                 action: task.action || "send",
+                invite_approval: task.invite_approval,
                 group_name: task.group_name || "",
                 group_link: task.group_link || "",
                 expected_title: task.expected_title || "",

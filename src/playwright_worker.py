@@ -1574,7 +1574,7 @@ class PlaywrightWorker:
         import re
         match = re.search(r"(?:chat\.whatsapp\.com/(?:invite/)?|web\.whatsapp\.com/accept\?code=)([A-Za-z0-9_-]{8,})",
                           payload.get("group_link") or "")
-        if match:
+        if match and not payload.get("invite_approval"):
             code = match.group(1)
             if not page.evaluate("code => localStorage.getItem('cautio.group.v1:' + code)", code):
                 page.goto("https://web.whatsapp.com/accept?code=" + code, wait_until="domcontentloaded")

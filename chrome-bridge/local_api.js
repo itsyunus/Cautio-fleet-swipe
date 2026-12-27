@@ -1075,6 +1075,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       group_name: groupName,
       group_link: groupLink,
       expected_title: body?.expected_title || "",
+      invite_approval: body?.invite_approval,
       client: clientName,
       alert_id: body?.alert_id || null,
       stage_id: body?.stage_id || "",

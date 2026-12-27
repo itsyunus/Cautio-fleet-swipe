@@ -123,6 +123,121 @@ class Offline(unittest.TestCase):
         self.assertFalse(self.send(request_id="r3")["ok"])
         self.assertEqual(self.js("clicks"), 1)
 
+    LINK = "https://chat.whatsapp.com/ExampleCode1234"
+
+    def invite(self, **opts):
+        params = dict(group_link=self.LINK, group_name="Old client name", via_invite_url=True)
+        return self.send(**{**params, **opts})
+
+    def test_invite_preview_alias_and_confirmation(self):
+        self.js("""document.body.insertAdjacentHTML("beforeend",
+          '<div role="dialog"><h2>Cautio &lt;&gt; Alpha</h2><button onclick="this.parentElement.remove()">View group</button></div>')""")
+        staged = self.invite(action="stage")
+        self.assertTrue(staged.get("staged"), staged)
+        self.assertEqual(self.js("clicks"), 0)
+        params = dict(POST, request_id="r2", group_link=self.LINK, group_name="Old client name",
+                      stage_id=staged["stage_id"], expected_title=staged["resolved_title"])
+        self.assertFalse(self.confirm(dict(params,group_link=self.LINK+"x"))["ok"])
+        result = self.confirm(params)
+        self.assertTrue(result.get("invite_verified"),result)
+        self.assertTrue(self.invite(request_id="r3", via_invite_url=False)["duplicateBlocked"])
+        self.assertEqual(self.js("clicks"),1)
+
+    def test_unfamiliar_redirect_requires_approval(self):
+        result = self.invite()
+        self.assertEqual(self.js("composer.innerText.trim()"),"")
+        self.assertEqual(self.js("clicks"),0)
+        token = result["invite_review"]["token"]
+        sent = self.invite(invite_approval=token,via_invite_url=False)
+        self.assertTrue(sent.get("invite_verified"),sent)
+        self.assertFalse(self.invite(invite_approval=token,request_id="other")["ok"])
+        self.assertEqual(self.js("clicks"),1)
+
+    def test_changed_chat_after_review(self):
+        token = self.invite()["invite_review"]["token"]
+        self.js("document.querySelector('[data-id]').dataset.id='false_222@g.us_other'")
+        self.assertFalse(self.invite(invite_approval=token)["ok"])
+        self.assertFalse(self.invite(invite_approval=token)["ok"])
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_pinned_group_rename(self):
+        self.js("localStorage.setItem('cautio.group.v1:ExampleCode1234','111@g.us')")
+        fast = self.js("""__waApi.tryOpenCachedChat({invite_code:'ExampleCode1234',group_name:'Old client name'})""")
+        self.assertTrue(fast["opened"])
+        result = self.invite(via_invite_url=False)
+        self.assertTrue(result.get("verified"),result)
+        self.assertEqual(result["resolved_title"],POST["group_name"])
+
+    def test_duplicate_after_rename_without_alert_id(self):
+        self.js("localStorage.setItem('cautio.group.v1:ExampleCode1234','111@g.us')")
+        first = self.invite(via_invite_url=False, alert_id=None, message="Short")
+        self.assertTrue(first["ok"], first)
+        self.js("document.querySelector('header span').title='Renamed'")
+        again = self.invite(via_invite_url=False, request_id="r2", alert_id=None, message="Short")
+        self.assertTrue(again.get("duplicateBlocked"), again)
+        self.assertEqual(self.js("clicks"),1)
+
+    def test_different_client_cannot_reuse_invite(self):
+        self.js("localStorage.setItem('cautio.group.v1:ExampleCode1234','111@g.us')")
+        self.js("localStorage.setItem('cautio.invite.client:ExampleCode1234','Other')")
+        self.assertFalse(self.invite(via_invite_url=False)["ok"])
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_invalid_link_stops(self):
+        self.js("""document.body.insertAdjacentHTML('beforeend','<div role="dialog">Invite link expired</div>')""")
+        result = self.invite()
+        self.assertFalse(result["ok"])
+        self.assertNotIn("invite_review", result)
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_alternate_message_id_and_receipt(self):
+        self.js("""() => {
+          const row=document.querySelector('[data-id]');
+          row.dataset.messageId=row.dataset.id;delete row.dataset.id;
+          const original=record;
+          window.record=m=>{original(m);const out=document.querySelector('.message-out');
+            out.dataset.msgId=out.dataset.id;delete out.dataset.id};
+        }""")
+        result=self.send()
+        self.assertTrue(result.get("verified"),result)
+
+    def test_group_metadata_without_history(self):
+        self.js("""document.querySelector('[data-id]').remove();document.querySelector('header').dataset.chatId='111@g.us'""")
+        result=self.send()
+        self.assertTrue(result.get("verified"),result)
+
+    def test_conflicting_group_metadata(self):
+        self.js("document.querySelector('header').dataset.chatId='222@g.us'")
+        self.assertFalse(self.send()["ok"])
+        self.assertEqual(self.js("clicks"),0)
+
+    def test_review_cancel_in_ui(self):
+        self.load_ui()
+        result = self.js("""async () => {
+          state.overview.mapping.whatsapp_link="https://chat.whatsapp.com/ExampleCode1234";
+          window.prompt=()=>null; reportWaTelemetry=()=>{};
+          bridgeCall=async(type,{payload})=>{trace.push(payload.request_id);
+            return {ok:false,invite_review:{title:"New",token:"nonce"}}};
+          try{await executeWithConfirmFlow({client:"Alpha",message:"Test"},async()=>{})}
+          catch(err){return err.message}
+        }""")
+        self.assertIn("cancelled",result)
+        self.assertEqual(self.js("trace.length"),1)
+
+    def test_review_receipt_in_ui(self):
+        self.load_ui()
+        result = self.js("""async () => {
+          state.overview.mapping.whatsapp_link="https://chat.whatsapp.com/ExampleCode1234";
+          window.prompt=()=>"New"; reportWaTelemetry=()=>{};
+          bridgeCall=async(type,{payload})=>{trace.push(payload.request_id);
+            if(payload.invite_approval==="nonce")return {ok:true,verified:true,invite_verified:true,resolved_title:"New"};
+            return {ok:false,invite_review:{title:"New",token:"nonce"}}};
+          return await executeWithConfirmFlow({client:"Alpha",message:"Test"},async()=>{})
+        }""")
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.js("trace.length"),2)
+        self.assertTrue(self.js("trace[0]===trace[1]"))
+
     def load_ui(self):
         self.page.set_content((ROOT / "web/index.html").read_text().split("<script src=")[0])
         app = (ROOT / "web/app.js").read_text().rsplit("boot();",1)[0]

@@ -271,6 +271,7 @@ class WhatsAppClient:
         stage_id: str = "",
         media_sig: str = "",
         request_id: str = "",
+        invite_approval: str | None = None,
     ) -> dict:
         group_name = (group_name or "").strip()
         group_link = (group_link or "").strip()
@@ -339,6 +340,7 @@ class WhatsAppClient:
                     "whatsapp",
                     {
                         "action": action,
+                        "invite_approval": invite_approval,
                         "group_name": group_name,
                         "group_link": group_link,
                         "expected_title": expected_title,
@@ -360,6 +362,7 @@ class WhatsAppClient:
                     return {"ok": False, "error": "Stage & Confirm requires Chrome Bridge connected to your WhatsApp tab."}
                 res = worker.submit(lambda w: w.wa_send({
                     "group_name": group_name, "group_link": group_link, "client": client_name,
+                    "invite_approval": invite_approval,
                     "alert_id": alert_id, "request_id": request_id, "message": text,
                     "media_sig": eff_media_sig, "images": data_urls, "action": action,
                 }), timeout=120.0)
