@@ -517,3 +517,6 @@ button:focus-visible, .input:focus-visible, a:focus-visible { outline: 2px solid
   .topbar { max-height: 30vh; overflow-y: auto; }
   .empty-card { margin: 0 auto; }
 }
+.menu-keys { font-size: 12px; color: #c1d9f4; line-height: 1.6; margin-bottom: 10px; }
+.modal [aria-keyshortcuts]:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.modal kbd { font-size: 11px; border: 1px solid currentColor; opacity: .85; }

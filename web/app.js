@@ -4227,6 +4227,78 @@ function bindUI() {
     }).observe(modal, { attributes: true, attributeFilter: ["class"] });
   }
 
+  // Keep key labels and dispatch in sync, including temporarily hidden cameras.
+  const menuKeys = new Map();
+  function registerMenu(id, choices, targets, hint) {
+    const modal = $(id);
+    const bindings = new Map();
+    menuKeys.set(modal, bindings);
+    function bind(key, el, label, activate) {
+      const badge = document.createElement("kbd");
+      badge.textContent = key.toUpperCase();
+      label?.append(badge);
+      el.setAttribute("aria-keyshortcuts", key);
+      bindings.set(key, { el, activate });
+    }
+    if (choices) {
+      modal.querySelectorAll(choices).forEach((el, i) => bind(String(i + 1), el, el, true));
+    }
+    for (const [key, target] of Object.entries(targets)) {
+      const el = $(target);
+      const label = el.closest(".field")?.querySelector("label");
+      if (label) label.htmlFor = target;
+      // Save and post buttons rewrite their captions during requests.
+      bind(key, el, label || (el.matches("button") && !el.matches("#btn-crm-confirm-save") ? el : null), false);
+    }
+    const guide = document.createElement("div");
+    guide.className = "menu-keys";
+    guide.textContent = hint + " · Esc leaves a field or closes the menu";
+    modal.querySelector(".modal-body").prepend(guide);
+  }
+  registerMenu("modal-crm-review", null, {
+    1: "crm-inp-live", 2: "crm-inp-status", 3: "crm-inp-alerts", 4: "crm-inp-misaligned",
+    5: "crm-inp-fatigue", 6: "crm-inp-fatigue-count", 7: "crm-inp-notes", s: "btn-crm-confirm-save"
+  }, "1–7 jump to fields · S focuses Save · Enter confirms");
+  registerMenu("modal-misalign", "[data-mtype], [data-mcam]", {
+    e: "misalign-msg-input", f: "btn-misalign-flag-only", p: "btn-misalign-post"
+  }, "V next template · C copy · E edit · F or P focuses an action · Enter confirms");
+  registerMenu("modal-prompts", "[data-pcat]", { "/": "prompts-search" }, "/ search · 1–8 filter");
+
+  function handleMenuKey(modal, focused, e) {
+    const bindings = menuKeys.get(modal);
+    if (!bindings || e.shiftKey) return false;
+    if (focused.matches("input, textarea, select") || focused.isContentEditable) {
+      if (e.key !== "Escape") return false;
+      if (!e.repeat) modal.querySelector("[data-close]").focus({ preventScroll: true });
+      return true;
+    }
+    const key = e.key.toLowerCase();
+    const binding = bindings.get(key);
+    if (binding) {
+      const { el, activate } = binding;
+      if (!e.repeat && visible(el)) {
+        el.focus();
+        if (activate && !el.classList.contains("active")) el.click();
+      }
+      return true;
+    }
+    if (modal.id !== "modal-misalign") return false;
+    if (key === "c") {
+      if (!e.repeat) $("btn-misalign-copy").click();
+      return true;
+    }
+    if (key === "v") {
+      const variants = [...$("misalign-variant-pills").querySelectorAll("button")].filter(visible);
+      if (!e.repeat && variants.length > 1) {
+        const index = variants.findIndex(el => el.classList.contains("active"));
+        variants[(index + 1) % variants.length].click();
+        $("misalign-variant-pills").querySelector(".active")?.focus();
+      }
+      return true;
+    }
+    return false;
+  }
+
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || help.open) return;
     const focused = document.activeElement;
@@ -4238,6 +4310,7 @@ function bindUI() {
     // Let native Enter/Space activate only the focused dialog button.
     const modal = topModal();
     if (modal) {
+      if (handleMenuKey(modal, focused, e)) { e.preventDefault(); return; }
       if (key === "Tab") {
         const items = controls(modal);
         if (!modal.contains(focused) || focused === (e.shiftKey ? items[0] : items.at(-1))) {
