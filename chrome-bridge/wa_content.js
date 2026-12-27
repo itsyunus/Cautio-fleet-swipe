@@ -1353,66 +1353,46 @@ async function attachImagesToWhatsApp(images) {
     dt.items.add(dataUrlToFile(imgDataUrl, `cautio_${idx + 1}.${ext}`));
   });
 
-  // Way 1: Try Attach -> Photos & Videos input FIRST with strict label/sticker exclusion.
-  // Once a valid input/paste mechanism dispatches, NEVER stack a second mechanism on top (prevents double-media preview).
+  // Use an already mounted media input or paste directly into the composer.
+  // Do not focus the tab, open a native picker, or modify the system clipboard.
+  const composer = findFooterComposer();
   const beforeInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-  const attachBtn = findAttachButton();
-  let fileInput = null;
-  if (attachBtn) {
-    if (attachBtn.getAttribute("aria-expanded") !== "true") {
-      attachBtn.click();
+  let fileInput = pickPhotosAndVideosInput(beforeInputs);
+  let paste = null;
+  if (!fileInput && composer) {
+    try {
+      const event = new ClipboardEvent("paste", {
+        bubbles: true, cancelable: true, clipboardData: dt,
+      });
+      if (event.clipboardData?.files.length === dt.files.length) paste = event;
+    } catch {
+      // No files have been dispatched yet. The menu is still safe to try.
     }
-    fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
-  } else {
-    fileInput = pickPhotosAndVideosInput(beforeInputs);
   }
 
+  if (!fileInput && !paste) {
+    const attachBtn = findAttachButton();
+    if (attachBtn && attachBtn.getAttribute("aria-expanded") !== "true") attachBtn.click();
+    if (attachBtn) fileInput = await waitForFn(() => pickPhotosAndVideosInput(beforeInputs), 2500);
+  }
+
+  // dispatchEvent(false) can mean WhatsApp consumed the event. Never retry
+  // via another route after dispatch, even if a background preview is slow.
+  if (isMediaPreviewOpen()) return false;
   if (fileInput) {
     fileInput.files = dt.files;
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 25000 : 18000);
-    if (opened || isMediaPreviewOpen()) return true;
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-    await sleep(150);
-    // Do NOT fall through to paste/drop after dispatching change on a real file input;
-    // in throttled background tabs React may still be decoding the first file.
-    return isMediaPreviewOpen();
+  } else if (paste) {
+    composer.dispatchEvent(paste);
+  } else {
+    const target = document.querySelector("#main");
+    if (!target) return false;
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }
   }
 
-  if (findMediaCaptionBox() || isMediaPreviewOpen()) return true;
-
-  // Way 2: Native ClipboardEvent paste into composer (only when no Photos & Videos input was matched)
-  const composer = findFooterComposer();
-  let pasteDispatched = false;
-  if (composer) {
-    composer.focus();
-    try {
-      pasteDispatched = composer.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: dt,
-        })
-      );
-      const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 12000 : 7000);
-      if (opened || isMediaPreviewOpen()) return true;
-    } catch {}
-  }
-
-  if (findMediaCaptionBox() || isMediaPreviewOpen()) return true;
-  if (pasteDispatched) return isMediaPreviewOpen();
-
-  // Way 3: Drag & Drop onto #main (only if neither fileInput nor paste handled it)
-  const dropTarget = document.querySelector("#main") || document.body;
-  try {
-    dropTarget.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    dropTarget.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    dropTarget.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    const opened = await waitForFn(() => (findMediaCaptionBox() || isMediaPreviewOpen() ? true : null), hasVideo ? 10000 : 6000);
-    if (opened || isMediaPreviewOpen()) return true;
-  } catch {}
-
-  return isMediaPreviewOpen();
+  return !!(await waitForFn(isMediaPreviewOpen, hasVideo ? 25000 : 18000));
 }
 
 function makeWaSendKey(chatTitle, message, mediaSig = "") {
