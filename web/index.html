@@ -5,7 +5,36 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fleet Swipe • Cautio</title>
-  <meta name="theme-color" content="#060907" />
+  <meta name="theme-color" content="#ffffff" />
+  <script>
+    // Resolve the theme before paint, independently of the platform connections.
+    (() => {
+      const key = "fleet-swipe-theme";
+      const system = matchMedia("(prefers-color-scheme: dark)");
+      let choice;
+      try { choice = localStorage.getItem(key); } catch {}
+      function renderTheme() {
+        const dark = choice === "dark" || (choice !== "light" && system.matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#192320" : "#ffffff";
+        const toggle = document.getElementById("theme-toggle");
+        if (toggle) {
+          toggle.setAttribute("aria-pressed", String(dark));
+          toggle.title = dark ? "Switch to light mode" : "Switch to dark mode";
+        }
+      }
+      renderTheme();
+      system.addEventListener("change", renderTheme);
+      document.addEventListener("DOMContentLoaded", () => {
+        renderTheme();
+        document.getElementById("theme-toggle").addEventListener("click", () => {
+          choice = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+          renderTheme();
+          try { localStorage.setItem(key, choice); } catch {}
+        });
+      });
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 
@@ -15,7 +44,7 @@
       <symbol id="fs-rotate" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 7M20 4v6h-6"/></symbol>
       <symbol id="fs-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></symbol>
       <symbol id="fs-key" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.2m3.7 0h.2m3.7 0h.2m3.7 0h.2M6 12h.2m3.7 0h.2m3.7 0h.2m3.7 0h.2M8 15.5h8"/></symbol>
-      <symbol id="fs-prompt" viewBox="0 0 24 24"><path d="M3 4h18v14H9l-5 3v-3H3z M7 9l3 2-3 2m6 0h4"/></symbol>
+      <symbol id="fs-prompt" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2ZM8 8h8m-8 5h5"/></symbol>
       <symbol id="fs-clients" viewBox="0 0 24 24"><path d="M3 20v-3a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4v3m1-16a3.5 3.5 0 0 1 0 7m1.4 2.4Q22 14 22 18v2"/><circle cx="9" cy="7" r="3.5"/></symbol>
       <symbol id="fs-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
       <symbol id="fs-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
@@ -39,15 +68,16 @@
   <!-- TOP HEADER -->
   <header class="topbar">
     <div class="brand">
-      <svg viewBox="0 0 44 36" width="42" height="36" aria-hidden="true" fill="currentColor">
-        <path d="M2 32 15 4h28l-4 8H21l-2 4h15l-4 8H15l-4 8z"/>
-        <path d="M0 4h10L6 12H0zm19 24h8l-2 4h-8z" opacity=".65"/>
+      <svg viewBox="0 0 42 40" width="40" height="40" aria-hidden="true">
+        <rect x="3" y="4" width="26" height="30" rx="7" fill="#7dd9ac" transform="rotate(-10 16 19)"/>
+        <rect x="11" y="5" width="27" height="32" rx="7" fill="#00764e" transform="rotate(8 24 21)"/>
+        <path d="M17 21h14m-6-6 6 6-6 6" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
       </svg>
-      <span class="brand-title">Fleet<span>Swipe</span></span>
+      <span class="brand-title">Fleet Swipe</span>
     </div>
 
-    <nav class="nav-tabs">
-      <button class="nav-tab active" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe Deck</button>
+    <nav class="nav-tabs" aria-label="Workspace">
+      <button class="nav-tab active" aria-current="page" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe deck</button>
       <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
       <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
       <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
@@ -56,16 +86,16 @@
     <div class="top-controls">
       <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
         <span class="dot"></span>
-        <span id="label-source">DEMO DATA</span>
+        <span id="label-source">Demo data</span>
       </button>
 
       <button id="btn-dryrun-toggle" class="pill pill-safe"
         title="When ON, no real WhatsApp messages or CRM updates are sent">
         <span class="dot"></span>
-        <span id="label-dryrun">DRY RUN: ON</span>
+        <span id="label-dryrun">Dry run on</span>
       </button>
 
-      <button id="btn-quick-prompts" class="btn btn-ghost btn-sm"
+      <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
         title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
       </button>
@@ -78,17 +108,25 @@
           <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
         </span>
       </button>
+
+      <button id="theme-toggle" type="button" class="btn btn-icon" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode">
+        <svg class="glyph theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg>
+        <svg class="glyph theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      </button>
     </div>
   </header>
 
   <!-- MAIN VIEW: SWIPE DECK -->
   <main id="view-deck" class="workspace">
     <!-- LEFT SIDEBAR: CLIENT LIST -->
-    <aside class="sidebar" aria-label="Client queue">
+    <button type="button" id="queue-toggle" class="btn btn-ghost" aria-controls="clients" aria-expanded="false">
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Clients <span id="queue-summary"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
+    </button>
+    <aside id="clients" class="sidebar" aria-label="Client queue">
       <div class="sidebar-head">
         <div class="sidebar-title-row">
           <div>
-            <div class="eyebrow"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Client queue</div>
+            <h2>Clients</h2>
             <div id="slot-label" class="slot-label">Current slot</div>
           </div>
           <button id="btn-refresh-clients" class="btn btn-icon" title="Reload client list" aria-label="Refresh clients"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-rotate"/></svg></button>
@@ -96,7 +134,7 @@
         <progress id="shift-progress" max="1" value="0" aria-label="Clients completed"></progress>
         <label class="search-box">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>
-          <input id="client-search" class="input" type="text" autocomplete="off" aria-label="Find a client" placeholder="Find client" aria-keyshortcuts="/" />
+          <input id="client-search" class="input" type="text" autocomplete="off" aria-label="Find a client" placeholder="Search clients" aria-keyshortcuts="/" />
           <kbd>/</kbd>
         </label>
         <div class="filter-pills">
@@ -108,7 +146,6 @@
       <div id="client-list" class="client-list"></div>
       <footer class="key-guide">
         <div><kbd>J</kbd> <kbd>K</kbd> Browse <kbd>Enter</kbd> Open</div>
-        <div><kbd>E</kbd> Edit <kbd>C</kbd> Copy <kbd>S</kbd> Capture</div>
         <button id="show-keys" class="btn btn-ghost"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
       </footer>
     </aside>
@@ -118,138 +155,129 @@
       <!-- Empty state when nothing selected -->
       <div id="stage-empty" class="shift-home">
         <div class="home-title">
-          <div>
-            <div class="eyebrow terminal-label">Fleet operations</div>
-            <h2>Shift overview<span class="cursor" aria-hidden="true"></span></h2>
-          </div>
-          <div class="shift-meta">
-            <span id="home-slot"></span>
-            <span id="empty-mode-hint" class="muted">Demo + Safe Dry-Run</span>
-          </div>
-        </div>
-        <div class="shift-stats">
-          <div class="metric">
-            <div class="metric-title"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clients"/></svg> Total clients</div>
-            <strong id="shift-total">—</strong>
-          </div>
-          <div class="metric">
-            <div class="metric-title"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg> Pending review</div>
-            <strong id="shift-pending">—</strong>
-          </div>
-          <div class="metric">
-            <div class="metric-title"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-check"/></svg> Completed</div>
-            <strong id="shift-done">—</strong>
-          </div>
+          <h2>Shift overview</h2>
+          <span class="slot-chip"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg><span id="home-slot">Current slot</span></span>
         </div>
         <div class="next-review">
           <div class="truck-art" aria-hidden="true">
-            <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 500 280" fill="none">
-            <defs>
-              <pattern id="fs-road" width="50" height="50" patternUnits="userSpaceOnUse">
-                <path d="M0 50V0H50" stroke="#28ae56" stroke-width="1" opacity=".65"/>
-                <path d="M25 0V50M0 25H50" stroke="#28ae56" stroke-width=".4" opacity=".5"/>
-              </pattern>
-              <pattern id="fs-scan" width="4" height="4" patternUnits="userSpaceOnUse">
-                <path d="M0 2H4" stroke="#70ff85" stroke-width=".5" opacity=".55"/>
-              </pattern>
-              <linearGradient id="fs-glass" x2=".25" y2="1">
-                <stop stop-color="#075326"/><stop offset="1" stop-color="#031409"/>
-              </linearGradient>
-              <linearGradient id="fs-side" x1="0" y1="1" x2="1" y2="0">
-                <stop stop-color="#0f5328"/><stop offset=".55" stop-color="#082d19"/><stop offset="1" stop-color="#03190f"/>
-              </linearGradient>
-              <radialGradient id="fs-pool">
-                <stop stop-color="#36ff61" stop-opacity=".38"/><stop offset="1" stop-color="#11f876" stop-opacity="0"/>
-              </radialGradient>
-              <g id="fs-beacon" stroke="#6bff8e">
-                <circle r="3" fill="#68ff69"/><circle r="7" opacity=".85"/><circle r="12" opacity=".48"/><circle r="19" opacity=".2"/>
+            <svg preserveAspectRatio="xMaxYMax meet" viewBox="0 0 500 280" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" fill="none">
+              <defs>
+                <linearGradient id="fleet-mist"><stop stop-color="var(--hero)"/><stop offset="1" stop-color="var(--hero)" stop-opacity="0"/></linearGradient>
+                <linearGradient id="fleet-white" x2=".8" y2="1"><stop stop-color="var(--cargo,white)"/><stop offset="1" stop-color="var(--cargo-side,#e2f4ee)"/></linearGradient>
+                <linearGradient id="fleet-emerald" x2=".3" y2="1"><stop stop-color="#19b98d"/><stop offset="1" stop-color="#007554"/></linearGradient>
+                <g id="fleet-tyre">
+                  <path fill="#112934" d="M0-22h-11a17 22 0 0 0 0 44H0Z"/>
+                  <ellipse rx="17" ry="22" fill="#253e4b"/>
+                  <ellipse rx="10.5" ry="14" fill="#ccede7"/>
+                  <ellipse rx="6" ry="8.5" fill="#79a6a9"/>
+                  <ellipse cx="1.5" cy="1" rx="3.7" ry="5" fill="#f4fffa"/>
+                </g>
+              </defs>
+              <path fill="var(--sky,#c5e9e3)" d="M0 204C61 190 95 49 198 45c81-4 116 19 196-13C456 8 496 8 530 13v242H0Z"/>
+              <circle cx="394" cy="65" r="39" fill="#ffcc53"/>
+              <path fill="var(--cloud,white)" d="M49 67a10 10 0 0 1 10-10h9a18 18 0 0 1 34-5 13 13 0 0 1 20 8h11a7 7 0 0 1 7 7zm258-33a12 12 0 0 1 14-11 14 14 0 0 1 27 3h7q9 0 9 8zm103 51a11 11 0 0 1 12-10 21 21 0 0 1 40-4 11 11 0 0 1 16 7h13q6 0 6 7Z"/>
+              <path fill="var(--city,#9ed6d4)" d="M64 173v-53h33V91q0-4 4-4h21v50h11V80h16v-9h16v9h9v44h9v-19h60v18h119V98h35v19h25V96h23v6h13v35h22v-34h26v91Z"/>
+              <path fill="#effff9" opacity=".7" d="M139 88h23v4h-23zM139 98h23v4h-23zM139 108h23v4h-23zM103 95h5v15h-5zM426 103h4v26h-4zM436 103h4v26h-4z"/>
+              <path fill="var(--hills,#a1e3bf)" d="M0 145q80 5 146-15t135 2q45 15 101-2t118-11v116H0Z"/>
+              <g fill="var(--trees,#58be95)">
+                <rect x="68" y="98" width="36" height="67" rx="18"/>
+                <rect x="425" y="110" width="29" height="49" rx="14"/>
+                <rect x="461" y="67" width="41" height="87" rx="20"/>
               </g>
-              <g id="fs-rim" stroke="#75fc90" stroke-width=".85">
-                <path d="M-17 0a17 17 0 0 0 34 0v-.1l-9 5h-32z" fill="#082912"/>
-                <circle r="17" fill="#021109"/>
-                <circle r="14" stroke-dasharray="1 2" stroke-width="2" opacity=".6"/>
-                <circle r="10.5" fill="url(#fs-glass)"/><circle r="7"/><circle r="2.5" fill="#76f994"/>
-                <path d="M0 3V10M0-3V-10M3 0H10M-3 0H-10M2 2L7 7M-2-2L-7-7M2-2L7-7M-2 2L-7 7"/>
+              <g fill="#229477">
+                <rect x="103" y="118" width="26" height="48" rx="13"/>
+                <rect x="391" y="91" width="36" height="69" rx="18"/>
+                <rect x="449" y="110" width="24" height="48" rx="12"/>
               </g>
-            </defs>
-            <g transform="matrix(1 .48 1 -.43 93 184)">
-              <path fill="url(#fs-road)" d="M-400-300H500V600H-400z"/>
-              <path fill="#097138" opacity=".2" d="M-22-300H130V500H-22z"/>
-              <g stroke="#58f780">
-                <path d="M-20-300V450M130-300V450" stroke-width="1.5" opacity=".55"/>
-                <path d="M-25-300V450M135-300V450M-80-300V450M180-300V450" opacity=".32"/>
-                <path d="M55-300V450" stroke-width="2" stroke-dasharray="18 12" opacity=".5"/>
-                <path d="M-18-140V140L-52 174V295L-130 373" stroke-width="2"/>
-                <path d="M134 85V232L165 263V420" stroke-width="1.6" opacity=".85"/>
-                <path d="M-18 39V-50M134 75V178M-53 165V198" stroke-width="5" opacity=".15"/>
+              <path stroke="#146751" stroke-linecap="round" stroke-width="3" d="M86 130v43m0-24-8-7m38 4v23m293-47v41m0-26 7-8m23 9v25m42-53v53m0-35 9-10"/>
+              <path fill="var(--grass,#83d2a0)" d="M0 168q113 7 297-4t203-11v99H0Z"/>
+              <path fill="var(--road,#afcccf)" d="M0 281v-63Q277 148 500 152v129Z"/>
+              <path stroke="var(--markings,white)" stroke-width="3" d="M0 228q233-70 500-72"/>
+              <path stroke="var(--markings,white)" stroke-width="5" d="M69 248l45-13m238-50 39-6m22-3 24-3m17-2 28-3"/>
+              <path fill="var(--hero)" d="M48 280q245-60 452-63v63Z"/>
+              <path stroke="var(--markings,white)" stroke-width="4" d="M10 277q210-63 490-65"/>
+              <path fill="url(#fleet-mist)" d="M0 0h135v280H0Z"/>
+              <path fill="var(--truck-shadow,#749eaa)" opacity=".8" d="M126 202 299 149l100 19-179 67q-11 5-24 2l-76-21q-22-7 6-14Z"/>
+              <!-- Chassis and far wheels -->
+              <ellipse cx="141" cy="198" rx="18" ry="22" fill="#112e39"/>
+              <path d="M168 176 369 120v45l-163 57Z" fill="#10333c"/>
+              <!-- Cargo body -->
+              <path fill="#86c2b7" d="m161 79 106 16v100l-106-19Z"/>
+              <path fill="#fff" d="m161 79 131-26 99 11v3L267 97Z"/>
+              <path fill="url(#fleet-white)" d="m267 95 124-31v88l-124 43Z"/>
+              <path fill="#007554" d="m267 184 124-41v10l-124 43Z"/>
+              <path fill="#064d42" d="m267 194 124-43v6l-124 44Z"/>
+              <path fill="#bbdfd6" d="m383 71 3-1v71l-3 1Z"/>
+              <path fill="#ff9360" d="m385 145 6-2v10l-6 2Z"/>
+              <g transform="matrix(1 -.29 0 1 319 120)">
+                <path fill="#007554" d="M-20 20-4-18h38l-5 11H4L1 0h19l-5 10H-3l-5 10Z"/>
+                <path fill="#48c398" d="M-24-18h13l-5 11h-8zM1 14h12l-3 6H-2Z"/>
               </g>
-            </g>
-            <ellipse cx="260" cy="145" rx="224" ry="130" fill="url(#fs-pool)"/>
-            <use href="#fs-beacon" x="215" y="115.2"/>
-            <use href="#fs-beacon" x="459" y="148.5"/>
-            <use href="#fs-beacon" x="49" y="186.6"/>
-            <g transform="translate(23,32) scale(.89)" stroke-linejoin="round" stroke-linecap="round" stroke="#66ff8b">
-              <path d="M96 186 201 236 414 145 306 97Z" fill="#010d06" stroke-width="0"/>
-              <path d="M68 197 202 261 437 160 301 95Z" opacity=".5" stroke-dasharray="5 5"/>
-              <path d="M94 185 201 236 409 146" stroke-width="7" opacity=".15"/>
-              <g transform="matrix(1 -.43 0 -1 93 184)">
-                <use href="#fs-rim" x="35" y="16"/><use href="#fs-rim" x="167" y="16"/>
-              </g>
-              <g transform="matrix(1 -.43 0 -1 200 235.36)">
-                <use href="#fs-rim" x="34" y="16"/><use href="#fs-rim" x="168" y="16"/>
-                <path d="M0 16V49L9 58 34 98Q37 105 48 105H201Q208 105 208 97V21L200 14H189C187 44 150 44 147 14H55C53 44 16 44 13 14Z" fill="url(#fs-side)" stroke-width="1.5"/>
-                <path d="M9 58H203M3 39H206M77 102V17M201 100V24M47 101H202M58 18H144M5 23Q5 30 13 35M57 25H144M63 22H137" opacity=".55"/>
-                <path d="M8 18C11 49 57 49 60 18M143 18C146 49 193 49 195 18"/>
-                <path d="M12 58 38 97H69V58Z" fill="#04130c"/>
-                <path d="M24 61 44 93H65V61Z" fill="url(#fs-glass)"/>
-                <path d="M22 61 42 93H65V61Z" fill="url(#fs-scan)"/>
-                <path d="M21 59 22 38M43 58V38M69 58V25M64 50H56M13 39V47L23 49V42Z"/>
-                <path d="M80 31V96H195V31H188M145 31H80M86 35V90H189V41H88" stroke-width=".7" opacity=".8"/>
-                <path d="M86 44H189V90H86Z" fill="url(#fs-scan)"/>
-                <path d="M93 44V90M115 44V90M137 44V90M159 44V90M181 44V90M86 52H189M86 64H189M86 76H189" opacity=".5" stroke-width=".65"/>
-                <path d="M117 55 131 79H142L128 55ZM134 55 148 79H159L145 55Z" fill="#68ff8b"/>
-                <path d="M205 29V65M194 25H202M56 53H64M3 45H13" stroke-width="3" stroke="#9aff96"/>
-                <path d="M103 35H115M175 95H187M88 21H98M124 21H134"/>
-                <path d="M16 55 8 59 9 69 18 68 20 60Z" fill="#0c3020"/>
-              </g>
-              <g transform="matrix(1 .48 0 -1 93 184)">
-                <path d="M0 16V49L107 49V16L100 13H7Z" fill="#092a15" stroke-width="1.45"/>
-                <path d="M0 39H107M0 23H107M0 19H107M13 47V24M94 47V24" opacity=".7"/>
-                <path d="M4 45H28L36 38H8ZM103 45H79L71 38H99Z" fill="#bbffb4"/>
-                <path d="M18 34H89L83 24H24Z" fill="#021405"/>
-                <path d="M20 31H87M21 28H86M39 45H68L63 38H44Z"/>
-                <path d="M42 28H66V22H42Z" fill="#81ff9b"/>
-                <path d="M6 30H14V26H6ZM101 30H93V26H101Z" fill="#58ff81"/>
-              </g>
-              <path d="M93 135 102 122 209 173.36 200 186.36Z" fill="#1c7430"/>
-              <path d="M93 135 102 122 209 173.36 200 186.36Z" fill="url(#fs-scan)"/>
-              <path d="M102 122 127 71.4 234 122.74 209 173.36Z" fill="url(#fs-glass)" stroke-width="1.5"/>
-              <path d="M102 122 127 71.4 234 122.74 209 173.36Z" fill="url(#fs-scan)"/>
-              <path d="M109 120 130 78 227 125 206 167Z" stroke-width=".75"/>
-              <path d="M116 120 134 128M178 149 196 157M158 143 179 101" opacity=".65"/>
-              <path d="M127 71.4 141 58.36 294 -7.43 308 -1.43 401 43.2 248 109.72 234 122.74Z" fill="#124322" stroke-width="1.3"/>
-              <path d="M141 58.36 248 109.72 401 43.2 294 -7.43Z" fill="url(#fs-scan)"/>
-              <path d="M153 58 293-2 389 43 249 104Z M169 61 299 5M190 71 320 15M211 81 341 25M232 91 362 35M178 47 273 93M210 33 305 79M242 19 337 65M274 5 369 51" stroke-width=".75" opacity=".7"/>
-              <path d="M127 71.4 141 58.36 248 109.72 234 122.74Z" fill="#216334"/>
-              <path d="M134 70 233 117" stroke-width="2"/>
-            </g>
+              <path fill="#396a75" d="m267 204 50-18v12l-50 18Z"/>
+              <path fill="#729fa8" d="m274 210 37-13v2l-37 13Z"/>
+              <use href="#fleet-tyre" transform="translate(351 173) skewY(-11) scale(.91)"/>
+              <!-- Cab -->
+              <path fill="#2dc49a" d="m144 118 19-22q4-5 13-4l65 8q17 2 22 15l-68 26Z"/>
+              <path fill="#81e9c9" d="m153 108 10-12q4-5 13-4l65 8 6 2-27 9Z"/>
+              <path fill="url(#fleet-emerald)" d="M119 178q0-4 2-9l14-46q3-13 16-12l63 8q9 2 7 12l-14 52-2 44-79-16q-7-2-7-9Z"/>
+              <path fill="#00644b" d="m205 180 13-51q1-7-6-10l39-10q12-2 12 10v85l-58 23Z"/>
+              <path fill="#103d46" d="M128 169q-3 0-2-5l12-37q1-4 5-4l62 8q5 1 4 5l-10 39q-1 5-5 4Z"/>
+              <path fill="#26616d" d="m129 162 10-34q1-2 4-2l58 8-38 32Z"/>
+              <path fill="#458490" d="m136 159 8-30 17 2-8 31Z"/>
+              <path fill="#0d303a" d="m214 173 11-40q1-5 6-6l18-5q5-1 5 3v37q0 3-5 5l-30 10q-6 2-5-4Z"/>
+              <path fill="#2e6672" d="m222 166 8-33 18-5-8 32Z"/>
+              <path fill="#109d79" d="m214 183 42-14v26q-13-17-31 3l-11 3Z"/>
+              <path stroke="#103d46" stroke-width="3.5" stroke-linecap="round" d="m245 178 6-2m-43-25 13 1m-89-10-10-1"/>
+              <rect x="114" y="132" width="10" height="20" rx="4" fill="#153440"/>
+              <rect x="209" y="141" width="12" height="22" rx="4" fill="#153440"/>
+              <path fill="#0e333c" d="m129 178 66 11-5 16-56-11Z"/>
+              <path stroke="#52878c" stroke-width="2" d="m132 183 60 10m-58-5 57 10"/>
+              <path fill="#ffda76" d="m119 183 11 3 6 11-17-4zm74 13 12-3v14l-17-3Z"/>
+              <path fill="#fff" d="m119 184 11 2 4 7-15-3zm74 12 12-3v9l-15-3Z"/>
+              <path fill="#144555" d="m117 199 89 16v13l-84-17q-5-1-5-6Z"/>
+              <path fill="#ffcb4d" d="m151 202 20 4v7l-20-4Z"/>
+              <use href="#fleet-tyre" transform="translate(236 215) skewY(-10)"/>
             </svg>
           </div>
           <div class="review-content">
-            <div class="eyebrow" id="next-label">Client review</div>
+            <div class="up-next" id="next-label">Client review</div>
             <h3 id="next-client">Choose a client</h3>
             <p class="muted" id="next-info">Use the queue to start a review.</p>
-            <button class="btn btn-primary" id="open-first" disabled>Open client <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-arrow"/></svg></button>
+            <button class="btn btn-primary" id="open-first" disabled>Review client <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-arrow"/></svg></button>
           </div>
         </div>
-        <div class="shift-completion">
-          <div><span>Shift progress</span><span id="completion-text">—</span></div>
-          <progress id="completion" max="1" value="0" aria-label="Shift progress"></progress>
+        <div class="progress-card">
+          <div class="shift-completion">
+            <div><h3>Shift progress</h3><span id="completion-text">—</span></div>
+            <progress id="completion" max="1" value="0" aria-label="Shift progress"></progress>
+          </div>
+        <div class="shift-stats">
+          <div class="metric">
+            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clients"/></svg></span>
+            <div class="metric-title">Total clients</div>
+            <strong id="shift-total">—</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg></span>
+            <div class="metric-title">Pending review</div>
+            <strong id="shift-pending">—</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-check"/></svg></span>
+            <div class="metric-title">Completed</div>
+            <strong id="shift-done">—</strong>
+          </div>
         </div>
-        <div class="home-help">
-          <span><kbd>/</kbd> Find client</span><span><kbd>J</kbd> <kbd>K</kbd> Browse</span>
-          <span><kbd>Enter</kbd> Open selection</span><span><kbd>?</kbd> All shortcuts</span>
         </div>
+        <div class="home-tools">
+          <h3>Quick actions</h3>
+          <div class="quick-links">
+            <button id="find-client" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>Find client <kbd>/</kbd></button>
+            <button id="home-prompts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg>Message prompts <kbd>P</kbd></button>
+            <button id="home-shortcuts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>Keyboard shortcuts <kbd>?</kbd></button>
+          </div>
+        </div>
+        <p id="empty-mode-hint" class="muted">Demo data · Dry run on</p>
       </div>
 
       <!-- Active Client Workspace -->
@@ -258,69 +286,76 @@
         <div class="client-bar">
           <div>
             <div class="client-title-row">
-              <h1 id="active-client-name" class="terminal-label">—</h1>
+              <h1 id="active-client-name" class="page-title">—</h1>
               <span id="active-client-wa-badge" class="tag">WA: —</span>
               <span id="active-client-mention-badge" class="tag tag-muted">*@Team*</span>
             </div>
             <div id="active-client-sub" class="muted text-xs">—</div>
           </div>
 
-          <div class="mode-switches">
-            <div class="segmented" title="Instant posts immediately on right-swipe; Queue collects them until Done">
-              <button id="mode-instant" class="seg-btn active" data-postmode="instant">Instant Send</button>
-              <button id="mode-queue" class="seg-btn" data-postmode="queue">Queue Mode</button>
-            </div>
-            <div class="segmented" title="Auto uses WhatsApp Web; Manual copies message for you">
-              <button id="wa-auto" class="seg-btn active" data-wamode="auto">WA Auto</button>
-              <button id="wa-manual" class="seg-btn" data-wamode="manual">WA Manual</button>
-            </div>
-            <div class="segmented"
-              title="Confirm First stages text & image in WhatsApp and waits for your confirmation before clicking Send">
-              <button id="wa-confirm-on" class="seg-btn active" data-waconfirm="true">Confirm First</button>
-              <button id="wa-confirm-off" class="seg-btn" data-waconfirm="false">Auto Send</button>
-            </div>
+          <div class="review-actions">
             <button id="btn-refresh-client" aria-label="Refresh client" class="btn btn-ghost"
               title="Refresh live/idle vehicle counts, alerts & timestamp">
               <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-rotate"/></svg><span>Refresh</span>
             </button>
             <button id="btn-toggle-snapshot-view" class="btn btn-ghost hidden"
               title="Open Live Snapshot View & Fleet Summary Screenshot">
-              Snapshot View
+              Snapshots
             </button>
             <button id="btn-done-client" class="btn btn-primary">
-              CRM Review <kbd>D</kbd> <span id="done-summary-pill" class="badge badge-dark">0</span>
+              CRM review <kbd>D</kbd> <span id="done-summary-pill" class="badge badge-dark">0</span>
             </button>
+          </div>
+          <button type="button" id="delivery-toggle" aria-controls="delivery-settings" aria-expanded="false">
+            <span id="delivery-summary">Delivery options</span>
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
+          </button>
+          <div class="mode-switches" id="delivery-settings">
+            <span class="mode-label">Delivery</span>
+            <div class="segmented" title="Instant posts immediately on right-swipe; Queue collects them until Done">
+              <button id="mode-instant" class="seg-btn active" data-postmode="instant">Instant send</button>
+              <button id="mode-queue" class="seg-btn" data-postmode="queue">Queue</button>
+            </div>
+            <div class="segmented" title="Auto uses WhatsApp Web; Manual copies message for you">
+              <button id="wa-auto" class="seg-btn active" data-wamode="auto">WA auto</button>
+              <button id="wa-manual" class="seg-btn" data-wamode="manual">WA manual</button>
+            </div>
+            <div class="segmented"
+              title="Confirm first stages text & image in WhatsApp and waits for your confirmation before clicking Send">
+              <button id="wa-confirm-on" class="seg-btn active" data-waconfirm="true">Confirm first</button>
+              <button id="wa-confirm-off" class="seg-btn" data-waconfirm="false">Auto send</button>
+            </div>
           </div>
         </div>
 
         <!-- Live Fleet Counts Strip -->
         <div id="fleet-strip" class="fleet-strip hidden">
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-active"/></svg> LIVE CHECKED</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-active"/></svg> Live checked</span>
             <span id="stat-live" class="stat-val accent">0 / 0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-play"/></svg> RUNNING</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-play"/></svg> Running</span>
             <span id="stat-running" class="stat-val">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-idle"/></svg> IDLE</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-idle"/></svg> Idle</span>
             <span id="stat-idle" class="stat-val warn">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-stop"/></svg> STOPPED</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-stop"/></svg> Stopped</span>
             <span id="stat-stopped" class="stat-val">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-off"/></svg> OFFLINE</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-off"/></svg> Offline</span>
             <span id="stat-offline" class="stat-val danger">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> LOW NET</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Low signal</span>
             <span id="stat-lownet" class="stat-val">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-camera"/></svg> MISALIGNED</span>
+            <span class="stat-label"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-camera"/></svg> Misaligned</span>
             <span id="stat-misaligned" class="stat-val purple">0</span>
           </div>
         </div>
@@ -328,7 +363,7 @@
         <!-- SUB-PANEL A: UNMAPPED CLIENT -->
         <div id="panel-unmapped" class="card panel hidden">
           <div class="panel-head">
-            <h3>⚠️ Client Not Mapped Yet</h3>
+            <h3>Connect this client</h3>
             <p class="muted">CRM client names can differ from Cautio Monitoring org names and WhatsApp group names. Link
               it once and it saves forever.</p>
           </div>
@@ -362,8 +397,8 @@
         <!-- SUB-PANEL B: ALL OFFLINE -->
         <div id="panel-offline" class="card panel hidden">
           <div class="offline-hero">
-            <div class="offline-badge">ALL VEHICLES OFFLINE</div>
-            <h2>No live vehicles</h2>
+            <div class="offline-badge">All vehicles offline</div>
+            <h2>Review offline update</h2>
             <p class="muted">Review the status screenshot and offline message before opening CRM.</p>
           </div>
           <div
@@ -372,7 +407,7 @@
               <input id="chk-offline-attach-img" type="checkbox" checked />
               <span>Attach Cautio <strong>Vehicle Status</strong> screenshot (recommended)</span>
             </label>
-            <button id="btn-capture-offline-snap" class="btn btn-ghost btn-sm">Capture Vehicle Status</button>
+            <button id="btn-capture-offline-snap" class="btn btn-ghost btn-sm">Capture vehicle status</button>
           </div>
           <div id="offline-snap-status" class="muted text-xs" style="margin-bottom:10px;"></div>
           <div id="offline-snap-wrap" class="card hidden" style="padding:12px;margin-bottom:14px;background:var(--bg);">
@@ -400,8 +435,8 @@
           </div>
           <div class="panel-actions">
             <button id="btn-offline-copy" class="btn btn-ghost">Copy Text</button>
-            <button id="btn-offline-send" class="btn btn-amber">Send Offline Msg & Open CRM</button>
-            <button id="btn-offline-skip" class="btn btn-primary">Skip Msg & Open CRM →</button>
+            <button id="btn-offline-send" class="btn btn-primary">Send &amp; open CRM</button>
+            <button id="btn-offline-skip" class="btn btn-ghost">Skip message &amp; open CRM</button>
           </div>
         </div>
 
@@ -411,12 +446,11 @@
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span id="snapshot-mode-tag" class="tag tag-green">ONLINE • SNAPSHOT VIEW</span>
-                <button id="btn-back-to-deck" class="btn btn-ghost btn-sm hidden">← Back to Alert Deck</button>
-                <button id="btn-show-alerts-filters" class="btn btn-ghost btn-sm">Alert Filters</button>
+                <button id="btn-back-to-deck" class="btn btn-ghost btn-sm hidden">← Back to alerts</button>
+                <button id="btn-show-alerts-filters" class="btn btn-ghost btn-sm">Alert filters</button>
               </div>
-              <h2 id="snapshot-heading">Active Fleet Snapshot View</h2>
-              <p id="snapshot-subtext" class="muted">Captures all live active vehicle snapshots together with Running
-                &amp; Idle vehicle counts in one single screenshot — ready to send to the client.</p>
+              <h2 id="snapshot-heading">Fleet snapshots</h2>
+              <p id="snapshot-subtext" class="muted">Review the camera views and vehicle counts before posting to WhatsApp.</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="segmented" title="Camera channel(s) to load in Snapshot View">
@@ -424,11 +458,11 @@
                 <button class="seg-btn" data-snapch="DMS">DMS</button>
                 <button class="seg-btn" data-snapch="PASSENGER">Passenger</button>
                 <button class="seg-btn" data-snapch="REAR">Rear</button>
-                <button class="seg-btn" data-snapch="ALL">All Cameras</button>
+                <button class="seg-btn" data-snapch="ALL">All cameras</button>
               </div>
               <select id="snap-max-vehicles" class="input input-sm" style="width:auto;"
                 title="How many active vehicles to scan for Snapshot View">
-                <option value="all" selected>All Active (Scan All)</option>
+                <option value="all" selected>All active</option>
                 <option value="4">4 Vehicles</option>
                 <option value="6">6 Vehicles</option>
                 <option value="8">8 Vehicles</option>
@@ -436,9 +470,9 @@
                 <option value="16">16 Vehicles</option>
                 <option value="22">22 Vehicles</option>
               </select>
-              <button id="btn-capture-snapshots" class="btn btn-primary">Capture Live Snapshot View</button>
+              <button id="btn-capture-snapshots" class="btn btn-primary">Capture snapshots</button>
               <button id="btn-capture-offline-list" class="btn btn-ghost"
-                title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">Offline Vehicles</button>
+                title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">Offline vehicles</button>
             </div>
           </div>
 
@@ -481,7 +515,7 @@
             </div>
             <div class="panel-actions">
               <button id="btn-allclear-copy" class="btn btn-ghost">Copy Message</button>
-              <button id="btn-allclear-send" class="btn btn-primary">✓ Post Snapshot View to WA</button>
+              <button id="btn-allclear-send" class="btn btn-primary">Post snapshot to WhatsApp</button>
             </div>
           </div>
         </div>
@@ -511,7 +545,7 @@
               <div class="chip-row">
                 <select id="filter-past-hours" class="input input-sm" style="width:auto;"
                   title="Time range filter matching cautio.ai">
-                  <option value="2" selected>Past 2h (Default)</option>
+                  <option value="2" selected>Past 2h</option>
                   <option value="6">Past 6h</option>
                   <option value="12">Past 12h</option>
                   <option value="24">Past 24h</option>
@@ -522,7 +556,7 @@
                 <button id="filter-unack" class="chip" title="Only show unacknowledged alerts">
                   Unacknowledged</button>
                 <select id="filter-vehicle" class="input input-sm" style="width:auto;" title="Filter by vehicle plate">
-                  <option value="">All Vehicles</option>
+                  <option value="">All vehicles</option>
                 </select>
                 <button id="filter-dedupe" class="chip"
                   title="Keep only 1 alert per vehicle + alert type so repeat alerts do not clutter deck">Hide duplicate
@@ -562,19 +596,19 @@
               <div class="card-body">
                 <div class="meta-grid">
                   <div class="meta-item">
-                    <span class="eyebrow">VEHICLE</span>
+                    <span class="eyebrow">Vehicle</span>
                     <strong id="card-vehicle" class="plate-text">—</strong>
                   </div>
                   <div class="meta-item">
-                    <span class="eyebrow">SPEED</span>
+                    <span class="eyebrow">Speed</span>
                     <strong id="card-speed">—</strong>
                   </div>
                   <div class="meta-item">
-                    <span class="eyebrow">DRIVER</span>
+                    <span class="eyebrow">Driver</span>
                     <strong id="card-driver">—</strong>
                   </div>
                   <div class="meta-item meta-wide">
-                    <span class="eyebrow">LOCATION</span>
+                    <span class="eyebrow">Location</span>
                     <span id="card-location" class="text-sm">—</span>
                   </div>
                 </div>
@@ -617,7 +651,7 @@
                   <button id="btn-flag-misaligned" class="swipe-btn swipe-misalign"
                     title="Flag Misaligned / Blurred / Blocked Camera (Shortcut: M)">
                     <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-camera"/></svg>
-                    <span>Camera Issue <kbd>M</kbd></span>
+                    <span>Camera issue <kbd>M</kbd></span>
                   </button>
 
                   <button id="btn-copy-alert" class="swipe-btn swipe-copy" title="Shortcut: C">
@@ -668,26 +702,25 @@
   <section id="view-mappings" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2 class="terminal-label">Client mapping</h2>
-        <p class="muted">Connects CRM client names to Cautio Monitoring org IDs, WhatsApp group names, and custom
-          @mentions.</p>
+        <h2 class="page-title">Client mapping</h2>
+        <p class="muted">Match CRM clients with monitoring organizations and WhatsApp groups.</p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <input id="inp-import-mappings" type="file" accept=".json,application/json" class="hidden" />
         <button id="btn-import-mappings" class="btn btn-ghost">Import JSON</button>
         <button id="btn-export-mappings" class="btn btn-ghost">Export JSON</button>
-        <button id="btn-add-mapping-row" class="btn btn-primary">+ Add Mapping</button>
+        <button id="btn-add-mapping-row" class="btn btn-primary">+ Add mapping</button>
       </div>
     </div>
     <div class="card">
       <table class="data-table">
         <thead>
           <tr>
-            <th>CRM Client Name</th>
-            <th>Monitoring Org Name</th>
-            <th>Monitoring Org ID</th>
-            <th>WhatsApp Group Name</th>
-            <th>WhatsApp Group Link</th>
+            <th>CRM client</th>
+            <th>Monitoring organization</th>
+            <th>Organization ID</th>
+            <th>WhatsApp group</th>
+            <th>Invite link</th>
             <th>@Mention</th>
             <th>Actions</th>
           </tr>
@@ -701,13 +734,13 @@
   <section id="view-templates" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2 class="terminal-label">Message templates</h2>
+        <h2 class="page-title">Message templates</h2>
         <p class="muted">Saved to <code>config/messages.json</code>. Variables: <code>{mention}</code>,
           <code>{vehicle}</code>, <code>{location}</code>, <code>{speed}</code>, <code>{time}</code>,
           <code>{date}</code>, <code>{running}</code>, <code>{idle}</code>, <code>{live}</code>, <code>{total}</code>,
           <code>{alert_count}</code></p>
       </div>
-      <button id="btn-save-templates" class="btn btn-primary">Save All Templates</button>
+      <button id="btn-save-templates" class="btn btn-primary">Save all templates</button>
     </div>
     <div class="templates-filter-bar">
       <input id="templates-search" class="input input-sm" type="text" placeholder="Search templates by key or prompt text..." style="max-width:340px;" />
@@ -728,7 +761,7 @@
   <section id="view-outbox" class="subpage hidden">
     <div class="subpage-head">
       <div>
-        <h2 class="terminal-label">Outbox history</h2>
+        <h2 class="page-title">Outbox history</h2>
         <p class="muted">Every WhatsApp post and CRM payload executed or simulated is logged here for inspection.</p>
       </div>
       <div class="panel-actions">
@@ -744,7 +777,7 @@
     <div class="modal modal-lg">
       <div class="modal-head">
         <h3>Platform Connections (Step-by-Step Setup)</h3>
-        <button class="btn btn-icon close-modal" data-close="modal-connections">✕</button>
+        <button class="btn btn-icon close-modal" data-close="modal-connections" aria-label="Close">✕</button>
       </div>
       <div
         style="padding:10px 20px;border-bottom:1px solid var(--border);background:var(--surface-2);display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -833,21 +866,21 @@
     <div class="modal">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">FINAL REVIEW BEFORE SAVING</div>
-          <h3 id="crm-review-title">BABA travels</h3>
+          <div class="eyebrow">CRM review</div>
+          <h3 id="crm-review-title">Client</h3>
         </div>
-        <button class="btn btn-icon close-modal" data-close="modal-crm-review">✕</button>
+        <button class="btn btn-icon close-modal" data-close="modal-crm-review" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div id="crm-queue-warning" class="alert-box hidden"></div>
 
         <div class="form-grid">
           <div class="field">
-            <label>Live Vehicles Checked (Running + Idle)</label>
+            <label>Live vehicles (running + idle)</label>
             <input id="crm-inp-live" class="input" type="number" min="0" />
           </div>
           <div class="field">
-            <label>CRM Status</label>
+            <label>CRM status</label>
             <select id="crm-inp-status" class="input">
               <option value="Updated">Updated</option>
               <option value="No Misalignment">No Misalignment</option>
@@ -856,11 +889,11 @@
             </select>
           </div>
           <div class="field">
-            <label>Alert Count</label>
+            <label>Alert count</label>
             <input id="crm-inp-alerts" class="input" type="number" min="0" />
           </div>
           <div class="field">
-            <label>Misaligned Vehicles (comma separated)</label>
+            <label>Misaligned vehicles (comma separated)</label>
             <input id="crm-inp-misaligned" class="input" type="text" placeholder="e.g. BR06PH3949, MH31FC5706" />
             <div id="crm-misalign-breakdown" class="muted text-xs hidden" style="margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
           </div>
@@ -872,7 +905,7 @@
             </select>
           </div>
           <div class="field">
-            <label>Fatigue Count</label>
+            <label>Fatigue count</label>
             <input id="crm-inp-fatigue-count" class="input" type="number" min="0" />
           </div>
           <div class="field field-full">
@@ -884,7 +917,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost close-modal" data-close="modal-crm-review">Back</button>
-        <button id="btn-crm-confirm-save" class="btn btn-primary">Simulate CRM Save (Dry Run)</button>
+        <button id="btn-crm-confirm-save" class="btn btn-primary">Simulate CRM save</button>
       </div>
     </div>
   </div>
@@ -894,10 +927,10 @@
     <div class="modal" style="max-width:590px;">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">3-TYPE CAMERA ISSUE REPORTING</div>
+          <div class="eyebrow">Camera review</div>
           <h3>⚠️ Flag Camera Issue</h3>
         </div>
-        <button class="btn btn-icon close-modal" data-close="modal-misalign">✕</button>
+        <button class="btn btn-icon close-modal" data-close="modal-misalign" aria-label="Close">✕</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <p class="muted text-sm">Vehicle <strong id="misalign-veh-label" class="plate-text">—</strong> will be added to CRM
@@ -906,9 +939,9 @@
         <div class="field">
           <label>1. Misalignment Type</label>
           <div id="misalign-type-pills" class="issue-type-grid">
-            <button type="button" class="issue-type-btn active" data-mtype="misaligned">Camera Misaligned</button>
-            <button type="button" class="issue-type-btn" data-mtype="blurred">Camera Blurred</button>
-            <button type="button" class="issue-type-btn" data-mtype="blocked">Camera Blocked</button>
+            <button type="button" class="issue-type-btn active" data-mtype="misaligned">Misaligned</button>
+            <button type="button" class="issue-type-btn" data-mtype="blurred">Blurred</button>
+            <button type="button" class="issue-type-btn" data-mtype="blocked">Blocked</button>
           </div>
         </div>
 
@@ -937,8 +970,8 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button id="btn-misalign-flag-only" class="btn btn-ghost">Flag Only (No WA)</button>
-        <button id="btn-misalign-post" class="btn btn-amber">Flag &amp; Post/Queue to WA</button>
+        <button id="btn-misalign-flag-only" class="btn btn-ghost">Flag only</button>
+        <button id="btn-misalign-post" class="btn btn-primary">Flag &amp; post or queue</button>
       </div>
     </div>
   </div>
@@ -948,10 +981,10 @@
     <div class="modal modal-lg">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">READY-TO-PASTE CLIENT PROMPTS</div>
+          <div class="eyebrow">Message library</div>
           <h3>Sheet Prompts Library</h3>
         </div>
-        <button class="btn btn-icon close-modal" data-close="modal-prompts">✕</button>
+        <button class="btn btn-icon close-modal" data-close="modal-prompts" aria-label="Close">✕</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <div class="prompts-controls-grid">
@@ -990,10 +1023,10 @@
     <div class="modal modal-sm">
       <div class="modal-head">
         <div>
-          <div class="eyebrow">STAGED IN WHATSAPP WEB</div>
+          <div class="eyebrow">Staged in WhatsApp Web</div>
           <h3>Confirm &amp; Send Alert</h3>
         </div>
-        <button id="btn-wa-confirm-close" class="btn btn-icon">✕</button>
+        <button id="btn-wa-confirm-close" class="btn btn-icon" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div id="wa-confirm-status" class="alert-box">Ready in Chrome WhatsApp Web — inspect preview, then confirm.
@@ -1012,8 +1045,8 @@
       </div>
       <div class="modal-foot" style="flex-wrap:wrap;">
         <button id="btn-wa-confirm-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-wa-confirm-manual" class="btn btn-amber">✓ Already Sent in WA</button>
-        <button id="btn-wa-confirm-send" class="btn btn-primary">Confirm &amp; Send Now</button>
+        <button id="btn-wa-confirm-manual" class="btn btn-ghost">Already sent in WhatsApp</button>
+        <button id="btn-wa-confirm-send" class="btn btn-primary">Confirm &amp; send</button>
       </div>
     </div>
   </div>
@@ -1047,7 +1080,7 @@
     <p>Post or queue <kbd>→</kbd></p>
     <p>Choose template <span><kbd>1–8</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></span></p>
     <p>Camera issue / Switch media / Reset text <span><kbd>M</kbd> <kbd>V</kbd> <kbd>R</kbd></span></p>
-    <div class="key-warning">In Instant Send mode, → can send immediately. Check your confirmation settings first.</div>
+    <div class="key-warning">In Instant send mode, → can send immediately. Check your confirmation settings first.</div>
   </dialog>
   <script src="/static/app.js"></script>
 </body>

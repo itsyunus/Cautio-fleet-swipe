@@ -781,9 +781,9 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   const hasMedia = (postParams.images || []).length > 0;
   const isVideo = postParams.media_kind === "video" || (hasMedia && isVideoMediaUrl(postParams.images[0]));
   if (stageRes.send_button_found === false) {
-    statusEl.textContent = `Staged in '${targetName}' — preview opened, click Send inside WhatsApp if button isn't detected automatically, then click 'Already Sent in WA'.`;
+    statusEl.textContent = `Staged in '${targetName}' — preview opened, click Send inside WhatsApp if button isn't detected automatically, then click 'Already sent in WhatsApp'.`;
   } else {
-    statusEl.textContent = `Ready in '${targetName}' — text pasted & ${hasMedia ? (isVideo ? "video attached" : "image attached") : "ready"}. Inspect WhatsApp Web, then click Confirm & Send Now.`;
+    statusEl.textContent = `Ready in '${targetName}' — text pasted & ${hasMedia ? (isVideo ? "video attached" : "image attached") : "ready"}. Inspect WhatsApp Web, then choose Confirm & send.`;
   }
 
   const imgWrap = $("wa-confirm-img-wrap");
@@ -817,7 +817,7 @@ function openWaConfirmModal(postParams, stageRes, onCompleted) {
   }
   $("wa-confirm-caption").value = postParams.message || "";
   $("btn-wa-confirm-send").disabled = false;
-  $("btn-wa-confirm-send").textContent = "Confirm & Send Now";
+  $("btn-wa-confirm-send").textContent = "Confirm & send";
   $("modal-wa-confirm").classList.remove("hidden");
   $("btn-wa-confirm-send").focus({ preventScroll: true });
 }
@@ -1032,9 +1032,7 @@ async function refreshHealth() {
     if (state.bridgeAvailable) {
       const box = $("crm-bridge-box");
       if (box) {
-        box.style.borderColor = "rgba(34,197,94,0.45)";
-        box.style.background = "rgba(34,197,94,0.12)";
-        box.style.color = "#86efac";
+        box.classList.add("connected");
         box.innerHTML = "<strong>Chrome Bridge Active:</strong> Cross-profile CRM & WhatsApp bridging ready (or paste <code>cautio_token</code> below).";
       }
       const curWaVer = state.connections?.whatsapp?.wa_ver || "";
@@ -1065,14 +1063,17 @@ function renderTopControls() {
   const isDemo = state.settings.data_source === "demo";
   const srcBtn = $("btn-source-toggle");
   srcBtn.className = `pill ${isDemo ? "pill-demo" : "pill-live"}`;
-  $("label-source").textContent = isDemo ? "DEMO DATA" : "LIVE PLATFORMS";
+  $("label-source").textContent = isDemo ? "Demo data" : "Live data";
 
   const dry = !!state.settings.dry_run;
   const dryBtn = $("btn-dryrun-toggle");
   dryBtn.className = `pill ${dry ? "pill-safe" : "pill-danger"}`;
-  $("label-dryrun").textContent = dry ? "DRY RUN: ON (SAFE)" : "LIVE WRITES: ON";
+  $("label-dryrun").textContent = dry ? "Dry run on" : "Live writes on";
 
-  $("empty-mode-hint").textContent = `${isDemo ? "Sandbox Demo" : "Live Platforms"} + ${dry ? "Safe Dry-Run" : "LIVE WRITES"}`;
+  $("empty-mode-hint").textContent = dry
+    ? "Dry run is on. Messages and CRM updates are simulated."
+    : "Live writes are on. Messages and CRM updates will be sent.";
+  $("empty-mode-hint").classList.toggle("live-warning", !dry);
 
   // Post mode, WA mode & Confirm toggle
   document.querySelectorAll("[data-postmode]").forEach((b) => {
@@ -1085,6 +1086,11 @@ function renderTopControls() {
     b.classList.toggle("active", (b.dataset.waconfirm === "true") === (state.settings.wa_confirm_mode !== false));
   });
 
+  document.querySelectorAll("#delivery-settings button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.classList.contains("active")));
+  });
+  $("delivery-summary").textContent = [...document.querySelectorAll("#delivery-settings .active")]
+    .map(button => button.textContent.trim()).join(" · ");
   updatePostButtonLabel();
 }
 
@@ -1202,11 +1208,19 @@ function formatSlot(hour) {
   return `${h12}:00 ${ampm} slot`;
 }
 
+function setQueueOpen(open) {
+  $("queue-toggle").setAttribute("aria-expanded", String(open && matchMedia("(max-width: 800px)").matches));
+}
+
 function renderClientList() {
   const search = state.clientSearch.trim().toLowerCase();
   const pending = state.clients.filter((c) => !c.status);
   const done = state.clients.filter((c) => !!c.status);
 
+  $("queue-summary").textContent = pending.length + " pending";
+  document.querySelectorAll(".filter-pill").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.filter === state.clientFilter));
+  });
   $("count-pending").textContent = pending.length;
   $("count-done").textContent = done.length;
   $("count-all").textContent = state.clients.length;
@@ -1243,11 +1257,14 @@ function renderClientList() {
     return;
   }
 
-  filtered.forEach((c, index) => {
+  filtered.forEach((c) => {
     const div = document.createElement("button");
     div.type = "button";
     div.setAttribute("aria-current", String(state.activeClient === c.client));
     div.className = `client-item ${state.activeClient === c.client ? "active" : ""}`;
+    const name = String(c.client || "").trim();
+    const initials = name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase() || "?";
+    const tone = Array.from(name).reduce((n, ch) => n + ch.codePointAt(0), 0) % 6;
     const uClass = `u-${escapeAttr(c.urgency || "yellow")}`;
     const statusPill = c.status
       ? `<span class="tag tag-green">${escapeHtml(c.status)}</span>`
@@ -1256,25 +1273,25 @@ function renderClientList() {
         : `<span class="tag tag-amber">Unmapped</span>`;
 
     div.innerHTML = `
-      <span class="client-index" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>
+      <span class="avatar tone-${tone}" aria-hidden="true">${escapeHtml(initials)}<span class="urgency-dot ${uClass}"></span></span>
       <div class="client-item-top">
         <span class="client-item-name">
-          <span class="urgency-dot ${uClass}"></span>
           <span>${escapeHtml(c.client)}</span>
         </span>
         ${statusPill}
       </div>
       <div class="client-item-meta">
         <span>${escapeHtml(c.lastUpdated || (c.status ? "Done" : "Pending"))}</span>
-        <span>${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
+        <span title="${escapeAttr(c.mapping?.whatsapp_group || "")}">${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
       </div>
     `;
     div.onclick = () => {
       if (state.queue.length && !window.confirm("Opening this client clears queued posts. Continue?")) return;
+      setQueueOpen(false);
       selectClient(c.client);
       const stage = document.querySelector(".stage");
       stage.focus({ preventScroll: true });
-      if (matchMedia("(max-width: 760px)").matches) stage.scrollIntoView();
+      stage.scrollTop = 0;
     };
     list.appendChild(div);
   });
@@ -1327,6 +1344,10 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
   $("stage-empty").classList.add("hidden");
   $("stage-active").classList.remove("hidden");
   $("active-client-name").textContent = clientName;
+  // The destination and review counts belong to the previous client until this overview loads.
+  $("active-client-wa-badge").textContent = "";
+  $("active-client-mention-badge").textContent = "";
+  $("done-summary-pill").textContent = "";
   $("active-client-sub").textContent = "Loading live vehicle status & AI alerts...";
 
   hideAllPanels();
@@ -1356,11 +1377,11 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     }
 
     const m = data.mapping || {};
-    $("active-client-wa-badge").textContent = `WA: ${m.whatsapp_group || m.whatsapp_link || "Not set"}`;
+    $("active-client-wa-badge").textContent = `WhatsApp · ${m.whatsapp_group || m.whatsapp_link || "Not set"}`;
     $("active-client-mention-badge").textContent = ensureBoldTeamMention(m.mention || "*@Team*");
 
     const st = data.live_status;
-    $("active-client-sub").textContent = `Org: ${m.monitoring_org_name || clientName} • ${data.alerts.length} alert(s) fetched`;
+    $("active-client-sub").textContent = `${m.monitoring_org_name || clientName} · ${data.alerts.length} ${data.alerts.length === 1 ? "alert" : "alerts"}`;
     renderFleetStrip(st);
     populateVehicleFilterDropdown();
     syncAlertFilterControls();
@@ -1369,7 +1390,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     const toggleSnapBtn = $("btn-toggle-snapshot-view");
     if (toggleSnapBtn) {
       toggleSnapBtn.classList.toggle("hidden", isZeroLiveOffline);
-      toggleSnapBtn.textContent = "Snapshot View";
+      toggleSnapBtn.textContent = "Snapshots";
     }
 
     if (isZeroLiveOffline) {
@@ -1488,7 +1509,7 @@ function renderFleetStrip(st) {
 
 function updateDonePill() {
   const totalActed = state.postedCount + state.queue.length;
-  $("done-summary-pill").textContent = `${totalActed} act · ${state.misalignedVehicles.size} mis`;
+  $("done-summary-pill").textContent = `${totalActed} ${totalActed === 1 ? "action" : "actions"} · ${state.misalignedVehicles.size} flagged`;
   $("stat-misaligned").textContent = state.misalignedVehicles.size;
   renderQueueDrawer();
 }
@@ -1586,7 +1607,7 @@ function renderOfflineSnapshotBox() {
   }
   if (state.offlineSnapshotError) {
     if (statusEl) {
-      statusEl.innerHTML = `<span style="color:#fca5a5;">⚠ Status screenshot not captured: ${escapeHtml(state.offlineSnapshotError)}</span> <button id="btn-retry-offline-snap" class="btn btn-amber btn-sm" style="margin-left:8px;">↻ Retry</button>`;
+      statusEl.innerHTML = `<span style="color:var(--red);">⚠ Status screenshot not captured: ${escapeHtml(state.offlineSnapshotError)}</span> <button id="btn-retry-offline-snap" class="btn btn-amber btn-sm" style="margin-left:8px;">↻ Retry</button>`;
       const retryBtn = $("btn-retry-offline-snap");
       if (retryBtn) retryBtn.onclick = captureOfflineStatusScreenshot;
     }
@@ -1654,13 +1675,13 @@ function renderSnapshotPanel(data, { autoCapture = false } = {}) {
   const alertCount = (data.alerts || []).length;
   $("btn-back-to-deck")?.classList.toggle("hidden", alertCount === 0);
   if ($("btn-toggle-snapshot-view")) {
-    $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alert Deck" : "Snapshot View";
+    $("btn-toggle-snapshot-view").textContent = alertCount > 0 ? "← Alerts" : "Snapshots";
   }
 
   updateSnapshotBannerCount();
   $("snapshot-heading").textContent = alertCount > 0
-    ? "Active Fleet Snapshot View (With Running / Idle Counts)"
-    : "All Clear Check — Active Fleet Snapshot View";
+    ? "Fleet snapshots"
+    : "All-clear review";
 
   const key = alertCount > 0 ? "alerts_summary" : "all_clear";
   document.querySelectorAll("#snap-prompt-pills .tmpl-chip").forEach((b) => {
@@ -1881,7 +1902,7 @@ async function captureLiveSnapshotView(mode = "live") {
   if (btn) {
     btn.disabled = true;
     btn.textContent = isOfflineList
-      ? "Capture Live Snapshot View"
+      ? "Capture snapshots"
       : `Scanning ${state.snapshotChannel === "ALL" ? "All Cameras" : state.snapshotChannel}...`;
   }
   if (offBtn) {
@@ -1998,7 +2019,7 @@ async function captureLiveSnapshotView(mode = "live") {
       state.snapshotJobId = null;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "Capture Live Snapshot View";
+        btn.textContent = "Capture snapshots";
       }
       if (offBtn) {
         offBtn.disabled = false;
@@ -2088,7 +2109,7 @@ function renderSnapshotGrid() {
         state.snapshotJobId = null;
         if (jid) api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: jid, cancel: true }) }).catch(() => {});
         const capBtn = $("btn-capture-snapshots");
-        if (capBtn) { capBtn.disabled = false; capBtn.textContent = "Capture Live Snapshot View"; }
+        if (capBtn) { capBtn.disabled = false; capBtn.textContent = "Capture snapshots"; }
         renderSnapshotGrid();
         toast("Snapshot scan cancelled");
       };
@@ -2098,15 +2119,15 @@ function renderSnapshotGrid() {
   if (state.snapshotError) {
     const isConnErr = /connecting|0\/\d+ camera/i.test(state.snapshotError);
     const prefix = isConnErr ? "Cannot save/post while cameras are still Connecting:" : "Snapshot View error:";
-    grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:#fca5a5;"><strong>${prefix}</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
+    grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:var(--red);"><strong>${prefix}</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
     const retryBtn = $("btn-retry-snap-inline");
     if (retryBtn) retryBtn.onclick = () => captureLiveSnapshotView("live");
     return;
   }
   if (!state.snapshots.length && !state.snapshotComposite) {
     const emptyMsg = state.allCapturedSnapshots.length > 0
-      ? `All ${state.allCapturedSnapshots.length} captured feeds were removed — click <strong>↺ Restore All</strong> above or <strong>Capture Live Snapshot View</strong>.`
-      : `Click <strong>Capture Live Snapshot View</strong> above to scan all active vehicles and stitch live feeds.`;
+      ? `All ${state.allCapturedSnapshots.length} captured feeds were removed — click <strong>↺ Restore All</strong> above or <strong>Capture snapshots</strong>.`
+      : `Click <strong>Capture snapshots</strong> above to scan all active vehicles and stitch live feeds.`;
     grid.innerHTML = `<div class="muted text-sm" style="grid-column:1/-1;padding:18px;border:1px dashed var(--border);border-radius:10px;text-align:center;">${emptyMsg}</div>`;
     return;
   }
@@ -2255,10 +2276,10 @@ function updateCardMediaPill(imgs, vids) {
   pill.classList.remove("hidden");
   if (state.selectedMediaKind === "video" && vids.length) {
     pill.textContent = imgs.length ? "🎬 Sending Video (V)" : "🎬 Sending Video";
-    pill.style.background = "rgba(22, 163, 74, 0.88)";
+    pill.style.background = "#006344";
   } else {
     pill.textContent = vids.length ? "📷 Sending Photo (V)" : "📷 Sending Photo";
-    pill.style.background = "rgba(17, 24, 39, 0.82)";
+    pill.style.background = "var(--overlay)";
   }
 }
 
@@ -3033,8 +3054,8 @@ function openCrmReviewModal() {
   }
 
   $("btn-crm-confirm-save").textContent = state.settings.dry_run
-    ? "Simulate CRM Save (Dry Run)"
-    : "Confirm & Save Live to CRM";
+    ? "Simulate CRM save"
+    : "Confirm & save live to CRM";
 
   $("modal-crm-review").classList.remove("hidden");
   $("crm-review-title").tabIndex = -1;
@@ -3153,7 +3174,7 @@ async function submitCrmSave() {
     state.crmSaving = false;
     if (btn) {
       btn.disabled = false;
-      btn.textContent = prevBtnText || "Confirm & Save Live to CRM";
+      btn.textContent = prevBtnText || "Confirm & save live to CRM";
     }
   }
 }
@@ -3164,6 +3185,7 @@ async function loadMappingsTab() {
   const data = await api("/api/mappings");
   const tbody = $("mappings-tbody");
   tbody.innerHTML = "";
+  const headings = tbody.closest("table").querySelectorAll("th");
   Object.entries(data.clients || {}).forEach(([crmName, m]) => {
     const tr = document.createElement("tr");
     tr.innerHTML = `
@@ -3175,9 +3197,14 @@ async function loadMappingsTab() {
       <td><input class="input input-sm m-mention" value="${escapeAttr(ensureBoldTeamMention(m.mention || "*@Team*"))}" /></td>
       <td style="display:flex;gap:6px;">
         <button class="btn btn-primary btn-sm btn-save-row">Save</button>
-        <button class="btn btn-danger btn-sm btn-del-row">✕</button>
+        <button class="btn btn-danger btn-sm btn-del-row" aria-label="Delete mapping">✕</button>
       </td>
     `;
+    tr.querySelectorAll("input").forEach((field, i) => {
+      const title = headings[i].textContent;
+      field.setAttribute("aria-label", title);
+      field.closest("td").dataset.label = title;
+    });
     tr.querySelector(".btn-save-row").onclick = async () => {
       try {
         await api("/api/mappings", {
@@ -3250,7 +3277,7 @@ async function loadTemplatesTab() {
             <strong>${escapeHtml(meta?.label || title)}</strong>
             <code>${escapeHtml(key)}</code>
           </div>
-          <button type="button" class="link-btn btn-copy-raw">📋 Copy</button>
+          <button type="button" class="link-btn btn-copy-raw">Copy</button>
         </div>
         <textarea class="input textarea tmpl-input" data-cat="${category}" data-key="${key}" rows="3">${escapeHtml(val)}</textarea>
       `;
@@ -3349,7 +3376,7 @@ function renderPromptsLibrary() {
         <div class="prompt-item-preview">${escapeHtml(rendered)}</div>
       </div>
       <div class="prompt-item-actions">
-        <button type="button" class="btn btn-ghost btn-sm btn-prompt-copy">📋 Copy</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-prompt-copy">Copy</button>
         <button type="button" class="btn btn-primary btn-sm btn-prompt-send" ${canSendWa ? "" : "disabled title='Select a mapped client first'"}>🚀 ${state.settings.whatsapp_mode === "manual" ? "Copy" : state.settings.post_mode === "queue" ? "Queue WA" : "Stage / Send WA"}</button>
       </div>
     `;
@@ -3462,8 +3489,11 @@ function bindUI() {
   // Nav Tabs
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.onclick = () => {
-      document.querySelectorAll(".nav-tab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
+      document.querySelectorAll(".nav-tab").forEach(b => {
+        b.classList.toggle("active", b === btn);
+        if (b === btn) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
+      });
       const tab = btn.dataset.tab;
       ["deck", "mappings", "templates", "outbox"].forEach((v) => {
         $(`view-${v}`).classList.toggle("hidden", v !== tab);
@@ -3535,6 +3565,20 @@ function bindUI() {
     };
   });
 
+  $("delivery-toggle").onclick = (event) => {
+    const toggle = event.currentTarget;
+    toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+  };
+  const queueButton = $("queue-toggle");
+  queueButton.onclick = () => setQueueOpen(queueButton.getAttribute("aria-expanded") !== "true");
+  function focusClientSearch() {
+    setQueueOpen(true);
+    $("client-search").focus();
+    $("client-search").select();
+  }
+  $("find-client").onclick = focusClientSearch;
+  $("home-prompts").onclick = () => $("btn-quick-prompts").click();
+  $("home-shortcuts").onclick = () => $("show-keys").click();
   $("open-first").onclick = () => $("client-list").querySelector(".client-item")?.click();
   const types = $("alert-types");
   function updateTypeSummary() {
@@ -3648,7 +3692,7 @@ function bindUI() {
     const snapVisible = !$("panel-snapshots").classList.contains("hidden");
     if (snapVisible && (state.overview.alerts || []).length > 0) {
       $("panel-snapshots").classList.add("hidden");
-      $("btn-toggle-snapshot-view").textContent = "Snapshot View";
+      $("btn-toggle-snapshot-view").textContent = "Snapshots";
       renderTinderDeck();
     } else {
       $("panel-tinder").classList.add("hidden");
@@ -3657,7 +3701,7 @@ function bindUI() {
   };
   $("btn-back-to-deck").onclick = () => {
     $("panel-snapshots").classList.add("hidden");
-    if ($("btn-toggle-snapshot-view")) $("btn-toggle-snapshot-view").textContent = "Snapshot View";
+    if ($("btn-toggle-snapshot-view")) $("btn-toggle-snapshot-view").textContent = "Snapshots";
     renderTinderDeck();
   };
   if ($("btn-show-alerts-filters")) {
@@ -4137,12 +4181,12 @@ function bindUI() {
         state.pendingWaConfirm = pending;
         btn.disabled = true;
         btn.textContent = "Already Clicked Send — Check WA";
-        $("wa-confirm-status").textContent = "Send was already triggered in WhatsApp. Check WhatsApp tab and click 'Already Sent Manually' if it went through.";
+        $("wa-confirm-status").textContent = "Send was already triggered in WhatsApp. Check WhatsApp tab and click 'Already sent in WhatsApp' if it went through.";
         toast(msg, "warn");
       } else {
         state.pendingWaConfirm = pending;
         btn.disabled = false;
-        btn.textContent = "Confirm & Send Now";
+        btn.textContent = "Confirm & send";
         toast(msg, "err");
       }
     } finally {
@@ -4406,6 +4450,7 @@ function bindUI() {
       if (focused === search || row) {
         search.value = "";
         search.oninput({ target: search });
+        setQueueOpen(false);
       }
       stage.focus({ preventScroll: true });
       e.preventDefault();
@@ -4426,15 +4471,20 @@ function bindUI() {
       const step = key === "j" || key === "ArrowDown" ? 1 : -1;
       const next = index < 0 ? (step > 0 ? items[0] : items.at(-1)) : items[index + step];
       if (next) {
+        setQueueOpen(true);
         next.focus({ preventScroll: true });
         next.scrollIntoView({ block: "nearest" });
       } else if (row && step < 0) search.focus();
       return;
     }
     if (typing || e.repeat) return;
-    if (key === "/") { e.preventDefault(); search.select(); search.focus(); return; }
+    if (key === "/") { e.preventDefault(); focusClientSearch(); return; }
     if (key === "?") { e.preventDefault(); help.showModal(); return; }
-    if (row || focused.closest("video, audio, .sidebar, #alert-types summary")) return;
+    if (queueButton.getAttribute("aria-expanded") === "true" && visible(queueButton)) {
+      if (key === "Escape") { setQueueOpen(false); $("queue-toggle").focus(); }
+      return;
+    }
+    if (row || focused.closest("video, audio, .sidebar, #alert-types summary, #delivery-toggle, #queue-toggle, #theme-toggle")) return;
     if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
     if (!visible($("stage-active"))) return;
     if (key === "d") {
