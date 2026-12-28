@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fleet Swipe • Cautio</title>
-  <meta name="theme-color" content="#ffffff" />
+  <meta name="theme-color" content="#fffefa" />
   <script>
     // Resolve the theme before paint, independently of the platform connections.
     (() => {
@@ -16,7 +16,7 @@
       function renderTheme() {
         const dark = choice === "dark" || (choice !== "light" && system.matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
-        document.querySelector('meta[name="theme-color"]').content = dark ? "#192320" : "#ffffff";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#1d201f" : "#fffefa";
         const toggle = document.getElementById("theme-toggle");
         if (toggle) {
           toggle.setAttribute("aria-pressed", String(dark));
@@ -175,15 +175,35 @@
           <span id="home-slot" class="slot-chip hidden"></span>
         </div>
         <div class="next-review">
-          <svg aria-hidden="true" class="hills-art" viewBox="0 0 580 170" preserveAspectRatio="none">
-            <circle cx="424" cy="80" r="61" fill="#ffcd64"/>
-            <path fill="#6ab49a" d="M0 122Q64 66 143 90T300 94T440 66T580 28V170H0Z"/>
-            <path fill="#27846e" d="M0 64Q76 38 201 99T432 110T580 67V170H0Z"/>
-            <path fill="#0b5e50" d="M0 124Q88 74 227 113T442 130T580 101V170H0Z"/>
-            <path d="M59 172Q94 137 236 137T332 103T392 79Q340 91 379 109T305 151T220 172Z" fill="#e3f6cf"/>
-            <g fill="#113c37"><path id="pine" d="M0 0l-9 24h5l-10 21h10l-10 16h12v10h4V61h12L4 45h10L4 24h5Z"/>
-            <use href="#pine" transform="translate(42 62)"/><use href="#pine" transform="translate(74 91) scale(.74)"/>
-            <use href="#pine" transform="translate(512 94) scale(.7)"/><use href="#pine" transform="translate(550 37) scale(1.4)"/>
+          <svg aria-hidden="true" class="hills-art" viewBox="0 0 640 156">
+            <defs>
+              <path id="pine" d="M0 0l-10 28h5l-11 22h8l-12 22h18v9h4v-9h18L8 50h8L5 28h5Z"/>
+            </defs>
+            <g class="day-sky">
+              <circle cx="479" cy="64" r="53" fill="var(--sky)"/>
+              <path fill="none" stroke="var(--sky-detail)" stroke-width="2" stroke-linecap="round"
+                d="M321 36q7 0 11 5q4-7 12-8m10-14q5 0 8 4q3-5 9-6m-1 26q5 0 8 4q3-5 9-6"/>
+            </g>
+            <g class="night-sky" fill="var(--sky)">
+              <path d="M483 6a23 23 0 1 0 27 32A26 26 0 0 1 483 6Z"/>
+              <path d="M401 21l2 6 6 2-6 2-2 6-2-6-6-2 6-2zm153-9 1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
+              <circle cx="324" cy="47" r="2"/><circle cx="441" cy="12" r="1.5"/><circle cx="268" cy="24" r="1.5"/>
+            </g>
+            <path fill="var(--ridge)" d="M0 84Q58 83 126 54T284 62T428 66T536 50T640 13V156H0Z"/>
+            <path fill="var(--hill)" d="M0 43C103 50 128 108 250 91S403 64 480 81S565 72 640 56V156H0Z"/>
+            <path fill="var(--meadow)" d="M0 88Q57 59 162 89T386 102T640 36V156H0Z"/>
+            <path fill="var(--forest)" d="M0 80C119 86 183 147 350 119S508 127 640 90V156H0Z"/>
+            <path fill="var(--road)" d="M86 156C156 111 460 134 369 103Q310 82 436 83Q340 84 388 101C502 141 251 126 225 156Z"/>
+            <path fill="none" stroke="var(--forest)" stroke-width="2" stroke-dasharray="24 12"
+              d="M148 156C211 118 476 136 378 102"/>
+            <g fill="var(--pine)">
+              <use href="#pine" transform="translate(25 36) scale(1.25)"/>
+              <use href="#pine" transform="translate(63 78) scale(.65)"/>
+              <use href="#pine" transform="translate(82 96) scale(.42)"/>
+              <use href="#pine" transform="translate(537 76) scale(.65)"/>
+              <use href="#pine" transform="translate(566 51)"/>
+              <use href="#pine" transform="translate(608 14) scale(1.55)"/>
+              <path d="M0 127q40-15 137 10L88 156H0zm640-21q-66 3-174 50h174z"/>
             </g>
           </svg>
           <div class="review-content">
@@ -231,8 +251,10 @@
           <div>
             <div class="client-title-row">
               <h1 id="active-client-name" class="page-title">—</h1>
-              <span id="active-client-wa-badge" class="tag">WA: —</span>
-              <span id="active-client-mention-badge" class="tag tag-muted">*@Team*</span>
+              <div class="client-destination">
+                <span id="active-client-wa-badge" class="tag">WA: —</span>
+                <span id="active-client-mention-badge" class="tag tag-muted">*@Team*</span>
+              </div>
             </div>
             <div id="active-client-sub" class="muted text-xs">—</div>
           </div>
@@ -246,7 +268,7 @@
               title="Open Live Snapshot View & Fleet Summary Screenshot">
               Snapshots
             </button>
-            <button id="btn-done-client" class="btn btn-primary">
+            <button id="btn-done-client" class="btn btn-ghost">
               CRM review <kbd>D</kbd> <span id="done-summary-pill" class="badge badge-dark">0</span>
             </button>
           </div>
@@ -347,7 +369,7 @@
           </div>
           <div
             style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
+            <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
               <input id="chk-offline-attach-img" type="checkbox" checked />
               <span>Attach Cautio <strong>Vehicle Status</strong> screenshot (recommended)</span>
             </label>
@@ -396,7 +418,7 @@
               <h2 id="snapshot-heading">Fleet snapshots</h2>
               <p id="snapshot-subtext" class="muted">Review the camera views and vehicle counts before posting to WhatsApp.</p>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="snapshot-controls">
               <div class="segmented" title="Camera channel(s) to load in Snapshot View">
                 <button class="seg-btn active" data-snapch="ADAS">ADAS</button>
                 <button class="seg-btn" data-snapch="DMS">DMS</button>
@@ -414,9 +436,11 @@
                 <option value="16">16 Vehicles</option>
                 <option value="22">22 Vehicles</option>
               </select>
-              <button id="btn-capture-snapshots" class="btn btn-primary">Capture snapshots</button>
-              <button id="btn-capture-offline-list" class="btn btn-ghost"
-                title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">Offline vehicles</button>
+              <div class="snapshot-buttons">
+                <button id="btn-capture-snapshots" class="btn btn-primary">Capture snapshots</button>
+                <button id="btn-capture-offline-list" class="btn btn-ghost"
+                  title="Capture Offline Vehicles list screenshot from Cautio Vehicle Status">Offline vehicles</button>
+              </div>
             </div>
           </div>
 
