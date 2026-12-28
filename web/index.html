@@ -680,6 +680,21 @@
         <button id="btn-add-mapping-row" class="btn btn-primary">+ Add mapping</button>
       </div>
     </div>
+    <form id="mappings-search-form" class="mappings-filter-bar" role="search">
+      <div class="mappings-search-controls">
+        <label class="search-box mappings-search-box">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>
+          <input id="mappings-search" class="input input-sm" type="text" autocomplete="off" aria-label="Search client mappings" placeholder="Search CRM client, organization, ID, WhatsApp group, link or @mention..." aria-keyshortcuts="/" />
+          <kbd>/</kbd>
+        </label>
+        <button id="btn-mappings-search" type="submit" class="btn btn-primary btn-sm">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>
+          <span>Search</span>
+        </button>
+        <button id="btn-mappings-clear" type="button" class="btn btn-ghost btn-sm hidden">Clear</button>
+      </div>
+      <span id="mappings-match-count" class="muted text-xs" role="status"></span>
+    </form>
     <div class="card">
       <table class="data-table">
         <thead>

@@ -59,6 +59,7 @@ const state = {
   templatesCache: null,
   templatesFilterCat: "all",
   templatesFilterQuery: "",
+  mappingsFilterQuery: "",
   promptsModalCat: "all",
   promptsModalQuery: "",
   bridgeAvailable: false,
@@ -3438,6 +3439,46 @@ async function submitCrmSave() {
 
 // ---- MAPPINGS / TEMPLATES / OUTBOX TABS ----
 
+function applyMappingsFilter({ scrollTop = false } = {}) {
+  const q = (state.mappingsFilterQuery || "").trim().toLowerCase();
+  const rows = Array.from(document.querySelectorAll("#mappings-tbody tr.mapping-row"));
+  let visibleCount = 0;
+  rows.forEach((tr) => {
+    const text = Array.from(tr.querySelectorAll("input"))
+      .map((el) => el.value || "")
+      .join(" ")
+      .toLowerCase();
+    const match = !q || text.includes(q);
+    tr.classList.toggle("hidden", !match);
+    if (match) visibleCount += 1;
+  });
+  const emptyRow = $("mappings-empty-row");
+  if (emptyRow) {
+    emptyRow.classList.toggle("hidden", visibleCount > 0);
+    const emptyText = $("mappings-empty-text");
+    if (emptyText) {
+      emptyText.textContent = rows.length
+        ? `No client mappings match "${(state.mappingsFilterQuery || "").trim()}".`
+        : "No client mappings saved yet.";
+    }
+  }
+  const countEl = $("mappings-match-count");
+  if (countEl) {
+    const unit = rows.length === 1 ? "mapping" : "mappings";
+    if (!rows.length) countEl.textContent = "0 mappings";
+    else if (q) countEl.textContent = `${visibleCount} of ${rows.length} ${unit}`;
+    else countEl.textContent = `${rows.length} ${unit}`;
+  }
+  const clearBtn = $("btn-mappings-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !q);
+  if (scrollTop) {
+    const view = $("view-mappings");
+    const card = document.querySelector("#view-mappings .card");
+    if (card) card.scrollTop = 0;
+    if (view) view.scrollTop = 0;
+  }
+}
+
 async function loadMappingsTab() {
   const data = await api("/api/mappings");
   const tbody = $("mappings-tbody");
@@ -3445,6 +3486,7 @@ async function loadMappingsTab() {
   const headings = tbody.closest("table").querySelectorAll("th");
   Object.entries(data.clients || {}).forEach(([crmName, m]) => {
     const tr = document.createElement("tr");
+    tr.className = "mapping-row";
     tr.innerHTML = `
       <td><input class="input input-sm m-crm" value="${escapeAttr(crmName)}" /></td>
       <td><input class="input input-sm m-orgname" value="${escapeAttr(m.monitoring_org_name || "")}" /></td>
@@ -3489,6 +3531,16 @@ async function loadMappingsTab() {
     };
     tbody.appendChild(tr);
   });
+  const emptyRow = document.createElement("tr");
+  emptyRow.id = "mappings-empty-row";
+  emptyRow.className = "hidden";
+  emptyRow.innerHTML = `<td colspan="7" class="mappings-empty-cell muted text-sm"><span id="mappings-empty-text">No client mappings saved yet.</span></td>`;
+  tbody.appendChild(emptyRow);
+  const searchInput = $("mappings-search");
+  if (searchInput && searchInput.value !== (state.mappingsFilterQuery || "")) {
+    searchInput.value = state.mappingsFilterQuery || "";
+  }
+  applyMappingsFilter();
 }
 
 function applyTemplatesTabFilter() {
@@ -4297,6 +4349,34 @@ function bindUI() {
       renderPromptsLibrary();
     };
   });
+  if ($("mappings-search")) {
+    $("mappings-search").oninput = (e) => {
+      state.mappingsFilterQuery = e.target.value;
+      applyMappingsFilter({ scrollTop: true });
+    };
+  }
+  if ($("mappings-search-form")) {
+    $("mappings-search-form").onsubmit = (e) => {
+      e.preventDefault();
+      const input = $("mappings-search");
+      state.mappingsFilterQuery = input?.value || "";
+      applyMappingsFilter({ scrollTop: true });
+      if (!state.mappingsFilterQuery.trim()) {
+        input?.focus();
+      }
+    };
+  }
+  if ($("btn-mappings-clear")) {
+    $("btn-mappings-clear").onclick = () => {
+      state.mappingsFilterQuery = "";
+      const input = $("mappings-search");
+      if (input) {
+        input.value = "";
+        input.focus();
+      }
+      applyMappingsFilter({ scrollTop: true });
+    };
+  }
   if ($("templates-search")) {
     $("templates-search").oninput = (e) => {
       state.templatesFilterQuery = e.target.value;
@@ -4524,11 +4604,20 @@ function bindUI() {
     try {
       const name = prompt("Enter exact CRM client name:");
       if (!name) return;
+      const trimmedName = name.trim();
+      if (!trimmedName) return;
       await api("/api/mappings", {
         method: "POST",
-        body: JSON.stringify({ crm_name: name, monitoring_org_name: name, whatsapp_group: `${name} <> Cautio`, mention: "*@Team*" }),
+        body: JSON.stringify({ crm_name: trimmedName, monitoring_org_name: trimmedName, whatsapp_group: `${trimmedName} <> Cautio`, mention: "*@Team*" }),
       });
-      loadMappingsTab();
+      if (state.mappingsFilterQuery && !trimmedName.toLowerCase().includes(state.mappingsFilterQuery.trim().toLowerCase())) {
+        state.mappingsFilterQuery = "";
+        if ($("mappings-search")) $("mappings-search").value = "";
+      }
+      await loadMappingsTab();
+      const addedInput = Array.from(document.querySelectorAll("#mappings-tbody tr.mapping-row .m-crm"))
+        .find((el) => el.value.trim() === trimmedName);
+      addedInput?.scrollIntoView({ block: "nearest" });
       refreshClients();
     } catch (e) { toast(e.message, "err"); }
   };
@@ -4743,6 +4832,27 @@ function bindUI() {
       } else if (key === "Escape" && !e.repeat) {
         const close = modal.querySelector("#btn-wa-confirm-cancel, [data-close]");
         if (close) { e.preventDefault(); close.click(); }
+      }
+      return;
+    }
+    if (visible($("view-mappings"))) {
+      const mappingsSearch = $("mappings-search");
+      const typing = focused.matches("input, textarea, select") || focused.isContentEditable;
+      if (key === "Escape" && focused === mappingsSearch) {
+        e.preventDefault();
+        if (mappingsSearch.value) {
+          state.mappingsFilterQuery = mappingsSearch.value = "";
+          applyMappingsFilter({ scrollTop: true });
+        } else {
+          mappingsSearch.blur();
+        }
+        return;
+      }
+      if (!typing && !e.repeat && !e.shiftKey && key === "/" && mappingsSearch) {
+        e.preventDefault();
+        mappingsSearch.focus();
+        mappingsSearch.select();
+        return;
       }
       return;
     }

@@ -276,10 +276,10 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
 #empty-mode-hint.live-warning { padding:8px 14px }
 
 /* Review workspace */
-.client-bar,.client-title-row,.mode-switches,.review-actions,.segmented,.panel-actions,.label-row,.chip-row,.template-switch-row,.variant-switch-row,.deck-stats,.prompt-toolbar,.panel-head,.snapshot-header,.snapshot-footer,.queue-head,.queue-item,.modal-head,.modal-foot,.conn-card-head,.prompt-item-top,.prompt-item-actions,.subpage-head,.subpage-head>div,.templates-filter-bar,.outbox-top {
+.client-bar,.client-title-row,.mode-switches,.review-actions,.segmented,.panel-actions,.label-row,.chip-row,.template-switch-row,.variant-switch-row,.deck-stats,.prompt-toolbar,.panel-head,.snapshot-header,.snapshot-footer,.queue-head,.queue-item,.modal-head,.modal-foot,.conn-card-head,.prompt-item-top,.prompt-item-actions,.subpage-head,.subpage-head>div,.templates-filter-bar,.mappings-filter-bar,.outbox-top {
   display:flex; align-items:center; gap:10px; flex-wrap:wrap;
 }
-.client-bar,.label-row,.prompt-toolbar,.snapshot-header,.queue-head,.queue-item,.modal-head,.conn-card-head,.prompt-item-top,.subpage-head,.templates-filter-bar,.outbox-top { justify-content:space-between }
+.client-bar,.label-row,.prompt-toolbar,.snapshot-header,.queue-head,.queue-item,.modal-head,.conn-card-head,.prompt-item-top,.subpage-head,.templates-filter-bar,.mappings-filter-bar,.outbox-top { justify-content:space-between }
 .client-bar { gap:16px; margin-bottom:16px }
 .client-bar>div:first-child { flex:1 1 310px; min-width:0 }
 .client-title-row { gap:8px 12px }
@@ -426,7 +426,14 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
 .data-table td:first-child,.data-table th:first-child { padding-left:18px }
 .data-table td:last-child { padding-right:18px }
 .data-table .input { border-color:var(--line) }
-.templates-filter-bar { padding:16px; border-radius:16px; background:var(--surface); margin-bottom:18px; border:1px solid var(--border) }
+.templates-filter-bar,.mappings-filter-bar { padding:16px; border-radius:16px; background:var(--surface); margin-bottom:18px; border:1px solid var(--border); flex:none }
+.mappings-search-controls { display:flex; align-items:center; gap:8px; flex:1 1 420px; min-width:0; flex-wrap:wrap }
+.mappings-search-box { flex:1 1 260px; min-width:0 }
+.mappings-filter-bar .mappings-search-box input { min-height:38px; padding:7px 38px }
+.mappings-search-box .glyph { left:12px; width:17px; height:17px }
+.mappings-search-box kbd { right:10px }
+.mappings-search-controls .btn { min-height:38px }
+.data-table td.mappings-empty-cell { text-align:center; padding:24px 16px }
 .templates-grid,.prompts-library-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px }
 .template-card,.prompt-item-card,.outbox-item { display:grid; gap:16px; padding:24px; min-width:0; overflow-wrap:anywhere }
 .outbox-list { display:grid; gap:20px }
@@ -681,6 +688,11 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
   .snapshot-footer .field { min-width:100% }
   .snapshot-footer .btn { font-size:12px }
   .field input,.field textarea { font-size:16px }
+  .mappings-filter-bar { padding:12px; margin-bottom:12px }
+  .mappings-search-box { flex:1 1 100% }
+  .mappings-search-box kbd { display:none }
+  .mappings-filter-bar .mappings-search-box input { padding-right:12px; font-size:16px }
+  .mappings-search-controls .btn { flex:1 }
 }
 @media (max-width:440px) {
   #theme-toggle { width:30px }
