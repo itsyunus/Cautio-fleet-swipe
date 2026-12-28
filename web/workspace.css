@@ -1,7 +1,15 @@
 /* Shared app bar, overflow menu and modal controls */
 .topbar { display:flex; justify-content:flex-start; position:relative; z-index:4; gap:24px }
 .work-tools { display:flex; align-items:center; margin-left:auto; gap:9px }
-.work-tools>.btn:not(#theme-toggle) { padding:10px 14px; border-radius:12px; min-height:40px }
+.work-tools>.btn:not(#theme-toggle),.break-tools>.btn { padding:10px 14px; border-radius:12px; min-height:40px }
+.break-tools { display:flex; align-items:center; gap:6px; min-width:0 }
+.pill-freeze { background:var(--surface-2); color:var(--secondary); border:1px solid var(--border); min-height:36px; padding:7px 12px }
+.pill-freeze[aria-pressed="true"] { background:var(--success-bg); color:var(--green); border-color:color-mix(in srgb,var(--green) 35%,transparent) }
+.pill-freeze.paused { background:var(--amber-bg); color:var(--amber); border-color:color-mix(in srgb,var(--amber) 35%,transparent) }
+.freeze-box { display:grid; gap:6px; background:var(--surface-2); padding:14px 16px; border-radius:16px; border:1px solid var(--border) }
+.freeze-box.active { border-color:color-mix(in srgb,var(--green) 40%,var(--border)); background:color-mix(in srgb,var(--success-bg) 35%,var(--surface-2)) }
+.freeze-box-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap }
+#break-freeze-last:empty { display:none }
 #hour-switch { color:var(--on-selected); background:var(--accent-dim) }
 #hour-switch .glyph:last-child { width:14px; transform:rotate(90deg) }
 #hour-switch:hover { background:var(--selected) }
@@ -74,7 +82,8 @@
 }
 @media(max-width:800px) {
   .topbar>.nav-tab.active { display:none }
-  .work-tools>.btn:not(#theme-toggle) { font-size:12px; padding:8px 10px; gap:5px }
+  .work-tools>.btn:not(#theme-toggle),.break-tools>.btn { font-size:12px; padding:8px 10px; gap:5px }
+  .pill-freeze { font-size:11.5px; padding:6px 10px; min-height:34px }
   .brand-title { font-size:16px }
 }
 @media(max-width:650px) {
@@ -83,7 +92,7 @@
   .topbar>.nav-tab { grid-column:2; grid-row:1; justify-self:end; padding:6px 9px; font-size:12px }
   .work-tools { display:contents }
   #hour-switch { grid-row:2; grid-column:1; justify-self:start }
-  #break-switch { grid-row:2; grid-column:2; justify-self:start }
+  .break-tools { grid-row:2; grid-column:2; justify-self:start; flex-wrap:wrap }
   #theme-toggle { grid-row:2; grid-column:3; justify-self:end }
   #workspace-menu { grid-row:1; grid-column:3; justify-self:end }
   #btn-dryrun-toggle { grid-row:1; grid-column:2; justify-self:end }

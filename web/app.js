@@ -1098,6 +1098,7 @@ function renderTopControls() {
   $("delivery-summary").textContent = [...document.querySelectorAll("#delivery-settings .active")]
     .map(button => button.textContent.trim()).join(" · ");
   updatePostButtonLabel();
+  window.dispatchEvent(new CustomEvent("cautio:state-updated"));
 }
 
 function renderConnectionsUI() {
@@ -1142,6 +1143,7 @@ function renderConnectionsUI() {
           ? "QR Scan Needed"
           : "Disconnected",
   );
+  window.dispatchEvent(new CustomEvent("cautio:state-updated"));
 }
 
 function updatePostButtonLabel() {
@@ -3364,6 +3366,9 @@ async function submitCrmSave() {
       }
       liveCrmUpdatedAt = br.data.updatedAt || "now";
       res = { ok: true, dry_run: false };
+      window.dispatchEvent(new CustomEvent("cautio:crm-saved", {
+        detail: { client: savedClient, hour, updatedAt: liveCrmUpdatedAt },
+      }));
     } else {
       res = await api("/api/crm/save", {
         method: "POST",

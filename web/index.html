@@ -85,9 +85,16 @@
       <button id="hour-switch" type="button" class="btn" aria-haspopup="dialog" aria-controls="hour-picker" title="Switch working hour" aria-label="Switch working hour">
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg> <span id="selected-hour">Working hour</span> <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
       </button>
-      <button id="break-switch" title="Check your break in the CRM. The CRM also checks for inactivity." type="button" class="btn" aria-haspopup="dialog" aria-controls="break-panel">
-        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-coffee"/></svg> <span id="break-label">CRM break</span>
-      </button>
+      <div class="break-tools">
+        <button id="break-switch" title="Check your break in the CRM. The CRM also checks for inactivity." type="button" class="btn" aria-haspopup="dialog" aria-controls="break-panel">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-coffee"/></svg> <span id="break-label">CRM break</span>
+        </button>
+        <button id="break-freeze-toggle" type="button" class="pill pill-freeze" aria-pressed="false"
+          title="Stop active CRM break and auto-repush your last client update every 5 min while inactive">
+          <span class="dot"></span>
+          <span id="break-freeze-label">Freeze break</span>
+        </button>
+      </div>
       <button id="btn-dryrun-toggle" class="pill pill-safe"
         title="When ON, no real WhatsApp messages or CRM updates are sent">
         <span class="dot"></span>
@@ -1034,12 +1041,22 @@
         <p class="muted text-sm" id="break-start"></p>
         <p id="break-total"></p>
       </div>
+      <div id="break-freeze-box" class="freeze-box">
+        <div class="freeze-box-head">
+          <strong id="break-freeze-state">Break freeze off</strong>
+          <span id="break-freeze-idle" class="tag tag-muted">Idle 00:00 / 05:00</span>
+        </div>
+        <p id="break-freeze-info" class="muted text-sm">When ON, stops any active break and automatically re-pushes your last CRM client update every 5 minutes while you are inactive.</p>
+        <p id="break-freeze-last" class="muted text-xs"></p>
+      </div>
       <p role="status" id="break-message"></p>
       <a class="link-btn" id="break-dashboard" href="https://cautio-crm-workforce.vercel.app/dashboard" target="_blank" rel="noopener noreferrer">Open CRM dashboard ↗</a>
     </div>
     <div class="work-dialog-actions">
       <button type="button" class="btn btn-ghost" id="break-refresh">Refresh</button>
       <button type="button" class="btn btn-ghost hidden" id="break-cancel">Cancel</button>
+      <button type="button" class="btn btn-ghost hidden" id="break-push-now">Push last update</button>
+      <button type="button" class="btn btn-ghost hidden" id="break-freeze"></button>
       <button type="button" class="btn btn-primary hidden" id="break-action"></button>
       <button type="button" class="btn btn-primary hidden" id="break-confirm"></button>
     </div>
