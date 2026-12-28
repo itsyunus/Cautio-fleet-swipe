@@ -17,6 +17,7 @@ screenshots/
 .env.*
 !.env.example
 config/clients.json
+config/auth.json
 
 # Vercel & OS
 .vercel/

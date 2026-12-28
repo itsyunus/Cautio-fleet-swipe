@@ -142,8 +142,14 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Auth-Token")
         self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _is_auth_ok(self) -> bool:
+        if not ConfigStore.is_auth_configured():
+            return True
+        token = self.headers.get("X-Auth-Token") or ""
+        return ConfigStore.verify_auth_token(token)
 
     def _send_json(self, payload: dict, status: int = 200):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -257,6 +263,10 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             return self._send_json({"ok": True, "settings": ConfigStore.get_settings()})
 
+        if path == "/api/auth":
+            token = self.headers.get("X-Auth-Token") or (qs.get("token") or [""])[0]
+            return self._send_json(ConfigStore.auth_status(token))
+
         if path == "/api/templates":
             return self._send_json({"ok": True, "templates": ConfigStore.get_messages()})
 
@@ -341,7 +351,28 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             updated = ConfigStore.update_settings(body)
             return self._send_json({"ok": True, "settings": updated})
 
+        if path == "/api/auth":
+            action = str(body.get("action") or "status").strip()
+            token = self.headers.get("X-Auth-Token") or str(body.get("token") or "")
+            if action == "status":
+                return self._send_json(ConfigStore.auth_status(token))
+            if action == "setup_start":
+                status, payload = ConfigStore.auth_setup_start(regenerate=bool(body.get("regenerate")))
+                return self._send_json(payload, status)
+            if action == "reset_start":
+                status, payload = ConfigStore.auth_reset_start(body.get("code", ""), regenerate=bool(body.get("regenerate")))
+                return self._send_json(payload, status)
+            if action == "setup_verify":
+                status, payload = ConfigStore.auth_setup_verify(body.get("code", ""))
+                return self._send_json(payload, status)
+            if action == "verify":
+                status, payload = ConfigStore.auth_verify(body.get("code", ""))
+                return self._send_json(payload, status)
+            return self._send_json({"ok": False, "error": f"Unknown auth action: {action}"}, 400)
+
         if path == "/api/templates":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required. Unlock with your authenticator app.", "auth_required": True}, 401)
             saved = ConfigStore.save_messages(body)
             return self._send_json({"ok": True, "templates": saved})
 
@@ -353,6 +384,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "crm_name": crm_name, "mapping": saved})
 
         if path == "/api/mappings/import":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required. Unlock with your authenticator app.", "auth_required": True}, 401)
             incoming = body.get("clients") if isinstance(body.get("clients"), dict) else (body if isinstance(body, dict) else {})
             imported, total = ConfigStore.import_clients(incoming)
             return self._send_json({"ok": True, "imported": imported, "total": total})
@@ -459,10 +492,14 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
 
         if path == "/api/outbox":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required. Unlock with your authenticator app.", "auth_required": True}, 401)
             ConfigStore.clear_outbox()
             return self._send_json({"ok": True})
 
         if path == "/api/mappings":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required. Unlock with your authenticator app.", "auth_required": True}, 401)
             crm_name = (qs.get("crm_name") or [""])[0]
             ConfigStore.delete_client(crm_name)
             return self._send_json({"ok": True})

@@ -4,10 +4,17 @@ Thread-safe manager for env vars, client mappings, universal message templates,
 app settings, and dry-run outbox history.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
+import struct
 import threading
+import time
+import urllib.parse
 from datetime import datetime
 from difflib import SequenceMatcher
 import requests
@@ -78,7 +85,9 @@ class ConfigStore:
     _clients_path = os.path.join(CONFIG_DIR, "clients.json")
     _messages_path = os.path.join(CONFIG_DIR, "messages.json")
     _settings_path = os.path.join(CONFIG_DIR, "settings.json")
+    _auth_path = os.path.join(CONFIG_DIR, "auth.json")
     _outbox_path = os.path.join(DATA_DIR, "outbox_log.json")
+    _auth_rate = {"fails": 0, "locked_until": 0.0}
     _LEGACY_STATUS_RE = re.compile(r"(?:Vehicles are active \(\{running\} running|Fleet update:\s*Vehicle is active)", re.IGNORECASE)
     _DEFAULT_ALERT_MESSAGES = {
         "phone_call": "Vehicle no- {vehicle} {mention}  -We noticed some phone activity from the driver’s end. Kindly ask them to avoid during the trip",
@@ -419,3 +428,228 @@ class ConfigStore:
     def clear_outbox(cls):
         with cls._lock:
             _save_json(cls._outbox_path, {"items": []})
+
+    # ---- AUTHENTICATOR (TOTP) ----
+
+    _AUTH_ISSUER = "Cautio Fleet Swipe"
+    _AUTH_ACCOUNT = "Admin"
+    _AUTH_TOKEN_TTL = 12 * 3600
+
+    @classmethod
+    def _default_auth_state(cls) -> dict:
+        return {
+            "configured": False,
+            "secret": "",
+            "pending_secret": "",
+            "reset_expires": 0,
+            "signing_key": "",
+            "token_version": 1,
+            "created_at": "",
+            "updated_at": "",
+        }
+
+    @classmethod
+    def _load_auth_state(cls) -> dict:
+        data = _load_json(cls._auth_path, cls._default_auth_state())
+        return {**cls._default_auth_state(), **(data if isinstance(data, dict) else {})}
+
+    @classmethod
+    def _save_auth_state(cls, state: dict):
+        _save_json(cls._auth_path, state)
+
+    @staticmethod
+    def _generate_totp_secret() -> str:
+        return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+    @classmethod
+    def _build_otpauth_uri(cls, secret: str) -> str:
+        label = urllib.parse.quote(f"{cls._AUTH_ISSUER}:{cls._AUTH_ACCOUNT}")
+        issuer = urllib.parse.quote(cls._AUTH_ISSUER)
+        return f"otpauth://totp/{label}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits=6&period=30"
+
+    @staticmethod
+    def _format_totp_secret(secret: str) -> str:
+        return " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
+
+    @staticmethod
+    def _verify_totp(secret: str, code: str) -> bool:
+        clean = re.sub(r"\s+", "", str(code or ""))
+        if not re.fullmatch(r"\d{6}", clean) or not secret:
+            return False
+        padded = secret.upper() + "=" * ((8 - len(secret) % 8) % 8)
+        try:
+            key = base64.b32decode(padded, casefold=True)
+        except Exception:
+            return False
+        step = int(time.time()) // 30
+        for offset in (-1, 0, 1):
+            msg = struct.pack(">Q", step + offset)
+            digest = hmac.new(key, msg, hashlib.sha1).digest()
+            pos = digest[-1] & 0x0F
+            bin_code = (struct.unpack(">I", digest[pos:pos + 4])[0] & 0x7FFFFFFF) % 1000000
+            expected = f"{bin_code:06d}"
+            if hmac.compare_digest(expected, clean):
+                return True
+        return False
+
+    @classmethod
+    def _issue_auth_token(cls, signing_key: str, token_version: int) -> str:
+        exp = int(time.time()) + cls._AUTH_TOKEN_TTL
+        nonce = secrets.token_hex(8)
+        payload = f"{exp}.{token_version}.{nonce}"
+        sig = hmac.new(signing_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{payload}.{sig}"
+
+    @classmethod
+    def is_auth_configured(cls) -> bool:
+        with cls._lock:
+            return bool(cls._load_auth_state().get("configured"))
+
+    @classmethod
+    def verify_auth_token(cls, token: str) -> bool:
+        with cls._lock:
+            state = cls._load_auth_state()
+            signing_key = state.get("signing_key") or ""
+            if not state.get("configured") or not signing_key or not token:
+                return False
+            parts = str(token).strip().split(".")
+            if len(parts) != 4:
+                return False
+            exp_s, ver_s, nonce, sig = parts
+            if not (exp_s.isdigit() and ver_s.isdigit() and nonce and sig):
+                return False
+            if int(exp_s) <= int(time.time()):
+                return False
+            if int(ver_s) != int(state.get("token_version", 1)):
+                return False
+            payload = f"{exp_s}.{ver_s}.{nonce}"
+            expected = hmac.new(signing_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            return hmac.compare_digest(expected, sig)
+
+    @classmethod
+    def _check_auth_rate_limit(cls) -> str:
+        now = time.time()
+        locked_until = float(cls._auth_rate.get("locked_until", 0.0))
+        if locked_until > now:
+            wait = int(locked_until - now) + 1
+            return f"Too many incorrect codes. Try again in {wait}s."
+        return ""
+
+    @classmethod
+    def _record_auth_failure(cls):
+        fails = int(cls._auth_rate.get("fails", 0)) + 1
+        if fails >= 5:
+            cls._auth_rate["fails"] = 0
+            cls._auth_rate["locked_until"] = time.time() + 30.0
+        else:
+            cls._auth_rate["fails"] = fails
+
+    @classmethod
+    def auth_status(cls, token: str = "") -> dict:
+        with cls._lock:
+            configured = bool(cls._load_auth_state().get("configured"))
+            unlocked = cls.verify_auth_token(token) if configured else False
+            return {"ok": True, "configured": configured, "unlocked": unlocked}
+
+    @classmethod
+    def auth_setup_start(cls, regenerate: bool = False) -> tuple[int, dict]:
+        with cls._lock:
+            state = cls._load_auth_state()
+            if state.get("configured"):
+                return 403, {"ok": False, "error": "Authenticator is already configured. Verify your current code to re-pair."}
+            if not state.get("pending_secret") or regenerate:
+                state["pending_secret"] = cls._generate_totp_secret()
+                state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                cls._save_auth_state(state)
+            pending = state["pending_secret"]
+            return 200, {
+                "ok": True,
+                "configured": False,
+                "otpauth_uri": cls._build_otpauth_uri(pending),
+                "secret_formatted": cls._format_totp_secret(pending),
+                "issuer": cls._AUTH_ISSUER,
+                "account": cls._AUTH_ACCOUNT,
+            }
+
+    @classmethod
+    def auth_reset_start(cls, code: str, regenerate: bool = False) -> tuple[int, dict]:
+        with cls._lock:
+            limit_err = cls._check_auth_rate_limit()
+            if limit_err:
+                return 429, {"ok": False, "error": limit_err}
+            state = cls._load_auth_state()
+            if not state.get("configured"):
+                return cls.auth_setup_start(regenerate=regenerate)
+            if not cls._verify_totp(state.get("secret", ""), code):
+                cls._record_auth_failure()
+                return 401, {"ok": False, "error": "Current 6-digit code is incorrect."}
+            cls._auth_rate["fails"] = 0
+            cls._auth_rate["locked_until"] = 0.0
+            pending = cls._generate_totp_secret()
+            state["pending_secret"] = pending
+            state["reset_expires"] = int(time.time()) + 600
+            state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            cls._save_auth_state(state)
+            return 200, {
+                "ok": True,
+                "configured": True,
+                "otpauth_uri": cls._build_otpauth_uri(pending),
+                "secret_formatted": cls._format_totp_secret(pending),
+                "issuer": cls._AUTH_ISSUER,
+                "account": cls._AUTH_ACCOUNT,
+            }
+
+    @classmethod
+    def auth_setup_verify(cls, code: str) -> tuple[int, dict]:
+        with cls._lock:
+            limit_err = cls._check_auth_rate_limit()
+            if limit_err:
+                return 429, {"ok": False, "error": limit_err}
+            state = cls._load_auth_state()
+            now = int(time.time())
+            reset_allowed = bool(state.get("pending_secret")) and int(state.get("reset_expires") or 0) >= now
+            if state.get("configured") and not reset_allowed:
+                return 403, {"ok": False, "error": "Authenticator re-pairing expired or not authorized. Verify your current code first."}
+            pending = state.get("pending_secret") or ""
+            if not pending:
+                return 400, {"ok": False, "error": "No setup key generated yet. Start setup again."}
+            if not cls._verify_totp(pending, code):
+                cls._record_auth_failure()
+                return 400, {"ok": False, "error": "Invalid 6-digit code. Check your authenticator app and system clock."}
+            cls._auth_rate["fails"] = 0
+            cls._auth_rate["locked_until"] = 0.0
+            state["secret"] = pending
+            state["pending_secret"] = ""
+            state["reset_expires"] = 0
+            state["configured"] = True
+            if not state.get("signing_key"):
+                state["signing_key"] = secrets.token_hex(32)
+            state["token_version"] = int(state.get("token_version") or 0) + 1
+            now_iso = datetime.now().isoformat(timespec="seconds")
+            if not state.get("created_at"):
+                state["created_at"] = now_iso
+            state["updated_at"] = now_iso
+            cls._save_auth_state(state)
+            token = cls._issue_auth_token(state["signing_key"], state["token_version"])
+            return 200, {"ok": True, "configured": True, "unlocked": True, "token": token}
+
+    @classmethod
+    def auth_verify(cls, code: str) -> tuple[int, dict]:
+        with cls._lock:
+            limit_err = cls._check_auth_rate_limit()
+            if limit_err:
+                return 429, {"ok": False, "error": limit_err}
+            state = cls._load_auth_state()
+            if not state.get("configured") or not state.get("secret"):
+                return 400, {"ok": False, "error": "Authenticator app is not set up yet."}
+            if not cls._verify_totp(state["secret"], code):
+                cls._record_auth_failure()
+                return 401, {"ok": False, "error": "Invalid 6-digit code. Try again."}
+            cls._auth_rate["fails"] = 0
+            cls._auth_rate["locked_until"] = 0.0
+            if not state.get("signing_key"):
+                state["signing_key"] = secrets.token_hex(32)
+                state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                cls._save_auth_state(state)
+            token = cls._issue_auth_token(state["signing_key"], int(state.get("token_version") or 1))
+            return 200, {"ok": True, "configured": True, "unlocked": True, "token": token}

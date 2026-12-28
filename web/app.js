@@ -60,6 +60,16 @@ const state = {
   templatesFilterCat: "all",
   templatesFilterQuery: "",
   mappingsFilterQuery: "",
+  auth: {
+    configured: false,
+    unlocked: false,
+    token: "",
+    mode: "unlock",
+    pendingAction: null,
+    pendingLabel: "",
+    inFlight: false,
+    resetActive: false,
+  },
   promptsModalCat: "all",
   promptsModalQuery: "",
   bridgeAvailable: false,
@@ -972,7 +982,11 @@ async function api(url, opts = {}) {
   try {
     res = await fetch(withApiBase(url), {
       cache: "no-store",
-      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      headers: {
+        "Content-Type": "application/json",
+        ...(state.auth?.token ? { "X-Auth-Token": state.auth.token } : {}),
+        ...(opts.headers || {}),
+      },
       ...opts,
       ...(fetchSignal ? { signal: fetchSignal } : {}),
     });
@@ -997,14 +1011,273 @@ async function api(url, opts = {}) {
     if (localTimer) clearTimeout(localTimer);
   }
   const data = await res.json().catch(() => ({}));
+  if (data?.auth_required) {
+    lockProtectedViews(false);
+  }
   if (!res.ok || data.ok === false) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.duplicateBlocked = !!data?.duplicateBlocked;
     err.sendAttempted = !!data?.sendAttempted;
     err.busy = !!data?.busy;
+    err.authRequired = !!data?.auth_required;
     throw err;
   }
   return data;
+}
+
+// ---- AUTHENTICATOR LOCK FOR PROTECTED VIEWS ----
+
+const AUTH_SESSION_KEY = "cautio_auth_session_v1";
+const PROTECTED_TABS = new Set(["mappings", "templates", "outbox"]);
+const PROTECTED_LABELS = {
+  mappings: "Client mapping",
+  templates: "Message templates",
+  outbox: "Outbox history",
+  prompts: "Sheet Prompts Library",
+};
+let _authInitPromise = null;
+
+function loadStoredAuthToken() {
+  try {
+    return sessionStorage.getItem(AUTH_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveStoredAuthToken(token) {
+  try {
+    if (token) sessionStorage.setItem(AUTH_SESSION_KEY, token);
+    else sessionStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {}
+}
+
+async function authFetch(action, payload = {}) {
+  const token = state.auth?.token || loadStoredAuthToken();
+  const method = action === "status" && !Object.keys(payload).length ? "GET" : "POST";
+  const urlPath = method === "GET" ? "/api/auth?action=status" : "/api/auth";
+  const reqOpts = {
+    method,
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { "X-Auth-Token": token } : {}),
+    },
+    ...(method === "POST" ? { body: JSON.stringify({ action, ...payload }) } : {}),
+  };
+
+  const isLocalHost = ["127.0.0.1", "localhost"].includes(window.location.hostname);
+  const localEndpoint = withApiBase(urlPath);
+  const candidates = [urlPath];
+  if (!isLocalHost && localEndpoint && localEndpoint !== urlPath) {
+    candidates.push(localEndpoint);
+  }
+
+  let lastErr = null;
+  for (const endpoint of candidates) {
+    try {
+      const res = await fetch(endpoint, reqOpts);
+      const data = await res.json().catch(() => ({}));
+      if (res.status >= 500 || res.status === 404) {
+        lastErr = new Error(data.error || `Authenticator service unavailable (${res.status})`);
+        continue;
+      }
+      if (!res.ok || data.ok === false) {
+        const err = new Error(data.error || `Authentication failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    } catch (err) {
+      if (err?.status && err.status < 500 && err.status !== 404) throw err;
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Authenticator service unreachable.");
+}
+
+function syncAuthUI() {
+  const unlocked = Boolean(state.auth?.unlocked);
+  const configured = Boolean(state.auth?.configured);
+  document.body.classList.toggle("auth-unlocked", unlocked);
+  const unlockBtn = $("btn-auth-unlock");
+  const lockBtn = $("btn-auth-lock");
+  const resetBtn = $("btn-auth-reset");
+  const unlockLabel = $("label-auth-unlock");
+  if (unlockLabel) {
+    unlockLabel.textContent = configured ? "Unlock protected views" : "Set up Authenticator";
+  }
+  if (unlockBtn) unlockBtn.classList.toggle("hidden", unlocked);
+  if (lockBtn) lockBtn.classList.toggle("hidden", !unlocked);
+  if (resetBtn) resetBtn.classList.toggle("hidden", !(unlocked && configured));
+}
+
+async function initAuth() {
+  state.auth.token = loadStoredAuthToken();
+  syncAuthUI();
+  try {
+    const res = await authFetch("status");
+    state.auth.configured = Boolean(res.configured);
+    state.auth.unlocked = Boolean(res.configured && res.unlocked);
+    if (!state.auth.unlocked) {
+      state.auth.token = "";
+      saveStoredAuthToken("");
+    }
+  } catch {
+    state.auth.unlocked = false;
+  }
+  syncAuthUI();
+  return state.auth;
+}
+
+function setAuthError(msg = "") {
+  const errEl = $("auth-error");
+  if (!errEl) return;
+  errEl.textContent = msg;
+  errEl.classList.toggle("hidden", !msg);
+}
+
+function renderAuthSetupKey(setupData) {
+  const qrWrap = $("auth-qr-wrap");
+  const keyEl = $("auth-setup-key");
+  if (qrWrap) {
+    if (typeof window.renderQrSvg === "function" && setupData?.otpauth_uri) {
+      qrWrap.innerHTML = window.renderQrSvg(setupData.otpauth_uri, { size: 196 });
+    } else {
+      qrWrap.innerHTML = `<div class="muted text-xs">QR generator unavailable — use setup key below.</div>`;
+    }
+  }
+  if (keyEl) keyEl.textContent = setupData?.secret_formatted || "";
+}
+
+function applyAuthModalView(mode, targetLabel = "") {
+  state.auth.mode = mode;
+  setAuthError("");
+  const input = $("auth-code-input");
+  if (input) input.value = "";
+  const setupPanel = $("auth-setup-panel");
+  const switchResetBtn = $("btn-auth-switch-reset");
+  const regenBtn = $("btn-auth-regen-key");
+  const eyebrow = $("auth-modal-eyebrow");
+  const title = $("auth-modal-title");
+  const desc = $("auth-modal-desc");
+  const label = $("auth-code-label");
+  const submit = $("btn-auth-submit");
+
+  if (mode === "setup") {
+    const isRepair = Boolean(state.auth.resetActive);
+    eyebrow.textContent = isRepair ? "Re-pair authenticator" : "One-time setup";
+    title.textContent = isRepair ? "Pair new Authenticator App" : "Set up Authenticator App";
+    desc.textContent = isRepair
+      ? "Scan the new QR code in your authenticator app and enter its 6-digit code to replace the old one."
+      : `Scan this QR code once in your authenticator app, then enter the 6-digit code to lock & unlock Mapping, Templates, Outbox, and Prompts${targetLabel ? ` (opening ${targetLabel})` : ""}.`;
+    label.textContent = "6-digit code from your app";
+    submit.textContent = isRepair ? "Save & Unlock" : "Activate & Unlock";
+    setupPanel?.classList.remove("hidden");
+    switchResetBtn?.classList.add("hidden");
+    regenBtn?.classList.toggle("hidden", isRepair);
+  } else if (mode === "reset_verify") {
+    eyebrow.textContent = "Re-pair authenticator";
+    title.textContent = "Verify current Authenticator";
+    desc.textContent = "Enter the 6-digit code from your current authenticator app before generating a new QR code.";
+    label.textContent = "Current 6-digit code";
+    submit.textContent = "Continue";
+    setupPanel?.classList.add("hidden");
+    switchResetBtn?.classList.add("hidden");
+  } else {
+    eyebrow.textContent = "Protected access";
+    title.textContent = "Unlock protected views";
+    desc.textContent = targetLabel
+      ? `Enter the 6-digit code from your authenticator app to open ${targetLabel} (unlocks Mapping, Templates, Outbox, and Prompts for this session).`
+      : "Enter the 6-digit code from your authenticator app to unlock Mapping, Templates, Outbox, and Prompts for this session.";
+    label.textContent = "6-digit authenticator code";
+    submit.textContent = "Unlock";
+    setupPanel?.classList.add("hidden");
+    switchResetBtn?.classList.toggle("hidden", !state.auth.configured);
+  }
+}
+
+async function openAuthModal({ mode = null, onUnlocked = null, targetLabel = "" } = {}) {
+  if (_authInitPromise) {
+    try { await _authInitPromise; } catch {}
+  }
+  state.auth.pendingAction = typeof onUnlocked === "function" ? onUnlocked : null;
+  state.auth.pendingLabel = targetLabel || "";
+  state.auth.resetActive = mode === "reset_verify";
+
+  let effectiveMode = mode;
+  if (!effectiveMode) {
+    effectiveMode = state.auth.configured ? "unlock" : "setup";
+  }
+
+  applyAuthModalView(effectiveMode, targetLabel);
+  $("modal-auth").classList.remove("hidden");
+  $("auth-code-input")?.focus();
+
+  if (effectiveMode === "setup") {
+    try {
+      const setupData = await authFetch("setup_start");
+      if (setupData.configured) {
+        state.auth.configured = true;
+        syncAuthUI();
+        applyAuthModalView("unlock", targetLabel);
+      } else {
+        renderAuthSetupKey(setupData);
+      }
+    } catch (err) {
+      setAuthError(err.message || "Could not start authenticator setup.");
+    }
+  }
+}
+
+async function requireProtectedAuth(onUnlocked, targetLabel = "") {
+  if (_authInitPromise) {
+    try { await _authInitPromise; } catch {}
+  }
+  if (state.auth.unlocked) {
+    onUnlocked?.();
+    return true;
+  }
+  await openAuthModal({ onUnlocked, targetLabel });
+  return false;
+}
+
+function lockProtectedViews(showToast = true) {
+  state.auth.unlocked = false;
+  state.auth.token = "";
+  state.auth.pendingAction = null;
+  state.auth.resetActive = false;
+  saveStoredAuthToken("");
+  if ($("mappings-tbody")) $("mappings-tbody").innerHTML = "";
+  if ($("templates-form")) $("templates-form").innerHTML = "";
+  if ($("outbox-list")) $("outbox-list").innerHTML = "";
+  if ($("prompts-library-list")) $("prompts-library-list").innerHTML = "";
+  $("modal-prompts")?.classList.add("hidden");
+  const activeTab = document.querySelector(".nav-tab.active")?.dataset?.tab;
+  if (PROTECTED_TABS.has(activeTab)) {
+    activateTab("deck", { skipAuth: true });
+  }
+  syncAuthUI();
+  if (showToast) toast("Protected views locked");
+}
+
+function activateTab(tab, { skipAuth = false } = {}) {
+  if (!skipAuth && PROTECTED_TABS.has(tab) && !state.auth.unlocked) {
+    requireProtectedAuth(() => activateTab(tab, { skipAuth: true }), PROTECTED_LABELS[tab] || tab);
+    return;
+  }
+  document.querySelectorAll(".nav-tab").forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  ["deck", "mappings", "templates", "outbox"].forEach((v) => {
+    $(`view-${v}`).classList.toggle("hidden", v !== tab);
+  });
+  if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
+  if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));
+  if (tab === "outbox") loadOutboxTab().catch((e) => toast(e.message, "err"));
 }
 
 // ---- INIT & HEALTH ----
@@ -1012,8 +1285,9 @@ async function api(url, opts = {}) {
 async function boot() {
   loadPersistedSentLedger();
   bindUI();
+  _authInitPromise = initAuth();
   await detectBridge();
-  await refreshHealth();
+  await Promise.all([refreshHealth(), _authInitPromise]);
   await refreshClients();
   await refreshOutboxCount();
 }
@@ -3480,6 +3754,10 @@ function applyMappingsFilter({ scrollTop = false } = {}) {
 }
 
 async function loadMappingsTab() {
+  if (!state.auth.unlocked) {
+    requireProtectedAuth(() => activateTab("mappings"), PROTECTED_LABELS.mappings);
+    return;
+  }
   const data = await api("/api/mappings");
   const tbody = $("mappings-tbody");
   tbody.innerHTML = "";
@@ -3566,6 +3844,10 @@ function resolveTemplateFilterBucket(key, category) {
 }
 
 async function loadTemplatesTab() {
+  if (!state.auth.unlocked) {
+    requireProtectedAuth(() => activateTab("templates"), PROTECTED_LABELS.templates);
+    return;
+  }
   const data = await api("/api/templates");
   const t = data.templates || {};
   state.templatesCache = t;
@@ -3618,6 +3900,10 @@ async function saveTemplatesTab() {
 // ---- QUICK SHEET PROMPTS LIBRARY MODAL ----
 
 async function openPromptsModal() {
+  if (!state.auth.unlocked) {
+    requireProtectedAuth(() => openPromptsModal(), PROTECTED_LABELS.prompts);
+    return;
+  }
   if (!state.templatesCache) {
     try {
       const data = await api("/api/templates");
@@ -3766,6 +4052,10 @@ async function refreshOutboxCount() {
 }
 
 async function loadOutboxTab() {
+  if (!state.auth.unlocked) {
+    requireProtectedAuth(() => activateTab("outbox"), PROTECTED_LABELS.outbox);
+    return;
+  }
   const data = await api("/api/outbox");
   const items = data.items || [];
   $("outbox-badge").textContent = items.length;
@@ -3833,20 +4123,95 @@ function bindUI() {
   bindHourPicker();
   // Nav Tabs
   document.querySelectorAll(".nav-tab").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".nav-tab").forEach(b => {
-        b.classList.toggle("active", b === btn);
-        if (b === btn) b.setAttribute("aria-current", "page");
-        else b.removeAttribute("aria-current");
-      });
-      const tab = btn.dataset.tab;
-      ["deck", "mappings", "templates", "outbox"].forEach((v) => {
-        $(`view-${v}`).classList.toggle("hidden", v !== tab);
-      });
-      if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
-      if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));
-      if (tab === "outbox") loadOutboxTab().catch((e) => toast(e.message, "err"));
-    };
+    btn.onclick = () => activateTab(btn.dataset.tab);
+  });
+
+  // Authenticator unlock / setup / lock handlers
+  $("btn-auth-unlock")?.addEventListener("click", () => openAuthModal());
+  $("btn-auth-lock")?.addEventListener("click", () => lockProtectedViews(true));
+  $("btn-auth-reset")?.addEventListener("click", () => openAuthModal({ mode: "reset_verify" }));
+  $("btn-auth-switch-reset")?.addEventListener("click", () => {
+    state.auth.resetActive = true;
+    applyAuthModalView("reset_verify", state.auth.pendingLabel);
+    $("auth-code-input")?.focus();
+  });
+  $("btn-auth-copy-key")?.addEventListener("click", () => {
+    const k = ($("auth-setup-key")?.textContent || "").replace(/\s+/g, "");
+    if (k) copyToClipboard(k);
+  });
+  $("btn-auth-regen-key")?.addEventListener("click", async () => {
+    if (state.auth.inFlight) return;
+    state.auth.inFlight = true;
+    setAuthError("");
+    try {
+      const setupData = await authFetch("setup_start", { regenerate: true });
+      renderAuthSetupKey(setupData);
+      toast("Generated new authenticator setup key");
+    } catch (err) {
+      setAuthError(err.message || "Could not regenerate key.");
+    } finally {
+      state.auth.inFlight = false;
+    }
+  });
+  $("auth-code-input")?.addEventListener("input", (e) => {
+    const digits = String(e.target.value || "").replace(/\D/g, "").slice(0, 6);
+    if (e.target.value !== digits) e.target.value = digits;
+    setAuthError("");
+    if (digits.length === 6 && state.auth.mode === "unlock" && !state.auth.inFlight) {
+      $("auth-form")?.requestSubmit();
+    }
+  });
+  $("auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.auth.inFlight) return;
+    const code = String($("auth-code-input")?.value || "").replace(/\D/g, "");
+    if (code.length !== 6) {
+      setAuthError("Enter all 6 digits from your authenticator app.");
+      $("auth-code-input")?.focus();
+      return;
+    }
+    const submitBtn = $("btn-auth-submit");
+    const prevText = submitBtn.textContent;
+    state.auth.inFlight = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Verifying…";
+    setAuthError("");
+    try {
+      if (state.auth.mode === "reset_verify") {
+        const res = await authFetch("reset_start", { code });
+        state.auth.resetActive = true;
+        applyAuthModalView("setup", state.auth.pendingLabel);
+        renderAuthSetupKey(res);
+        $("auth-code-input")?.focus();
+      } else {
+        const action = state.auth.mode === "setup" ? "setup_verify" : "verify";
+        const res = await authFetch(action, { code });
+        state.auth.configured = true;
+        state.auth.unlocked = true;
+        state.auth.token = res.token || "";
+        state.auth.resetActive = false;
+        saveStoredAuthToken(state.auth.token);
+        syncAuthUI();
+        const nextAction = state.auth.pendingAction;
+        state.auth.pendingAction = null;
+        state.auth.pendingLabel = "";
+        $("modal-auth").classList.add("hidden");
+        toast(action === "setup_verify" ? "Authenticator paired & protected views unlocked" : "Protected views unlocked");
+        if (typeof nextAction === "function") nextAction();
+      }
+    } catch (err) {
+      setAuthError(err.message || "Verification failed.");
+      $("auth-code-input")?.focus();
+      $("auth-code-input")?.select();
+    } finally {
+      state.auth.inFlight = false;
+      submitBtn.disabled = false;
+      if (!$("modal-auth").classList.contains("hidden")) {
+        if (state.auth.mode === "reset_verify") submitBtn.textContent = "Continue";
+        else if (state.auth.mode === "setup") submitBtn.textContent = state.auth.resetActive ? "Save & Unlock" : "Activate & Unlock";
+        else submitBtn.textContent = prevText === "Verifying…" ? "Unlock" : prevText;
+      }
+    }
   });
 
   // Top toggles
@@ -4401,7 +4766,17 @@ function bindUI() {
 
   // Modals close
   document.querySelectorAll(".close-modal").forEach((b) => {
-    b.onclick = () => $(b.dataset.close).classList.add("hidden");
+    b.onclick = () => {
+      const targetId = b.dataset.close;
+      $(targetId).classList.add("hidden");
+      if (targetId === "modal-auth") {
+        state.auth.pendingAction = null;
+        state.auth.pendingLabel = "";
+        state.auth.resetActive = false;
+        if ($("auth-code-input")) $("auth-code-input").value = "";
+        setAuthError("");
+      }
+    };
   });
   $("btn-connections").onclick = () => {
     if ($("inp-backend-url")) $("inp-backend-url").value = getApiBase() || window.location.origin;

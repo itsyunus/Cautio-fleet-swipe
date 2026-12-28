@@ -66,6 +66,7 @@
       <symbol id="fs-send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
       <symbol id="fs-coffee" viewBox="0 0 24 24"><path d="M3 8h13v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM16 9h2a3 3 0 0 1 0 6h-2M6 3v2m4-2v2m4-2v2M2 22h18"/></symbol>
       <symbol id="fs-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+      <symbol id="fs-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
       <symbol id="fs-tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
     </defs>
   </svg>
@@ -108,14 +109,27 @@
         <summary aria-label="More tools" title="More tools"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-menu"/></svg><span>More</span></summary>
         <div id="tool-sheet">
           <h3>Workspace</h3>
-          <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
-          <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
-          <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
+          <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping<svg class="glyph auth-lock-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg></button>
+          <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates<svg class="glyph auth-lock-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg></button>
+          <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox<span class="tool-right"><svg class="glyph auth-lock-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg><span id="outbox-badge" class="badge">0</span></span></button>
           <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
             title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts<svg class="glyph auth-lock-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg>
           </button>
           <button id="show-keys" type="button" class="btn"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
+          <h3>Security</h3>
+          <button id="btn-auth-unlock" type="button" class="btn btn-ghost btn-sm">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg>
+            <span id="label-auth-unlock">Unlock protected views</span>
+          </button>
+          <button id="btn-auth-lock" type="button" class="btn btn-ghost btn-sm hidden">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg>
+            <span>Lock protected views</span>
+          </button>
+          <button id="btn-auth-reset" type="button" class="btn btn-ghost btn-sm hidden">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>
+            <span>Re-pair authenticator</span>
+          </button>
           <h3>Settings</h3>
           <button id="btn-connections" class="btn btn-ghost btn-sm">
             <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Connections
@@ -237,7 +251,7 @@
           <h3>Quick actions</h3>
           <div class="quick-links">
             <button id="find-client" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>Find client <kbd>/</kbd></button>
-            <button id="home-prompts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg>Message prompts <kbd>P</kbd></button>
+            <button id="home-prompts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg>Message prompts <svg class="glyph auth-lock-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg><kbd>P</kbd></button>
             <button id="home-shortcuts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>Keyboard shortcuts <kbd>?</kbd></button>
           </div>
         </div>
@@ -1036,6 +1050,48 @@
     </div>
   </div>
 
+  <!-- MODAL: AUTHENTICATOR APP UNLOCK & SETUP -->
+  <div id="modal-auth" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <div>
+          <div id="auth-modal-eyebrow" class="eyebrow">Protected access</div>
+          <h3 id="auth-modal-title">Unlock protected views</h3>
+        </div>
+        <button class="btn btn-icon close-modal" data-close="modal-auth" aria-label="Close">✕</button>
+      </div>
+      <form id="auth-form">
+        <div class="modal-body auth-modal-body">
+          <p id="auth-modal-desc" class="muted text-sm">Enter the 6-digit code from your authenticator app to unlock Mapping, Templates, Outbox, and Prompts for this session.</p>
+          <div id="auth-setup-panel" class="auth-setup-panel hidden">
+            <div class="auth-qr-card">
+              <div id="auth-qr-wrap" class="auth-qr-wrap"></div>
+              <p class="muted text-xs">Scan with Google Authenticator, Authy, or Microsoft Authenticator.</p>
+            </div>
+            <details class="conn-options">
+              <summary>Can't scan? Enter setup key manually</summary>
+              <div class="auth-manual-key">
+                <code id="auth-setup-key"></code>
+                <button id="btn-auth-copy-key" type="button" class="btn btn-ghost btn-sm">Copy</button>
+              </div>
+              <button id="btn-auth-regen-key" type="button" class="link-btn">Generate new key</button>
+            </details>
+          </div>
+          <div class="field">
+            <label id="auth-code-label" for="auth-code-input">6-digit authenticator code</label>
+            <input id="auth-code-input" class="input auth-otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" required />
+          </div>
+          <div id="auth-error" class="alert-box auth-error hidden" role="alert"></div>
+        </div>
+        <div class="modal-foot auth-modal-foot">
+          <button id="btn-auth-switch-reset" type="button" class="link-btn hidden">Re-pair authenticator</button>
+          <button type="button" class="btn btn-ghost close-modal" data-close="modal-auth">Cancel</button>
+          <button id="btn-auth-submit" type="submit" class="btn btn-primary">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST -->
   <div id="toast-host" class="toast-host"></div>
 
@@ -1111,6 +1167,7 @@
       <div id="hour-choices"></div>
     </div>
   </dialog>
+  <script src="/static/qr.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/breaks.js"></script>
 </body>

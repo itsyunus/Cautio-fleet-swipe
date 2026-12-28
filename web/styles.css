@@ -479,6 +479,22 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
 .prompt-item-actions { justify-content:flex-end }
 .alert-box,.key-warning { border-radius:12px; padding:12px 14px; color:var(--amber); background:var(--amber-bg); font-size:13px; margin-bottom:14px }
 .alert-box.connected { color:var(--green); background:var(--success-bg) }
+.auth-lock-glyph { width:15px; height:15px; color:var(--amber); flex:none }
+#tool-sheet button .auth-lock-glyph { width:15px; height:15px; color:var(--amber); margin-left:auto }
+#tool-sheet .tool-right { margin-left:auto; display:inline-flex; align-items:center; gap:6px }
+#tool-sheet .tool-right .auth-lock-glyph,#tool-sheet .tool-right .badge { margin-left:0 }
+body.auth-unlocked .auth-lock-glyph { display:none !important }
+.auth-modal-body { display:grid; gap:14px }
+.auth-setup-panel { display:grid; gap:10px }
+.auth-qr-card { display:grid; place-items:center; gap:10px; padding:16px; border-radius:14px; background:var(--surface-2); border:1px solid var(--border); text-align:center }
+.auth-qr-wrap { background:#fff; padding:10px; border-radius:12px; display:inline-flex; box-shadow:0 2px 10px #00000014 }
+.auth-qr-wrap svg { display:block; max-width:100%; height:auto }
+.auth-manual-key { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.auth-manual-key code { flex:1; word-break:break-all; padding:8px 10px }
+.auth-otp-input { text-align:center; font-size:24px; font-weight:700; letter-spacing:.38em; font-variant-numeric:tabular-nums; min-height:52px }
+.auth-error { margin-bottom:0; color:var(--red); background:var(--red-dim) }
+.auth-modal-foot { gap:8px }
+#btn-auth-switch-reset { margin-right:auto }
 #key-help { max-width:min(490px,94vw); margin:auto; padding:24px }
 #key-help::backdrop { background:var(--scrim) }
 #key-help form { float:right }
