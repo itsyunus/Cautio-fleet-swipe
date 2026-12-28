@@ -12,6 +12,12 @@ const state = {
   connections: { crm: {}, cautio: {}, whatsapp: {} },
   clients: [],
   slot: null,
+  shiftDate: null,
+  earlierHour: false,
+  hourStale: false,
+  reviewContext: null,
+  boardSource: null,
+  clientsSeq: 0,
   clientFilter: "pending",
   clientSearch: "",
   activeClient: null,
@@ -1156,25 +1162,137 @@ function updatePostButtonLabel() {
 
 // ---- CLIENTS SIDEBAR ----
 
-async function refreshClients({ silent = false } = {}) {
+function boardSource() {
+  const crm = state.connections.crm;
+  return JSON.stringify([state.settings.data_source, crm?.via, crm?.user?.empId ?? crm?.user?.name, crm?.user?.sid]);
+}
+
+function invalidateHour() {
+  state.hourStale = true;
+  state.crmSavePermits = {};
+  $("hour-switch").classList.add("historical");
+  $("slot-label").textContent = "Refresh hour";
+}
+
+function canReadHours() {
+  return state.settings.data_source === "live" && state.connections.crm?.via === "chrome-bridge";
+}
+
+function hourChangeBlocked() {
+  return state.crmSaving || state.postActionInFlight || state.pendingWaConfirm || _waStagingInFlight ||
+    state.waConfirmInFlight || state.inFlightActions.size || state.queue.length || state.snapshotLoading ||
+    state.offlineSnapshotLoading || document.querySelector(".modal-backdrop:not(.hidden):not(#modal-connections)");
+}
+
+function resetHourView() {
+  state.overviewAbort?.abort();
+  state.overviewSeq++;
+  state.snapshotSeq++;
+  state.offlineSnapshotSeq++;
+  state.activeClient = null;
+  state.overview = null;
+  state.reviewContext = null;
+  state.clientSearch = $("client-search").value = "";
+  state.clientFilter = "pending";
+  document.querySelectorAll(".filter-pill").forEach(el => el.classList.toggle("active", el.dataset.filter === "pending"));
+  $("stage-active").classList.add("hidden");
+  $("stage-empty").classList.remove("hidden");
+  hideAllPanels();
+  setQueueOpen(false);
+  document.querySelector(".stage").scrollTop = 0;
+}
+
+async function readShiftHours() {
+  const seq = state.clientsSeq;
+  const [{ ok, data }, me] = await Promise.all([
+    bridgeFetch("/api/dashboard/my-day"), bridgeFetch("/api/auth/me")
+  ]);
+  if (seq !== state.clientsSeq) throw new Error("The client list changed. Reopen working hours.");
+  const account = state.connections.crm?.user;
+  if (!me.ok || !account?.empId || String(account.empId) !== String(me.data?.user?.empId) ||
+      (account.sid && me.data?.user?.sid !== account.sid)) {
+    invalidateHour();
+    throw new Error("Check the signed-in CRM account in Connections before changing hours.");
+  }
+  if (!ok || !data?.date || !Array.isArray(data.timeline)) throw new Error("Could not load your CRM hours. Check Connections.");
+  if (data.date !== state.shiftDate) {
+    invalidateHour();
+    throw new Error("Your shift changed. Load the current hour first.");
+  }
+  if (!state.earlierHour && data.timeline.some(entry => entry.hour === state.slot && entry.state === "done")) {
+    invalidateHour();
+  }
+  return data;
+}
+
+function assignedRows(entry) {
+  return (entry.clients || []).filter(c => c.client && !c.unclaimed && !c.isCustom);
+}
+
+function hasHourPermit(permit) {
+  return !!(permit?.token && permit.recordVersion);
+}
+
+function previousHourData(day, hour) {
+  const entry = day.timeline.find(e => e.hour === hour);
+  if (day.date !== state.shiftDate || entry?.state !== "done" || entry.isOnLeave || entry.isCustom) {
+    throw new Error("This working hour is no longer available.");
+  }
+  const clients = assignedRows(entry);
+  if (!clients.length || (!state.settings.dry_run && clients.some(c => !hasHourPermit(c.savePermit)))) {
+    throw new Error("CRM could not verify the assigned clients for this hour. Refresh your shift.");
+  }
+  return { hour, shiftDate: day.date, clients, filled: Object.fromEntries(clients.map(c => [c.client, c])), updatedToday: day.updatedOn || {} };
+}
+
+// Current assignments come from the live split. Earlier assignments and their
+// individual save permits come from the signed-in employee's shift timeline.
+async function refreshClients({ silent = false, picker = null, day = null, hour = state.earlierHour ? state.slot : null } = {}) {
+  const seq = ++state.clientsSeq;
+  const source = boardSource();
+  const stale = () => seq !== state.clientsSeq || source !== boardSource() || (picker && !picker());
   try {
     let data;
-    if (state.settings.data_source === "live" && state.connections.crm?.via === "chrome-bridge") {
-      const br = await bridgeFetch("/api/clients/current");
-      if (!br.ok || br.data?.reason) {
-        throw new Error(br.data?.reason === "expired" ? "CRM session expired in Chrome — log into CRM tab" : (br.error || `CRM HTTP ${br.status}`));
-      }
-      const raw = br.data || {};
-      const slot = raw.hour;
-      (raw.clients || []).forEach((item) => {
-        if (item.client && item.savePermit && slot !== undefined && slot !== null) {
-          state.crmSavePermits[`${slot}|${item.client}`] = item.savePermit;
+    let raw = null;
+    const permits = {};
+    if (source !== state.boardSource) hour = null;
+    if (canReadHours()) {
+      if (hour !== null) {
+        raw = previousHourData(day || await readShiftHours(), hour);
+      } else {
+        const br = await bridgeFetch("/api/clients/current");
+        if (!br.ok || br.data?.reason || !Array.isArray(br.data?.clients)) {
+          throw new Error(br.data?.reason === "expired" ? "CRM session expired in Chrome — log into CRM tab" : (br.error || `CRM HTTP ${br.status}`));
         }
-      });
+        raw = br.data;
+      }
+      if (stale()) return false;
+      if (!Number.isInteger(raw.hour) || raw.hour < 0 || raw.hour > 23) throw new Error("CRM did not return a valid working hour.");
+      for (const item of raw.clients) {
+        if (item.client && item.savePermit) permits[`${raw.hour}|${item.client}`] = item.savePermit;
+      }
       data = await api("/api/clients/enrich", { method: "POST", body: JSON.stringify(raw) });
+      if (data.slot !== raw.hour || !Array.isArray(data.clients)) throw new Error("Working hour mismatch. Refresh the client list.");
     } else {
       data = await api("/api/clients");
     }
+    if (stale()) return false;
+    const shiftDate = raw?.shiftDate ?? null;
+    const changed = state.hourStale || state.slot !== data.slot || shiftDate !== state.shiftDate || source !== state.boardSource || state.earlierHour !== (hour !== null);
+    if (changed && state.boardSource !== null) {
+      if (hourChangeBlocked() || (!picker && state.activeClient && !$("stage-active").classList.contains("hidden"))) {
+        if (!picker) invalidateHour();
+        toast("The CRM hour changed. Select a working hour before saving.", "warn");
+        return false;
+      }
+      resetHourView();
+      state.optimisticSavedClients.clear();
+    }
+    state.boardSource = source;
+    state.hourStale = false;
+    state.shiftDate = shiftDate;
+    state.earlierHour = hour !== null;
+    state.crmSavePermits = permits;
     const now = Date.now();
     state.clients = (data.clients || []).map((c) => {
       const opt = state.optimisticSavedClients.get(c.client);
@@ -1188,9 +1306,12 @@ async function refreshClients({ silent = false } = {}) {
       return c;
     });
     state.slot = data.slot;
-    $("slot-label").textContent = formatSlot(data.slot);
+
     renderClientList();
+    return true;
   } catch (e) {
+    if (stale()) return false;
+    if (picker) throw e;
     if (silent) {
       console.warn("Background client refresh skipped:", e);
       return;
@@ -1198,6 +1319,85 @@ async function refreshClients({ silent = false } = {}) {
     $("client-list").innerHTML = `<div class="panel muted text-sm">${escapeHtml(e.message)}<br/><br/><button id="btn-sidebar-reconnect" class="btn btn-primary btn-sm">Open Connections</button></div>`;
     $("btn-sidebar-reconnect").onclick = () => $("btn-connections").click();
   }
+}
+
+function bindHourPicker() {
+  const picker = $("hour-picker");
+  if (!picker) return;
+  const choices = $("hour-choices");
+  const note = $("hour-note");
+  let request = 0;
+  $("hour-close").onclick = () => picker.close();
+  $("hour-switch").onclick = async () => {
+    if (hourChangeBlocked()) {
+      toast("Finish the current action or clear queued messages before switching hours.", "warn");
+      return;
+    }
+    const token = ++request;
+    const source = boardSource();
+    choices.replaceChildren();
+    note.textContent = "Loading working hours…";
+    picker.showModal();
+    const add = (label, detail, selected, action) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "hour-option";
+      button.setAttribute("aria-pressed", String(selected));
+      button.disabled = !action;
+      for (const text of [label, detail]) {
+        const span = document.createElement("span");
+        span.textContent = text;
+        button.append(span);
+      }
+      button.onclick = async () => {
+        if (selected) return picker.close();
+        if (source !== boardSource() || hourChangeBlocked()) return picker.close();
+        if (state.activeClient && !$("stage-active").classList.contains("hidden") &&
+            !confirm("Switch working hours? This closes the active client and discards unsaved review changes.")) return;
+        const buttons = [...choices.querySelectorAll("button:enabled")];
+        buttons.forEach(b => { b.disabled = true; });
+        note.textContent = "Loading clients…";
+        try {
+          const loaded = await refreshClients({ picker: () => request === token && picker.open, ...action });
+          if (request !== token || !picker.open) return;
+          if (!loaded) throw new Error("Could not switch. Close and reopen working hours.");
+          picker.close();
+          if ($("view-deck").classList.contains("hidden")) document.querySelector('[data-tab="deck"]').click();
+        } catch (e) {
+          if (request !== token || !picker.open) return;
+          note.textContent = e.message;
+          buttons.forEach(b => { b.disabled = false; });
+        }
+      };
+      choices.append(button);
+    };
+    if (!canReadHours()) {
+      note.textContent = "Connect the live CRM through Chrome to see other working hours.";
+      add(formatSlot(state.slot), "Current", true, null);
+      return;
+    }
+    try {
+      const day = await readShiftHours();
+      if (request !== token || !picker.open || source !== boardSource()) return;
+      note.textContent = "Choose an assigned CRM hour. Vehicle counts, alerts and snapshots stay live.";
+      if (!day.timeline.some(e => e.state === "current")) add("Current hour", "Refresh from CRM", false, { hour: null });
+      for (const e of day.timeline) {
+        if (!Number.isInteger(e.hour) || e.hour < 0 || e.hour > 23) continue;
+        const current = e.state === "current";
+        const rows = assignedRows(e);
+        const count = `${rows.filter(c => c.status).length}/${rows.length} done`;
+        const detail = e.isOnLeave ? "On leave" : e.isCustom ? "Other duty" : e.state === "upcoming" ? "Upcoming" :
+          current ? "Current · " + count : rows.length ? count : "No clients";
+        const allowed = !e.isOnLeave && !e.isCustom && (current || (e.state === "done" && rows.length));
+        const selected = !state.hourStale && e.hour === state.slot && current !== state.earlierHour;
+        add(formatSlot(e.hour).replace(/ slot$/, ""), detail, selected, allowed ? { day, hour: current ? null : e.hour } : null);
+      }
+    } catch (e) {
+      if (request !== token || !picker.open) return;
+      note.textContent = e.message;
+      add("Current hour", "Refresh from CRM", false, { hour: null });
+    }
+  };
 }
 
 function formatSlot(hour) {
@@ -1236,14 +1436,17 @@ function renderClientList() {
   $("shift-total").textContent = state.clients.length;
   $("shift-pending").textContent = pending.length;
   $("shift-done").textContent = done.length;
-  $("shift-progress").max = state.clients.length || 1;
-  $("shift-progress").value = done.length;
-  $("home-slot").textContent = formatSlot(state.slot);
-  $("completion").max = state.clients.length || 1;
-  $("completion").value = done.length;
-  $("completion-text").textContent = state.clients.length
-    ? Math.round(done.length * 100 / state.clients.length) + "% complete"
-    : "No clients";
+  const selectedHour = formatSlot(state.slot).replace(/ slot$/, "");
+  $("selected-hour").textContent = selectedHour;
+  $("hour-switch").setAttribute("aria-label", "Switch working hour, " + selectedHour);
+  $("hour-switch").classList.toggle("historical", state.earlierHour || state.hourStale);
+  $("slot-label").textContent = state.hourStale ? "Refresh hour" : state.earlierHour ? "Earlier hour" : "";
+  $("home-slot").textContent = "Earlier hour · " + selectedHour;
+  $("home-slot").classList.toggle("hidden", !state.earlierHour);
+  const percent = state.clients.length ? Math.round(done.length * 100 / state.clients.length) : 0;
+  $("completion").style.setProperty("--progress", percent + "%");
+  $("completion").setAttribute("aria-valuenow", String(percent));
+  $("completion-text").textContent = percent + "%";
   $("next-label").textContent = search ? "First match" : state.clientFilter === "pending" ? "Next pending client" : "First in queue";
   $("next-client").textContent = first?.client || (pending.length || search || !state.clients.length || state.clientFilter !== "pending" ? "No matching clients" : "All clients reviewed");
   $("next-info").textContent = first
@@ -1260,6 +1463,7 @@ function renderClientList() {
   filtered.forEach((c) => {
     const div = document.createElement("button");
     div.type = "button";
+    div.setAttribute("aria-label", c.client + ", " + (c.status || "Pending"));
     div.setAttribute("aria-current", String(state.activeClient === c.client));
     div.className = `client-item ${state.activeClient === c.client ? "active" : ""}`;
     const name = String(c.client || "").trim();
@@ -1382,6 +1586,7 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
 
     const st = data.live_status;
     $("active-client-sub").textContent = `${m.monitoring_org_name || clientName} · ${data.alerts.length} ${data.alerts.length === 1 ? "alert" : "alerts"}`;
+    if (state.earlierHour) $("active-client-sub").textContent += ` · CRM ${formatSlot(state.slot)} · Counts and evidence are live`;
     renderFleetStrip(st);
     populateVehicleFilterDropdown();
     syncAlertFilterControls();
@@ -3000,7 +3205,14 @@ function openCrmReviewModal() {
   const misList = Array.from(state.misalignedVehicles);
   const totalAlertsPosted = state.postedCount + state.queue.length;
 
-  $("crm-review-title").textContent = state.activeClient;
+  $("crm-hour-warning").classList.toggle("hidden", !state.earlierHour);
+  // A sidebar refresh must never attach a different hour or record version to this draft.
+  state.reviewContext = {
+    client: state.activeClient, hour: state.slot, date: state.shiftDate,
+    source: state.boardSource, earlier: state.earlierHour, dryRun: state.settings.dry_run,
+    permit: state.crmSavePermits[`${state.slot}|${state.activeClient}`]
+  };
+  $("crm-review-title").textContent = `${state.activeClient} · ${formatSlot(state.slot)}`;
   $("crm-inp-live").value = st.live;
   $("crm-inp-alerts").value = totalAlertsPosted;
   $("crm-inp-misaligned").value = misList.join(", ");
@@ -3019,10 +3231,22 @@ function openCrmReviewModal() {
   $("crm-inp-fatigue-count").value = hasFatigue ? state.fatiguePostedCount : "";
   $("crm-inp-fatigue-count").disabled = !hasFatigue;
   $("crm-inp-notes").value = "";
+  if (state.earlierHour) {
+    const row = state.clients.find(c => c.client === state.activeClient);
+    // An earlier CRM record must never be overwritten with today's live telemetry.
+    $("crm-inp-live").value = row?.liveVehicles ?? "";
+    $("crm-inp-alerts").value = row?.alertCount ?? "";
+    $("crm-inp-misaligned").value = row?.misalignVehicles ?? "";
+    $("crm-inp-status").value = row?.status || "";
+    $("crm-inp-fatigue").value = row?.fatigue || "No";
+    $("crm-inp-fatigue-count").value = row?.fatigueCount ?? "";
+    $("crm-inp-fatigue-count").disabled = row?.fatigue !== "Yes";
+    $("crm-inp-notes").value = row?.notes ?? "";
+  }
 
   const bdEl = $("crm-misalign-breakdown");
   if (bdEl) {
-    const parts = misList.map((plate) => {
+    const parts = (state.earlierHour ? [] : misList).map((plate) => {
       const m = state.misalignDetails.get(plate);
       if (!m) return `${plate} (Misaligned)`;
       return `${plate} (${MISALIGN_TYPE_LABELS[m.type] || m.type} · ${MISALIGN_CAM_LABELS[m.camera] || m.camera})`;
@@ -3062,9 +3286,34 @@ function openCrmReviewModal() {
   $("crm-review-title").focus({ preventScroll: true });
 }
 
+function reviewStillCurrent(review) {
+  if (!review || review !== state.reviewContext || state.hourStale ||
+      review.client !== state.activeClient || review.hour !== state.slot ||
+      review.date !== state.shiftDate || review.earlier !== state.earlierHour ||
+      review.source !== boardSource() || review.dryRun !== state.settings.dry_run) return false;
+  const permit = state.crmSavePermits[`${review.hour}|${review.client}`];
+  return review.permit?.recordVersion === permit?.recordVersion &&
+    state.clients.some(c => c.client === review.client);
+}
+
 async function submitCrmSave() {
   if (state.crmSaving) return;
-  const savedClient = state.activeClient;
+  const review = state.reviewContext;
+  if (!reviewStillCurrent(review)) {
+    toast("The working hour or client record changed. Refresh the hour and reopen CRM review.", "warn");
+    return;
+  }
+  const { client: savedClient, hour, permit } = review;
+  if (state.earlierHour) {
+    if (!canReadHours() || (!state.settings.dry_run && !hasHourPermit(permit))) {
+      toast("Refresh this hour in CRM before saving.", "err");
+      return;
+    }
+    if (!$("crm-inp-status").value || !$("crm-inp-live").value || !$("crm-inp-live").checkValidity()) {
+      toast("Enter the vehicle count and status for the selected hour.", "warn");
+      return;
+    }
+  }
   const btn = $("btn-crm-confirm-save");
   const prevBtnText = btn?.textContent || "";
   state.crmSaving = true;
@@ -3077,6 +3326,10 @@ async function submitCrmSave() {
       await flushWhatsAppQueue(state.queue);
       state.postedCount += state.queue.length;
       state.queue = [];
+      if (!reviewStillCurrent(review)) {
+        toast("The queue was processed, but the CRM record changed. Reopen CRM review before saving.", "warn");
+        return;
+      }
     }
 
     const form = {
@@ -3096,10 +3349,9 @@ async function submitCrmSave() {
     let liveCrmUpdatedAt = null;
     let liveCrmBody = null;
     if (isLiveBridgeCrm) {
-      const permit = state.crmSavePermits[`${state.slot}|${savedClient}`];
       liveCrmBody = {
         client: savedClient,
-        slot: state.slot,
+        slot: hour,
         ...form,
         ...(permit ? { requestId: crypto.randomUUID(), saveToken: permit.token, recordVersion: permit.recordVersion } : {}),
       };
@@ -3107,8 +3359,8 @@ async function submitCrmSave() {
       if (!br.ok || !br.data?.success) {
         throw new Error(br.data?.error || br.error || `CRM update failed (${br.status})`);
       }
-      if (br.data.savePermit && state.slot !== null && state.slot !== undefined) {
-        state.crmSavePermits[`${state.slot}|${savedClient}`] = br.data.savePermit;
+      if (br.data.savePermit && hour != null) {
+        state.crmSavePermits[`${hour}|${savedClient}`] = br.data.savePermit;
       }
       liveCrmUpdatedAt = br.data.updatedAt || "now";
       res = { ok: true, dry_run: false };
@@ -3117,7 +3369,7 @@ async function submitCrmSave() {
         method: "POST",
         body: JSON.stringify({
           client: savedClient,
-          slot: state.slot,
+          slot: hour,
           form,
         }),
       });
@@ -3325,6 +3577,7 @@ async function openPromptsModal() {
   }
   renderPromptsLibrary();
   $("modal-prompts").classList.remove("hidden");
+  $("modal-prompts").querySelector("[data-close]").focus();
 }
 
 function renderPromptsLibrary() {
@@ -3485,7 +3738,42 @@ async function loadOutboxTab() {
 
 // ---- BINDINGS ----
 
+function bindWorkspaceMenu() {
+  const menu = $("workspace-menu");
+  const summary = menu.querySelector("summary");
+  document.addEventListener("click", event => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) {
+      event.preventDefault();
+      menu.open = false;
+      summary.focus();
+    }
+  });
+  menu.addEventListener("focusout", event => {
+    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+  });
+  // Restore focus before the chosen tool opens a dialog.
+  $("tool-sheet").addEventListener("click", event => {
+    if (event.target.closest("button") && menu.open) {
+      menu.open = false;
+      summary.focus();
+    }
+  }, true);
+  const filters = $("alert-types");
+  filters.addEventListener("keydown", event => {
+    if (event.key === "Escape" && filters.open) {
+      filters.open = false;
+      filters.querySelector("summary").focus();
+    }
+    event.stopPropagation();
+  });
+}
+
 function bindUI() {
+  bindWorkspaceMenu();
+  bindHourPicker();
   // Nav Tabs
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.onclick = () => {
@@ -3506,15 +3794,23 @@ function bindUI() {
 
   // Top toggles
   $("btn-source-toggle").onclick = async () => {
+    if (hourChangeBlocked()) {
+      toast("Finish this action and clear your queue before changing data sources.", "warn");
+      return;
+    }
     try {
       const next = state.settings.data_source === "demo" ? "live" : "demo";
       const data = await api("/api/settings", { method: "POST", body: JSON.stringify({ data_source: next }) });
       state.settings = data.settings;
       renderTopControls();
       toast(`Switched to ${next.toUpperCase()} data`);
-      state.activeClient = null;
-      $("stage-active").classList.add("hidden");
-      $("stage-empty").classList.remove("hidden");
+      resetHourView();
+      state.earlierHour = false;
+      state.slot = state.shiftDate = null;
+      state.clients = [];
+      state.crmSavePermits = {};
+      state.optimisticSavedClients.clear();
+      renderClientList();
       await refreshClients();
     } catch (e) { toast(e.message, "err"); }
   };
@@ -4026,6 +4322,7 @@ function bindUI() {
     if ($("inp-backend-url")) $("inp-backend-url").value = getApiBase() || window.location.origin;
     refreshHealth();
     $("modal-connections").classList.remove("hidden");
+    $("modal-connections").querySelector("[data-close]").focus();
   };
   if ($("btn-backend-save")) {
     $("btn-backend-save").onclick = async () => {
@@ -4408,6 +4705,7 @@ function bindUI() {
 
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || e.isComposing || e.altKey || help.open) return;
+    if (document.querySelector("dialog[open], #workspace-menu[open]")) return;
     if (e.ctrlKey || e.metaKey) {
       if (e.key !== "Enter" || e.shiftKey) return;
       const modal = topModal();
@@ -4484,7 +4782,7 @@ function bindUI() {
       if (key === "Escape") { setQueueOpen(false); $("queue-toggle").focus(); }
       return;
     }
-    if (row || focused.closest("video, audio, .sidebar, #alert-types summary, #delivery-toggle, #queue-toggle, #theme-toggle")) return;
+    if (row || focused.closest("video, audio, .sidebar, .topbar, #alert-types, #delivery-settings, #delivery-toggle, #queue-toggle")) return;
     if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
     if (!visible($("stage-active"))) return;
     if (key === "d") {

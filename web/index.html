@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-layout="orbit">
 
 <head>
   <meta charset="UTF-8" />
@@ -36,6 +36,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/workspace.css" />
 </head>
 
 <body>
@@ -63,6 +64,9 @@
       <symbol id="fs-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16H3V3h13v1"/></symbol>
       <symbol id="fs-skip" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM19 5v14"/></symbol>
       <symbol id="fs-send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
+      <symbol id="fs-coffee" viewBox="0 0 24 24"><path d="M3 8h13v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM16 9h2a3 3 0 0 1 0 6h-2M6 3v2m4-2v2m4-2v2M2 22h18"/></symbol>
+      <symbol id="fs-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+      <symbol id="fs-tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
     </defs>
   </svg>
   <!-- TOP HEADER -->
@@ -76,49 +80,56 @@
       <span class="brand-title">Fleet Swipe</span>
     </div>
 
-    <nav class="nav-tabs" aria-label="Workspace">
-      <button class="nav-tab active" aria-current="page" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe deck</button>
-      <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
-      <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
-      <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
-    </nav>
-
-    <div class="top-controls">
-      <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
-        <span class="dot"></span>
-        <span id="label-source">Demo data</span>
+    <button class="nav-tab active" aria-current="page" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe deck</button>
+    <div class="work-tools">
+      <button id="hour-switch" type="button" class="btn" aria-haspopup="dialog" aria-controls="hour-picker" title="Switch working hour" aria-label="Switch working hour">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg> <span id="selected-hour">Working hour</span> <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
       </button>
-
+      <button id="break-switch" title="Check your break in the CRM. The CRM also checks for inactivity." type="button" class="btn" aria-haspopup="dialog" aria-controls="break-panel">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-coffee"/></svg> <span id="break-label">CRM break</span>
+      </button>
       <button id="btn-dryrun-toggle" class="pill pill-safe"
         title="When ON, no real WhatsApp messages or CRM updates are sent">
         <span class="dot"></span>
         <span id="label-dryrun">Dry run on</span>
       </button>
-
-      <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
-        title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
-        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
-      </button>
-
-      <button id="btn-connections" class="btn btn-ghost btn-sm">
-        Connections
-        <span class="conn-dots">
-          <span id="dot-crm" class="conn-dot" title="CRM"></span>
-          <span id="dot-cautio" class="conn-dot" title="Cautio AI"></span>
-          <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
-        </span>
-      </button>
-
       <button id="theme-toggle" type="button" class="btn btn-icon" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode">
         <svg class="glyph theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg>
         <svg class="glyph theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
       </button>
+      <details id="workspace-menu">
+        <summary aria-label="More tools" title="More tools"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-menu"/></svg><span>More</span></summary>
+        <div id="tool-sheet">
+          <h3>Workspace</h3>
+          <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
+          <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
+          <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
+          <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
+            title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
+          </button>
+          <button id="show-keys" type="button" class="btn"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
+          <h3>Settings</h3>
+          <button id="btn-connections" class="btn btn-ghost btn-sm">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Connections
+            <span class="conn-dots">
+              <span id="dot-crm" class="conn-dot" title="CRM"></span>
+              <span id="dot-cautio" class="conn-dot" title="Cautio AI"></span>
+              <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
+            </span>
+          </button>
+          <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Data source
+            <span id="label-source">Demo data</span>
+          </button>
+        </div>
+      </details>
     </div>
   </header>
 
   <!-- MAIN VIEW: SWIPE DECK -->
   <main id="view-deck" class="workspace">
-    <!-- LEFT SIDEBAR: CLIENT LIST -->
+    <!-- Client queue -->
     <button type="button" id="queue-toggle" class="btn btn-ghost" aria-controls="clients" aria-expanded="false">
       <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Clients <span id="queue-summary"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
     </button>
@@ -127,11 +138,10 @@
         <div class="sidebar-title-row">
           <div>
             <h2>Clients</h2>
-            <div id="slot-label" class="slot-label">Current slot</div>
+            <div id="slot-label" class="slot-label"></div>
           </div>
           <button id="btn-refresh-clients" class="btn btn-icon" title="Reload client list" aria-label="Refresh clients"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-rotate"/></svg></button>
         </div>
-        <progress id="shift-progress" max="1" value="0" aria-label="Clients completed"></progress>
         <label class="search-box">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>
           <input id="client-search" class="input" type="text" autocomplete="off" aria-label="Find a client" placeholder="Search clients" aria-keyshortcuts="/" />
@@ -146,99 +156,29 @@
       <div id="client-list" class="client-list"></div>
       <footer class="key-guide">
         <div><kbd>J</kbd> <kbd>K</kbd> Browse <kbd>Enter</kbd> Open</div>
-        <button id="show-keys" class="btn btn-ghost"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
       </footer>
     </aside>
 
-    <!-- RIGHT WORKSTAGE -->
+    <!-- Review workspace -->
     <section class="stage">
       <!-- Empty state when nothing selected -->
       <div id="stage-empty" class="shift-home">
         <div class="home-title">
           <h2>Shift overview</h2>
-          <span class="slot-chip"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg><span id="home-slot">Current slot</span></span>
+          <span id="home-slot" class="slot-chip hidden"></span>
         </div>
         <div class="next-review">
-          <div class="truck-art" aria-hidden="true">
-            <svg preserveAspectRatio="xMaxYMax meet" viewBox="0 0 500 280" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" fill="none">
-              <defs>
-                <linearGradient id="fleet-mist"><stop stop-color="var(--hero)"/><stop offset="1" stop-color="var(--hero)" stop-opacity="0"/></linearGradient>
-                <linearGradient id="fleet-white" x2=".8" y2="1"><stop stop-color="var(--cargo,white)"/><stop offset="1" stop-color="var(--cargo-side,#e2f4ee)"/></linearGradient>
-                <linearGradient id="fleet-emerald" x2=".3" y2="1"><stop stop-color="#19b98d"/><stop offset="1" stop-color="#007554"/></linearGradient>
-                <g id="fleet-tyre">
-                  <path fill="#112934" d="M0-22h-11a17 22 0 0 0 0 44H0Z"/>
-                  <ellipse rx="17" ry="22" fill="#253e4b"/>
-                  <ellipse rx="10.5" ry="14" fill="#ccede7"/>
-                  <ellipse rx="6" ry="8.5" fill="#79a6a9"/>
-                  <ellipse cx="1.5" cy="1" rx="3.7" ry="5" fill="#f4fffa"/>
-                </g>
-              </defs>
-              <path fill="var(--sky,#c5e9e3)" d="M0 204C61 190 95 49 198 45c81-4 116 19 196-13C456 8 496 8 530 13v242H0Z"/>
-              <circle cx="394" cy="65" r="39" fill="#ffcc53"/>
-              <path fill="var(--cloud,white)" d="M49 67a10 10 0 0 1 10-10h9a18 18 0 0 1 34-5 13 13 0 0 1 20 8h11a7 7 0 0 1 7 7zm258-33a12 12 0 0 1 14-11 14 14 0 0 1 27 3h7q9 0 9 8zm103 51a11 11 0 0 1 12-10 21 21 0 0 1 40-4 11 11 0 0 1 16 7h13q6 0 6 7Z"/>
-              <path fill="var(--city,#9ed6d4)" d="M64 173v-53h33V91q0-4 4-4h21v50h11V80h16v-9h16v9h9v44h9v-19h60v18h119V98h35v19h25V96h23v6h13v35h22v-34h26v91Z"/>
-              <path fill="#effff9" opacity=".7" d="M139 88h23v4h-23zM139 98h23v4h-23zM139 108h23v4h-23zM103 95h5v15h-5zM426 103h4v26h-4zM436 103h4v26h-4z"/>
-              <path fill="var(--hills,#a1e3bf)" d="M0 145q80 5 146-15t135 2q45 15 101-2t118-11v116H0Z"/>
-              <g fill="var(--trees,#58be95)">
-                <rect x="68" y="98" width="36" height="67" rx="18"/>
-                <rect x="425" y="110" width="29" height="49" rx="14"/>
-                <rect x="461" y="67" width="41" height="87" rx="20"/>
-              </g>
-              <g fill="#229477">
-                <rect x="103" y="118" width="26" height="48" rx="13"/>
-                <rect x="391" y="91" width="36" height="69" rx="18"/>
-                <rect x="449" y="110" width="24" height="48" rx="12"/>
-              </g>
-              <path stroke="#146751" stroke-linecap="round" stroke-width="3" d="M86 130v43m0-24-8-7m38 4v23m293-47v41m0-26 7-8m23 9v25m42-53v53m0-35 9-10"/>
-              <path fill="var(--grass,#83d2a0)" d="M0 168q113 7 297-4t203-11v99H0Z"/>
-              <path fill="var(--road,#afcccf)" d="M0 281v-63Q277 148 500 152v129Z"/>
-              <path stroke="var(--markings,white)" stroke-width="3" d="M0 228q233-70 500-72"/>
-              <path stroke="var(--markings,white)" stroke-width="5" d="M69 248l45-13m238-50 39-6m22-3 24-3m17-2 28-3"/>
-              <path fill="var(--hero)" d="M48 280q245-60 452-63v63Z"/>
-              <path stroke="var(--markings,white)" stroke-width="4" d="M10 277q210-63 490-65"/>
-              <path fill="url(#fleet-mist)" d="M0 0h135v280H0Z"/>
-              <path fill="var(--truck-shadow,#749eaa)" opacity=".8" d="M126 202 299 149l100 19-179 67q-11 5-24 2l-76-21q-22-7 6-14Z"/>
-              <!-- Chassis and far wheels -->
-              <ellipse cx="141" cy="198" rx="18" ry="22" fill="#112e39"/>
-              <path d="M168 176 369 120v45l-163 57Z" fill="#10333c"/>
-              <!-- Cargo body -->
-              <path fill="#86c2b7" d="m161 79 106 16v100l-106-19Z"/>
-              <path fill="#fff" d="m161 79 131-26 99 11v3L267 97Z"/>
-              <path fill="url(#fleet-white)" d="m267 95 124-31v88l-124 43Z"/>
-              <path fill="#007554" d="m267 184 124-41v10l-124 43Z"/>
-              <path fill="#064d42" d="m267 194 124-43v6l-124 44Z"/>
-              <path fill="#bbdfd6" d="m383 71 3-1v71l-3 1Z"/>
-              <path fill="#ff9360" d="m385 145 6-2v10l-6 2Z"/>
-              <g transform="matrix(1 -.29 0 1 319 120)">
-                <path fill="#007554" d="M-20 20-4-18h38l-5 11H4L1 0h19l-5 10H-3l-5 10Z"/>
-                <path fill="#48c398" d="M-24-18h13l-5 11h-8zM1 14h12l-3 6H-2Z"/>
-              </g>
-              <path fill="#396a75" d="m267 204 50-18v12l-50 18Z"/>
-              <path fill="#729fa8" d="m274 210 37-13v2l-37 13Z"/>
-              <use href="#fleet-tyre" transform="translate(351 173) skewY(-11) scale(.91)"/>
-              <!-- Cab -->
-              <path fill="#2dc49a" d="m144 118 19-22q4-5 13-4l65 8q17 2 22 15l-68 26Z"/>
-              <path fill="#81e9c9" d="m153 108 10-12q4-5 13-4l65 8 6 2-27 9Z"/>
-              <path fill="url(#fleet-emerald)" d="M119 178q0-4 2-9l14-46q3-13 16-12l63 8q9 2 7 12l-14 52-2 44-79-16q-7-2-7-9Z"/>
-              <path fill="#00644b" d="m205 180 13-51q1-7-6-10l39-10q12-2 12 10v85l-58 23Z"/>
-              <path fill="#103d46" d="M128 169q-3 0-2-5l12-37q1-4 5-4l62 8q5 1 4 5l-10 39q-1 5-5 4Z"/>
-              <path fill="#26616d" d="m129 162 10-34q1-2 4-2l58 8-38 32Z"/>
-              <path fill="#458490" d="m136 159 8-30 17 2-8 31Z"/>
-              <path fill="#0d303a" d="m214 173 11-40q1-5 6-6l18-5q5-1 5 3v37q0 3-5 5l-30 10q-6 2-5-4Z"/>
-              <path fill="#2e6672" d="m222 166 8-33 18-5-8 32Z"/>
-              <path fill="#109d79" d="m214 183 42-14v26q-13-17-31 3l-11 3Z"/>
-              <path stroke="#103d46" stroke-width="3.5" stroke-linecap="round" d="m245 178 6-2m-43-25 13 1m-89-10-10-1"/>
-              <rect x="114" y="132" width="10" height="20" rx="4" fill="#153440"/>
-              <rect x="209" y="141" width="12" height="22" rx="4" fill="#153440"/>
-              <path fill="#0e333c" d="m129 178 66 11-5 16-56-11Z"/>
-              <path stroke="#52878c" stroke-width="2" d="m132 183 60 10m-58-5 57 10"/>
-              <path fill="#ffda76" d="m119 183 11 3 6 11-17-4zm74 13 12-3v14l-17-3Z"/>
-              <path fill="#fff" d="m119 184 11 2 4 7-15-3zm74 12 12-3v9l-15-3Z"/>
-              <path fill="#144555" d="m117 199 89 16v13l-84-17q-5-1-5-6Z"/>
-              <path fill="#ffcb4d" d="m151 202 20 4v7l-20-4Z"/>
-              <use href="#fleet-tyre" transform="translate(236 215) skewY(-10)"/>
-            </svg>
-          </div>
+          <svg aria-hidden="true" class="hills-art" viewBox="0 0 580 170" preserveAspectRatio="none">
+            <circle cx="424" cy="80" r="61" fill="#ffcd64"/>
+            <path fill="#6ab49a" d="M0 122Q64 66 143 90T300 94T440 66T580 28V170H0Z"/>
+            <path fill="#27846e" d="M0 64Q76 38 201 99T432 110T580 67V170H0Z"/>
+            <path fill="#0b5e50" d="M0 124Q88 74 227 113T442 130T580 101V170H0Z"/>
+            <path d="M59 172Q94 137 236 137T332 103T392 79Q340 91 379 109T305 151T220 172Z" fill="#e3f6cf"/>
+            <g fill="#113c37"><path id="pine" d="M0 0l-9 24h5l-10 21h10l-10 16h12v10h4V61h12L4 45h10L4 24h5Z"/>
+            <use href="#pine" transform="translate(42 62)"/><use href="#pine" transform="translate(74 91) scale(.74)"/>
+            <use href="#pine" transform="translate(512 94) scale(.7)"/><use href="#pine" transform="translate(550 37) scale(1.4)"/>
+            </g>
+          </svg>
           <div class="review-content">
             <div class="up-next" id="next-label">Client review</div>
             <h3 id="next-client">Choose a client</h3>
@@ -247,27 +187,24 @@
           </div>
         </div>
         <div class="progress-card">
-          <div class="shift-completion">
-            <div><h3>Shift progress</h3><span id="completion-text">—</span></div>
-            <progress id="completion" max="1" value="0" aria-label="Shift progress"></progress>
+          <h3>Shift progress</h3>
+          <div id="completion" class="completion-ring" role="progressbar" aria-label="Shift progress" aria-valuenow="0">
+            <strong id="completion-text">0%</strong>
           </div>
-        <div class="shift-stats">
-          <div class="metric">
-            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clients"/></svg></span>
-            <div class="metric-title">Total clients</div>
-            <strong id="shift-total">—</strong>
+          <div class="shift-stats">
+            <div class="metric">
+              <div class="metric-title">Total clients</div>
+              <strong id="shift-total">—</strong>
+            </div>
+            <div class="metric">
+              <div class="metric-title">Pending review</div>
+              <strong id="shift-pending">—</strong>
+            </div>
+            <div class="metric">
+              <div class="metric-title">Completed</div>
+              <strong id="shift-done">—</strong>
+            </div>
           </div>
-          <div class="metric">
-            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg></span>
-            <div class="metric-title">Pending review</div>
-            <strong id="shift-pending">—</strong>
-          </div>
-          <div class="metric">
-            <span class="metric-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-check"/></svg></span>
-            <div class="metric-title">Completed</div>
-            <strong id="shift-done">—</strong>
-          </div>
-        </div>
         </div>
         <div class="home-tools">
           <h3>Quick actions</h3>
@@ -524,7 +461,7 @@
         <div id="panel-tinder" class="tinder-layout hidden">
           <!-- Alert Filter Bar (mirrors cautio.ai filters + dedupe) -->
           <div class="alert-filter-bar">
-            <details id="alert-types"><summary>Alert types <span id="type-summary"></span></summary>
+            <details id="alert-types"><summary><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-tune"/></svg> Filters <span id="type-summary"></span></summary>
             <div class="chip-row">
               <span class="eyebrow">ALERTS:</span>
               <button class="chip active" data-atype="5">Phone Call (5)</button>
@@ -540,9 +477,7 @@
               <button class="chip" data-atype="35">Trip Dev (35)</button>
               <button class="chip" data-atype="all">All Types</button>
             </div>
-            </details>
-            <div class="filter-controls-row">
-              <div class="chip-row">
+            <div class="chip-row advanced-filters">
                 <select id="filter-past-hours" class="input input-sm" style="width:auto;"
                   title="Time range filter matching cautio.ai">
                   <option value="2" selected>Past 2h</option>
@@ -562,6 +497,8 @@
                   title="Keep only 1 alert per vehicle + alert type so repeat alerts do not clutter deck">Hide duplicate
                   alerts</button>
               </div>
+            </details>
+            <div class="filter-controls-row">
               <div class="deck-stats">
                 <span id="deck-progress" class="tag">0 / 0</span>
                 <span class="tag tag-green">Posted: <strong id="stat-posted">0</strong></span>
@@ -872,6 +809,7 @@
         <button class="btn btn-icon close-modal" data-close="modal-crm-review" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div id="crm-hour-warning" class="alert-box hidden">Earlier hour selected. Use counts and notes from that hour. Cameras and alerts show current data.</div>
         <div id="crm-queue-warning" class="alert-box hidden"></div>
 
         <div class="form-grid">
@@ -882,6 +820,7 @@
           <div class="field">
             <label>CRM status</label>
             <select id="crm-inp-status" class="input">
+              <option value="" disabled hidden>Choose a status</option>
               <option value="Updated">Updated</option>
               <option value="No Misalignment">No Misalignment</option>
               <option value="No New Misalignment">No New Misalignment</option>
@@ -1082,7 +1021,42 @@
     <p>Camera issue / Switch media / Reset text <span><kbd>M</kbd> <kbd>V</kbd> <kbd>R</kbd></span></p>
     <div class="key-warning">In Instant send mode, → can send immediately. Check your confirmation settings first.</div>
   </dialog>
+  <dialog id="break-panel" class="work-dialog" aria-labelledby="break-title">
+    <div class="work-dialog-head">
+      <h2 id="break-title">CRM breaks</h2>
+      <button type="button" class="btn btn-icon" id="break-close" aria-label="Close breaks" autofocus>✕</button>
+    </div>
+    <div class="work-dialog-body">
+      <div id="break-details" class="hidden">
+        <p class="muted text-sm" id="break-employee"></p>
+        <h3 id="break-state"></h3>
+        <strong id="break-clock" role="timer" style="font-size:2rem;font-variant-numeric:tabular-nums"></strong>
+        <p class="muted text-sm" id="break-start"></p>
+        <p id="break-total"></p>
+      </div>
+      <p role="status" id="break-message"></p>
+      <a class="link-btn" id="break-dashboard" href="https://cautio-crm-workforce.vercel.app/dashboard" target="_blank" rel="noopener noreferrer">Open CRM dashboard ↗</a>
+    </div>
+    <div class="work-dialog-actions">
+      <button type="button" class="btn btn-ghost" id="break-refresh">Refresh</button>
+      <button type="button" class="btn btn-ghost hidden" id="break-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary hidden" id="break-action"></button>
+      <button type="button" class="btn btn-primary hidden" id="break-confirm"></button>
+    </div>
+  </dialog>
+
+  <dialog id="hour-picker" class="work-dialog" aria-labelledby="hour-title">
+    <div class="work-dialog-head">
+      <h2 id="hour-title">Working hour</h2>
+      <button type="button" id="hour-close" class="btn btn-icon" aria-label="Close working hours" autofocus>✕</button>
+    </div>
+    <div class="work-dialog-body">
+      <p id="hour-note" role="status" class="muted"></p>
+      <div id="hour-choices"></div>
+    </div>
+  </dialog>
   <script src="/static/app.js"></script>
+  <script src="/static/breaks.js"></script>
 </body>
 
 </html>
