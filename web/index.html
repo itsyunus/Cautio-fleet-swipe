@@ -38,6 +38,7 @@
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/workspace.css" />
   <link rel="stylesheet" href="/static/break-manager.css" />
+  <link rel="stylesheet" href="/static/admin.css" />
 </head>
 
 <body class="site-locked">
@@ -110,6 +111,7 @@
         <summary aria-label="More tools" title="More tools"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-menu"/></svg><span>More</span></summary>
         <div id="tool-sheet">
           <h3>Workspace</h3>
+          <button type="button" class="nav-tab" data-tab="admin"><svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg> Admin panel</button>
           <button type="button" class="nav-tab" data-tab="break-manager"><svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Break Manager</button>
           <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
           <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
@@ -782,8 +784,7 @@
         <button class="btn btn-ghost" id="manager-refresh" aria-label="Refresh report" title="Refresh report">
           <svg class="glyph" aria-hidden="true"><use href="#fs-rotate"/></svg>
         </button>
-        <a class="btn btn-ghost hidden" id="break-manager-link" target="_blank" rel="noopener noreferrer">New tab ↗</a>
-        <button class="btn btn-primary hidden" id="manager-toggle" aria-controls="break-manager-frame" aria-expanded="false">Full dashboard</button>
+        <button class="btn btn-primary" id="manager-admin">Admin panel</button>
       </div>
     </div>
     <p id="break-manager-status" role="status" class="muted"></p>
@@ -834,7 +835,70 @@
         <button id="manager-next" class="btn btn-sm btn-ghost">Next</button>
       </div>
     </section>
-    <iframe id="break-manager-frame" class="hidden" title="Cautio Admin — Break Manager" referrerpolicy="no-referrer"></iframe>
+  </section>
+
+  <section id="view-admin" class="subpage hidden" aria-labelledby="admin-title">
+    <div class="manager-head">
+      <div>
+        <div class="eyebrow">Fleet Swipe</div>
+        <h2 id="admin-title">Admin panel</h2>
+      </div>
+      <div class="manager-actions">
+        <a id="admin-original" class="btn btn-ghost hidden" target="_blank" rel="noopener noreferrer">Full dashboard ↗</a>
+        <button class="btn btn-ghost" id="admin-back">Reports</button>
+        <button class="btn btn-ghost hidden" id="admin-lock"><svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg> Lock</button>
+      </div>
+    </div>
+    <form id="admin-login" class="manager-panel">
+      <svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg>
+      <h3>Unlock editing</h3>
+      <p class="muted text-sm">Only the owner can change live records. Editing locks when you leave this panel or after 15 minutes of inactivity.</p>
+      <label>Admin key<input class="input" id="admin-key" type="password" required autocomplete="off" spellcheck="false" /></label>
+      <button class="btn btn-primary">Unlock admin panel</button>
+    </form>
+    <p role="status" id="admin-status"></p>
+    <div class="hidden" id="admin-work">
+      <nav id="admin-navigation" aria-label="Admin sections"></nav>
+      <section class="manager-panel" id="admin-content">
+        <div class="manager-head">
+          <h3 id="admin-heading"></h3>
+          <div class="manager-actions">
+            <button class="btn btn-primary btn-sm hidden" id="admin-add">Add assignment</button>
+            <button class="btn btn-ghost btn-sm" id="admin-reload">Refresh</button>
+          </div>
+        </div>
+        <p class="muted text-sm" id="admin-help"></p>
+        <form id="admin-search" class="manager-actions">
+          <input type="search" class="input" id="admin-query" placeholder="Search all records" aria-label="Search all records" autocomplete="off"/>
+          <button class="btn">Search</button>
+        </form>
+        <div class="manager-grid" tabindex="0" role="region" aria-label="Admin records">
+          <table><thead id="admin-columns"></thead><tbody id="admin-rows"></tbody></table>
+        </div>
+        <div class="manager-actions" id="admin-pager">
+          <button class="btn btn-sm" id="admin-prev">Previous</button>
+          <span id="admin-count" class="muted text-sm"></span>
+          <button class="btn btn-sm" id="admin-next">Next</button>
+        </div>
+      </section>
+    </div>
+    <dialog class="work-dialog" id="admin-dialog" aria-labelledby="edit-title">
+      <form id="admin-edit">
+        <div class="work-dialog-head"><h2 id="edit-title"></h2><button id="admin-close" class="btn btn-icon" type="button" aria-label="Cancel">✕</button></div>
+        <div class="work-dialog-body">
+          <p id="edit-summary" class="text-sm"></p>
+          <div id="edit-fields"></div>
+          <label>Reason for change<textarea class="input" id="edit-reason" required minlength="3" maxlength="500" placeholder="Recorded in change history"></textarea></label>
+          <p id="edit-warning" class="text-sm"></p>
+          <p role="alert" id="edit-error"></p>
+        </div>
+        <div class="work-dialog-actions">
+          <button type="button" id="admin-remove" class="btn btn-danger">Remove break</button>
+          <button type="button" id="admin-cancel" class="btn btn-ghost">Cancel</button>
+          <button id="admin-save" class="btn btn-primary">Review</button>
+        </div>
+      </form>
+    </dialog>
   </section>
 
   <!-- MODAL: CONNECTIONS -->
@@ -1253,6 +1317,7 @@
   </dialog>
   <script src="/static/qr.js"></script>
   <script src="/static/break-manager.js"></script>
+  <script src="/static/admin.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/breaks.js"></script>
 </body>

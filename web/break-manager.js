@@ -1,10 +1,7 @@
-// Read-only Fleet view. The separate admin application handles all record edits.
+// Shared reports. The owner can switch to the protected admin panel to edit.
 function createBreakManager() {
   const view = $("view-break-manager");
   const report = $("manager-report");
-  const frame = $("break-manager-frame");
-  const link = $("break-manager-link");
-  const toggle = $("manager-toggle");
   const status = $("break-manager-status");
   const refresh = $("manager-refresh");
   const search = $("manager-search");
@@ -139,21 +136,9 @@ function createBreakManager() {
     grid.scrollTop = 0;
   }
 
-  function dashboard(open) {
-    if (open) frame.src = link.href;
-    else frame.removeAttribute("src");
-    view.classList.toggle("show-admin", open);
-    if (open) $("break-manager-title").textContent = "Cautio Admin";
-    frame.classList.toggle("hidden", !open);
-    report.classList.toggle("hidden", open || !records || picker.value !== "breaks");
-    sheet.classList.toggle("hidden", open || !records || picker.value === "breaks");
-    picker.parentElement.classList.toggle("hidden", open);
-    refresh.classList.toggle("hidden", open);
-    link.classList.toggle("hidden", !open);
-    status.classList.toggle("hidden", open);
-    toggle.textContent = open ? "Back to reports" : "Full dashboard";
-    toggle.setAttribute("aria-expanded", String(open));
-    $("manager-note").textContent = open ? "Changes are live · Dry run doesn’t apply" : "Live CRM records · Read only";
+  function hideRecords() {
+    report.classList.add("hidden");
+    sheet.classList.add("hidden");
     view.scrollTop = 0;
   }
 
@@ -161,15 +146,14 @@ function createBreakManager() {
     const request = ++revision;
     const key = picker.value;
     records = null;
-    dashboard(false);
+    hideRecords();
     $("break-manager-title").textContent = picker.selectedOptions[0].textContent;
     refresh.disabled = true;
-    toggle.classList.add("hidden");
     status.textContent = "Loading report…";
     try {
       const result = await authFetch("break_manager", { report: key });
       if (request !== revision || !state.auth.unlocked) return;
-      if (!result.url || new URL(result.url).protocol !== "https:") {
+      if (result.configured === false) {
         status.textContent = "Break Manager needs an HTTPS address in the server’s BREAK_MANAGER_URL setting.";
         return;
       }
@@ -184,10 +168,8 @@ function createBreakManager() {
         picker.value = key;
         picker.disabled = false;
       }
-      link.href = result.url;
-      toggle.classList.remove("hidden");
       if (!Array.isArray(result.records)) {
-        status.textContent = "Couldn’t load this report. Refresh or open the full dashboard.";
+        status.textContent = "Couldn’t load this report. Refresh to try again.";
         return;
       }
       status.textContent = "";
@@ -221,12 +203,10 @@ function createBreakManager() {
       load();
       return;
     }
-    // Discard the iframe and any personal data, including late responses.
+    // Discard personal data, including late responses.
     revision++;
     records = null;
-    dashboard(false);
-    link.removeAttribute("href");
-    toggle.classList.add("hidden");
+    hideRecords();
     picker.value = "breaks";
     page = 0;
     order = query.value = "";
@@ -257,10 +237,7 @@ function createBreakManager() {
   };
   $("manager-prev").onclick = () => { page--; renderSheet(); };
   $("manager-next").onclick = () => { page++; renderSheet(); };
-  toggle.onclick = () => {
-    if (frame.hasAttribute("src")) load();
-    else dashboard(true);
-  };
+  $("manager-admin").onclick = () => activateTab("admin");
   refresh.onclick = load;
   mine.onclick = () => { personal = true; render(); };
   team.onclick = () => { personal = false; render(); };

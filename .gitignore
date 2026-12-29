@@ -22,3 +22,6 @@ config/auth.json
 # Vercel & OS
 .vercel/
 .DS_Store
+
+# Node dependencies
+node_modules/

@@ -388,9 +388,13 @@ export default async function handler(req, res) {
       });
     }
 
-    if (["break_manager", "credentials_get", "credentials_save", "credentials_resolve"].includes(action)) {
+    if (["fleet_admin", "break_manager", "credentials_get", "credentials_save", "credentials_resolve"].includes(action)) {
       if (!verifyToken(authState, token)) {
         return res.status(401).json({ ok: false, auth_required: true, error: "Sign in with your authenticator app first." });
+      }
+      if (action === "fleet_admin") {
+        const { handleAdmin } = await import("../lib/admin.js");
+        return handleAdmin(req, res, body);
       }
       if (action === "break_manager") {
         return res.status(200).json(await readManagerReport(body.report ?? "breaks"));

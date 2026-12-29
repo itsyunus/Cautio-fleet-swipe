@@ -4,6 +4,7 @@
   "description": "Cautio Fleet Swipe Command",
   "type": "module",
   "dependencies": {
-    "@vercel/blob": "latest"
+    "@vercel/blob": "latest",
+    "google-auth-library": "^11.4.1"
   }
 }

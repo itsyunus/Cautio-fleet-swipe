@@ -34,7 +34,9 @@ test("distinguishes an empty result from a broken feed", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json([]));
   assert.deepEqual((await readManagerReport("breaks")).records, []);
   fetch.mock.mockImplementation(async () => new Response(null, { status: 503 }));
-  const { url, records } = await readManagerReport("breaks");
+  const result = await readManagerReport("breaks");
+  const { records } = result;
   assert.equal(records, null);
-  assert.equal(url, process.env.BREAK_MANAGER_URL);
+  assert.equal(result.configured, true);
+  assert.ok(!("url" in result));
 });

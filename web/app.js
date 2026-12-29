@@ -96,6 +96,7 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 const breakManager = createBreakManager();
+const fleetAdmin = createFleetAdmin();
 
 const PROMPT_CATALOG = [
   // ---- CAMERA MISALIGNED ----
@@ -1029,9 +1030,10 @@ async function api(url, opts = {}) {
 // ---- AUTHENTICATOR LOCK FOR PROTECTED VIEWS ----
 
 const AUTH_SESSION_KEY = "cautio_auth_session_v1";
-const PROTECTED_TABS = new Set(["mappings", "templates", "outbox", "break-manager"]);
+const PROTECTED_TABS = new Set(["mappings", "templates", "outbox", "break-manager", "admin"]);
 const PROTECTED_LABELS = {
   "break-manager": "Break Manager",
+  admin: "Admin panel",
   mappings: "Client mapping",
   templates: "Message templates",
   outbox: "Outbox history",
@@ -1422,7 +1424,7 @@ function activateTab(tab, { skipAuth = false } = {}) {
   ["deck", ...PROTECTED_TABS].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== tab);
   });
-  // Stop the external dashboard when leaving the view, including on sign-out.
+  if (tab !== "admin") fleetAdmin.lock();
   breakManager.setActive(tab === "break-manager");
   if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
   if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));

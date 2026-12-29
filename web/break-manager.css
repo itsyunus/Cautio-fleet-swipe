@@ -1,10 +1,10 @@
-/* Fleet's dry-run control does not apply to external admin actions. */
-body:has(#view-break-manager:not(.hidden)) .topbar :is(#hour-switch,.break-tools,#btn-dryrun-toggle) { display:none }
+/* Live reports and administrative changes are independent of the deck. */
+body:has(:is(#view-break-manager,#view-admin):not(.hidden)) .topbar :is(#hour-switch,.break-tools,#btn-dryrun-toggle) { display:none }
 #view-break-manager { max-width:1480px; padding-block:clamp(18px,3.5vh,40px) 40px }
 .manager-head,.manager-actions,.manager-filters,.manager-picker { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
 .manager-head { justify-content:space-between; margin-bottom:24px }
 #manager-note { margin-top:4px }
-.manager-picker,#break-manager-link { font-size:14px; font-weight:600; text-decoration:none; border:1px solid var(--line) }
+.manager-picker { font-size:14px; font-weight:600; text-decoration:none; border:1px solid var(--line) }
 .manager-picker {
   position:relative; border-radius:var(--radius-control); color:var(--secondary); padding:0 12px;
   height:40px; background:var(--surface); gap:7px
@@ -15,11 +15,6 @@ body:has(#view-break-manager:not(.hidden)) .topbar :is(#hour-switch,.break-tools
 .manager-picker:hover { background:var(--surface-3) }
 #manager-refresh { padding:0; width:40px }
 #break-manager-status:not(:empty) { margin:48px auto; text-align:center }
-#view-break-manager.show-admin { display:flex; flex-direction:column; max-width:none; padding:0 }
-.show-admin .manager-head { margin:0; padding:10px var(--gutter); border-bottom:1px solid var(--border) }
-.show-admin #break-manager-title { font-size:20px }
-.show-admin #manager-note { font-size:12px; margin-top:2px }
-#break-manager-frame { flex:1; width:100%; min-height:0; border:0; background:var(--surface) }
 #manager-report,#manager-sheet { display:grid; gap:22px }
 .manager-filters .search-box { flex:1 1 240px }
 .manager-filters .search-box input { padding-right:12px }
@@ -77,7 +72,7 @@ body:has(#view-break-manager:not(.hidden)) .topbar :is(#hour-switch,.break-tools
   .manager-head { gap:14px; margin-bottom:16px }
   .manager-head .manager-actions { gap:6px; width:100% }
   .manager-head :is(.btn,.manager-picker) { padding-inline:8px; font-size:13px; gap:4px }
-  #manager-toggle { margin-left:auto }
+  #manager-admin { margin-left:auto }
   .manager-filters :is(.search-box,.segmented) { grid-column:1/-1 }
   #manager-report,.manager-details { gap:14px }
   #manager-stats div { padding:12px 9px }

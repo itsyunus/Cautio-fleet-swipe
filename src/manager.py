@@ -28,7 +28,7 @@ def _select_report(key, data):
 
 def read_manager_report(key):
     url = os.getenv("BREAK_MANAGER_URL", "").strip()
-    result = {"ok": True, "url": url, "reports": REPORTS, "records": None}
+    result = {"ok": True, "configured": url.startswith("https://"), "reports": REPORTS, "records": None}
     if not url.startswith("https://") or not isinstance(key, str) or not any(key in group for group in REPORTS.values()):
         return result
     path = "/api/" + key if key in ("overview", "clients", "breaks") else "/api/tab/" + key
