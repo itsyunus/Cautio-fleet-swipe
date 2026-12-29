@@ -231,6 +231,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/" or path == "/index.html":
             return self._serve_file(WEB_DIR, "index.html")
+        if path == "/chrome-bridge/snapshot-layout.js":
+            return self._serve_file(os.path.join(BASE_DIR, "chrome-bridge"), "snapshot-layout.js")
         if path.startswith("/static/"):
             return self._serve_file(WEB_DIR, path[len("/static/"):])
         if path.startswith("/cache/"):

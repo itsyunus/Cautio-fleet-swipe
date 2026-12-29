@@ -1,4 +1,4 @@
-importScripts("local_api.js");
+importScripts("local_api.js", "snapshot-layout.js");
 
 const CRM_BASE = "https://cautio-crm-workforce.vercel.app";
 const CAUTIO_BASE = "https://ind-1.cautio.ai";
@@ -1064,34 +1064,7 @@ async function decodeImageBitmap(dataUrl) {
   return createImageBitmap(await r.blob());
 }
 
-function drawRoundedRectPath(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
-}
-
-function drawPill(ctx, text, x, y, h = 24, padX = 11) {
-  ctx.font = "600 12px sans-serif";
-  const w = Math.max(24, Math.round(ctx.measureText(text).width) + padX * 2);
-  ctx.fillStyle = "rgba(17, 24, 39, 0.78)";
-  drawRoundedRectPath(ctx, x, y, w, h, h / 2);
-  ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + padX, y + h / 2 + 0.5);
-  return w;
-}
-
-async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel) {
+async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel, panel) {
   if (!items?.length || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
     return "";
   }
@@ -1100,82 +1073,9 @@ async function buildCautioCompositePng(sidePanelDataUrl, items, counts, channel)
     if (sidePanelDataUrl) {
       sideBmp = await decodeImageBitmap(sidePanelDataUrl).catch(() => null);
     }
-    const n = items.length;
-    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
-    const rows = Math.ceil(n / cols);
-    const pad = 10;
-    const gap = 8;
-    const sideW = sideBmp ? 290 : 0;
-    const sideH = sideBmp ? Math.round((sideBmp.height / Math.max(1, sideBmp.width)) * sideW) : 0;
-    const rightX = sideW ? sideW + 14 : pad;
-    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : 300;
-    const tileH = Math.round((tileW * 9) / 16);
-    const gridW = cols * tileW + (cols - 1) * gap;
-    const barH = 38;
-    const rightH = pad + barH + gap + rows * tileH + (rows - 1) * gap + pad;
-    const totalW = rightX + gridW + pad;
-    const totalH = Math.max(rightH, sideH ? sideH + pad * 2 : 0);
-
-    const canvas = new OffscreenCanvas(totalW, totalH);
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, totalW, totalH);
-
-    if (sideBmp) {
-      ctx.drawImage(sideBmp, 6, 6, sideW, sideH);
-    }
-
-    ctx.fillStyle = "#111315";
-    drawRoundedRectPath(ctx, rightX, pad, gridW, barH, 8);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "600 13px sans-serif";
-    ctx.textBaseline = "middle";
-    const c = counts || {};
-    const barText = sideBmp
-      ? "Clear All Videos"
-      : `Clear All Videos   ·   All: ${c.all ?? n}  Running: ${c.running ?? "?"}  Idle: ${c.idle ?? "?"}  Offline: ${c.offline ?? "?"}  (${channel || "LIVE"})`;
-    const bw = ctx.measureText(barText).width;
-    ctx.fillText(barText, rightX + Math.max(12, Math.round((gridW - bw) / 2)), pad + barH / 2 + 0.5);
-
-    for (let i = 0; i < n; i++) {
-      const it = items[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = rightX + col * (tileW + gap);
-      const y = pad + barH + gap + row * (tileH + gap);
-
-      ctx.save();
-      drawRoundedRectPath(ctx, x, y, tileW, tileH, 8);
-      ctx.clip();
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(x, y, tileW, tileH);
-      try {
-        const bmp = await decodeImageBitmap(it.image_url);
-        try {
-          ctx.drawImage(bmp, x, y, tileW, tileH);
-        } finally {
-          bmp.close();
-        }
-      } catch {}
-      ctx.restore();
-
-      // Draw crisp top-right badges (CHANNEL  PLATE  ✕) matching Cautio UI
-      const ch = String(it.channel || "CAM").toUpperCase();
-      const plate = String(it.vehicle_number || it.plate || "Vehicle");
-      const pillH = cols >= 4 ? 22 : 24;
-      const closeW = pillH;
-      ctx.font = cols >= 4 ? "600 11px sans-serif" : "600 12px sans-serif";
-      const plateW = Math.round(ctx.measureText(plate).width) + 18;
-      const chW = Math.round(ctx.measureText(ch).width) + 18;
-      let cursorX = x + tileW - 8 - closeW;
-      drawPill(ctx, "✕", cursorX, y + 8, pillH, 6);
-      cursorX -= 5 + plateW;
-      drawPill(ctx, plate, cursorX, y + 8, pillH, 9);
-      cursorX -= 5 + chW;
-      drawPill(ctx, ch, cursorX, y + 8, pillH, 9);
-    }
-
+    const canvas = await SnapshotLayout.render(
+      new OffscreenCanvas(1, 1), sideBmp, items, counts, channel, decodeImageBitmap, panel
+    );
     const outBlob = await canvas.convertToBlob({ type: "image/png" });
     const buf = new Uint8Array(await outBlob.arrayBuffer());
     return `data:image/png;base64,${uint8ToBase64(buf)}`;
@@ -1270,6 +1170,7 @@ async function resolveBatchFrames(opened) {
       out.push({
         plate: o.plate,
         channel: o.channel,
+        playback: o.playback,
         dataUrl,
       });
     }
@@ -1482,7 +1383,7 @@ async function setCautioTabVisibilityOverride(tabId, enabled) {
   }).catch(() => {});
 }
 
-async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = [], job = null }) {
+async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = [], organisation = "", job = null }) {
   const cleanId = String(orgId || "").split(":")[0].trim();
   const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(cleanId)}:0`;
   let restoreDiscardable = false;
@@ -1728,9 +1629,16 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       };
     }
 
-    const sidebar = await sendTabMessage(tab.id, {
+    const layout = SnapshotLayout.geometry(orderedFrames.length, true);
+    const panel = setup.cards?.length ? { cards: setup.cards, organisation } : null;
+    // Compact exports draw cards from the live data and can skip the panel bitmap.
+    const sidebar = layout.compact && panel ? null : await sendTabMessage(tab.id, {
       type: "CAUTIO_HIGHLIGHT_PILLS",
-      payload: { frames: orderedFrames.map(({ plate, channel }) => ({ plate, channel })) },
+      payload: {
+        frames: orderedFrames.map(({ plate, channel }) => ({ plate, channel })),
+        panelHeight: layout.height,
+        panelWidth: layout.sideW,
+      },
     });
     const sidePanelDataUrl = sidebar?.panelPng || "";
     const capturedAt = new Date().toLocaleTimeString();
@@ -1739,17 +1647,22 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       vehicle_number: fr.plate || `Vehicle ${idx + 1}`,
       channel: fr.channel || preferred,
       image_url: fr.dataUrl,
+      playback: fr.playback,
       captured_at: capturedAt,
     }));
 
     updateJob({ progress: { phase: "stitching", captured_count: items.length, scanned_count: totalTargets, total_targets: totalTargets, message: `Stitching ${items.length} live camera(s) into Snapshot View...` } });
-    const compositeUrl = await buildCautioCompositePng(sidePanelDataUrl, items, setup.counts, preferred);
+    const compositeUrl = await buildCautioCompositePng(sidePanelDataUrl, items, setup.counts, preferred, panel);
+    if (!compositeUrl) {
+      return { ok: false, error: "Could not assemble the captured feeds. Try capturing fewer vehicles." };
+    }
 
     return {
       ok: true,
       source: "chrome_capture",
       counts: setup.counts || null,
       side_panel_image: sidePanelDataUrl,
+      side_panel_model: panel,
       composite: {
         mode: "live",
         channel: preferred,
@@ -1759,7 +1672,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
         has_connecting: false,
         captured_at: capturedAt,
         counts: setup.counts || null,
-        image_url: compositeUrl || items[0].image_url,
+        image_url: compositeUrl,
       },
       items,
     };
@@ -1775,7 +1688,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   }
 }
 
-function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = []) {
+function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = [], organisation = "") {
   pruneOldSnapshotJobs();
   const jobId = `snap_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const job = {
@@ -1790,7 +1703,7 @@ function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTa
   };
   snapshotJobs.set(jobId, job);
 
-  executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, job })
+  executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, organisation, job })
     .then((res) => {
       if (job.cancelled) {
         job.status = "cancelled";
@@ -1839,8 +1752,8 @@ function stopSnapshotJob(jobId, cancel = false) {
   return { ok: true, status: job.status };
 }
 
-async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = []) {
-  return executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, job: null });
+async function captureCautioSnapshot(orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = [], organisation = "") {
+  return executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, organisation, job: null });
 }
 
 // Direct same-profile message bridge
@@ -1875,8 +1788,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         cautioBatch,
         readCautioCounts,
         fetchImageDataUrl: fetchImageAsDataUrlInBg,
-        captureSnapshot: (orgId, ch, mv, mode, vehs) => captureCautioSnapshot(orgId, ch, mv, senderTabId, mode || "live", vehs || []),
-        startSnapshotJob: (orgId, ch, mv, mode, vehs) => startSnapshotJob(orgId, ch, mv, senderTabId, mode || "live", vehs || []),
+        captureSnapshot: (orgId, ch, mv, mode, vehs, orgName) => captureCautioSnapshot(orgId, ch, mv, senderTabId, mode || "live", vehs || [], orgName),
+        startSnapshotJob: (orgId, ch, mv, mode, vehs, orgName) => startSnapshotJob(orgId, ch, mv, senderTabId, mode || "live", vehs || [], orgName),
         getSnapshotJobStatus,
         stopSnapshotJob,
         checkWaStatus,

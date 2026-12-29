@@ -38,7 +38,10 @@ function bridge(setup, handle = () => null) {
       },
     },
   };
+  runInNewContext(readFileSync(new URL("../chrome-bridge/snapshot-layout.js", import.meta.url), "utf8"), env);
   runInNewContext(background, env);
+  // The real OffscreenCanvas renderer is covered in test_snapshots.py.
+  env.buildCautioCompositePng = async () => "data:image/png;base64,dGVzdA==";
   return { calls, env, capture: (mode, vehicles = []) => env.executeSnapshotScanCore({ orgId: "test", mode, vehicles }) };
 }
 

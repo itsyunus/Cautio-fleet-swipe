@@ -9,11 +9,12 @@ import base64
 import concurrent.futures
 import glob
 import io
+import math
 import os
 import queue
 import threading
 import time
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from playwright.sync_api import sync_playwright, BrowserContext, Page
 from src.config import ConfigStore, USER_DATA_DIR, CACHE_DIR
 from src.logger import log
@@ -21,8 +22,9 @@ from src.logger import log
 
 def _load_ui_font(size: int):
     for candidate in (
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ):
         if os.path.exists(candidate):
             try:
@@ -30,7 +32,7 @@ def _load_ui_font(size: int):
             except Exception:
                 pass
     for fallback in glob.glob("/usr/share/fonts/**/*.ttf", recursive=True):
-        if "bold" in os.path.basename(fallback).lower():
+        if "regular" in os.path.basename(fallback).lower():
             try:
                 return ImageFont.truetype(fallback, size=size)
             except Exception:
@@ -45,39 +47,76 @@ def _rounded_crop_mask(w: int, h: int, r: int) -> Image.Image:
     return mask
 
 
-def _draw_pill_badge(draw: ImageDraw.ImageDraw, overlay_draw: ImageDraw.ImageDraw, text: str, x: int, y: int, h: int, pad_x: int, font) -> int:
-    if text == "✕":
-        w = h
-        overlay_draw.rounded_rectangle([(x, y), (x + w, y + h)], radius=h // 2, fill=(17, 24, 39, 200))
-        d = max(3, h // 4)
-        cx = x + w // 2
-        cy = y + h // 2
-        overlay_draw.line([(cx - d, cy - d), (cx + d, cy + d)], fill=(255, 255, 255, 255), width=2)
-        overlay_draw.line([(cx - d, cy + d), (cx + d, cy - d)], fill=(255, 255, 255, 255), width=2)
-        return w
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw = max(1, bbox[2] - bbox[0])
-    th = max(1, bbox[3] - bbox[1])
-    w = max(h, tw + pad_x * 2)
-    overlay_draw.rounded_rectangle([(x, y), (x + w, y + h)], radius=h // 2, fill=(17, 24, 39, 200))
-    tx = x + (w - tw) // 2 - bbox[0]
-    ty = y + (h - th) // 2 - bbox[1]
-    overlay_draw.text((tx, ty), text, font=font, fill=(255, 255, 255, 255))
-    return w
+def _draw_player_controls(tile: Image.Image, playback: dict, font) -> None:
+    """Draw the compact player footer. A live stream may have no duration."""
+    width, height = tile.size
+    footer = Image.new("RGBA", (width, 74))
+    draw = ImageDraw.Draw(footer)
+    alpha = (0, 36, 128, 219, 255)
+    for y in range(footer.height):
+        pos = (y + 0.5) * 4 / footer.height
+        i = int(pos)
+        opacity = round(alpha[i] + (alpha[i + 1] - alpha[i]) * (pos - i))
+        draw.line((0, y, width, y), fill=(0, 0, 0, opacity))
+    y = 42
+    draw.polygon([(13, y - 4), (13, y + 4), (19, y)], fill="white")
+    elapsed, duration = playback.get("currentTime"), playback.get("duration")
+    draw.rounded_rectangle((11, 58, width - 12, 60), 1, fill="#626262")
+    if isinstance(elapsed, (int, float)) and math.isfinite(elapsed) and elapsed >= 0:
+        label = f"{int(elapsed) // 60}:{int(elapsed) % 60:02}"
+        if isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0:
+            label += f" / {int(duration) // 60}:{int(duration) % 60:02}"
+            progress = round((width - 23) * min(1, elapsed / duration))
+            if progress:
+                draw.rounded_rectangle((11, 58, 11 + progress, 60), 1, fill="white")
+        draw.text((32, y), label, fill="white", font=font, anchor="lm")
+
+    x = width - 80
+    draw.polygon([(x - 5, y - 2), (x - 3, y - 2), (x, y - 5), (x, y + 5),
+                  (x - 3, y + 2), (x - 5, y + 2)], fill="white")
+    draw.arc((x - 4, y - 5, x + 4, y + 5), -50, 50, fill="white")
+    if playback.get("muted", True):
+        draw.line((x - 5, y - 5, x + 5, y + 5), fill="white")
+    x = width - 48
+    for dx in (-4, 4):
+        for dy in (-4, 4):
+            draw.line([(x + dx, y + dy // 2), (x + dx, y + dy),
+                       (x + dx // 2, y + dy)], fill="white")
+    for cy in (y - 4, y, y + 4):
+        draw.ellipse((width - 17, cy - 1, width - 16, cy), fill="white")
+    tile.alpha_composite(footer, (0, height - footer.height))
+
+
+def _snapshot_grid(count: int, side_w: int) -> tuple[int, int, list[tuple]]:
+    """Return the canvas size and the per-feed rectangles, in capture order."""
+    compact = count > 9
+    cols = 4 if compact else 1 if count == 1 else 2 if count in (2, 4) else 3
+    grid_w = 1171 if compact else {1: 960, 2: 1434, 3: 1435}[cols]
+    gap = 5 if compact else 14
+    left = side_w + (5 if compact else 11)
+    y = 42 if compact else 81
+    cells = []
+    for first in range(0, count, cols):
+        # A partial row shares the same width as all the full rows.
+        row_size = min(cols, count - first)
+        pitch = (grid_w + gap) / row_size
+        height = min(250 if compact else 540, int((pitch - (10 if compact else gap)) * 9 / 16 + 0.5))
+        if compact and first and first % (3 * cols) == 0:
+            y += 1
+        for col in range(row_size):
+            x = int(col * pitch + 0.5)
+            width = int((col + 1) * pitch + 0.5) - x - gap
+            cells.append((left + x, y, width, height))
+        y += height + (5 if compact else 8)
+    return left + grid_w + (8 if compact else 7), y, cells
 
 
 def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[dict], counts: dict | None, channel: str, out_path: str) -> str:
-    """Renders 1-4 column Cautio-format grid composite matching Vehicle Status + Clear All Videos layout."""
+    """Match the desktop Live Tracking layout in chrome-bridge/snapshot-layout.js."""
     if not frame_items:
         return ""
     n = len(frame_items)
-    cols = 1 if n == 1 else 2 if n <= 4 else 3 if n <= 9 else 4
-    rows = (n + cols - 1) // cols
-    pad = 10
-    gap = 8
-    bar_h = 38
-    tile_w = 740 if cols == 1 else 480 if cols == 2 else 360 if cols == 3 else 300
-    tile_h = round((tile_w * 9) / 16)
+    compact = n >= 10
 
     side_img = None
     side_w = 0
@@ -86,7 +125,7 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
         try:
             with Image.open(side_panel_path) as s_raw:
                 s_conv = s_raw.convert("RGBA")
-                side_w = 290
+                side_w = 190 if compact else 297
                 side_h = max(1, round((s_conv.height / max(1, s_conv.width)) * side_w))
                 side_img = s_conv.resize((side_w, side_h), Image.Resampling.LANCZOS)
         except Exception:
@@ -94,44 +133,35 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
             side_w = 0
             side_h = 0
 
-    right_x = (side_w + 14) if side_w else pad
-    grid_w = cols * tile_w + (cols - 1) * gap
-    right_h = pad + bar_h + gap + rows * tile_h + (rows - 1) * gap + pad
-    total_w = right_x + grid_w + pad
-    total_h = max(right_h, (side_h + pad * 2) if side_h else 0)
+    total_w, total_h, cells = _snapshot_grid(n, side_w)
+    if not compact:
+        total_h = max(total_h, side_h)
 
     canvas = Image.new("RGBA", (total_w, total_h), (255, 255, 255, 255))
     if side_img is not None:
-        canvas.paste(side_img, (6, 6), side_img)
+        canvas.paste(side_img, (0, 0), side_img)
 
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle([(right_x, pad), (right_x + grid_w, pad + bar_h)], radius=8, fill=(17, 19, 21, 255))
+    if side_img is not None:
+        draw.line([(side_w - 1, 0), (side_w - 1, total_h - (17 if compact else 1))], fill="#e4e4e4")
+    bar_x, bar_y, bar_h, bar_right = (side_w + 3, 0, 23, total_w - 6) if compact else (side_w + 4, 17, 36, total_w - 1)
+    draw.rounded_rectangle([(bar_x, bar_y), (bar_right, bar_y + bar_h - 1)], radius=5 if compact else 8, fill="#1d1d1d")
     c = counts or {}
     bar_text = (
         "Clear All Videos"
         if side_img is not None
         else f"Clear All Videos   ·   All: {c.get('all', n)}  Running: {c.get('running', '?')}  Idle: {c.get('idle', '?')}  Offline: {c.get('offline', '?')}  ({channel or 'LIVE'})"
     )
-    bar_font = _load_ui_font(13)
-    bb = draw.textbbox((0, 0), bar_text, font=bar_font)
-    bw = bb[2] - bb[0]
-    bh = bb[3] - bb[1]
-    bx = right_x + max(12, (grid_w - bw) // 2) - bb[0]
-    by = pad + (bar_h - bh) // 2 - bb[1]
-    draw.text((bx, by), bar_text, font=bar_font, fill=(255, 255, 255, 255))
+    bar_font = _load_ui_font(9 if compact else 14)
+    draw.text(((bar_x + bar_right) // 2, bar_y + bar_h // 2), bar_text, font=bar_font, anchor="mm", fill="white")
 
-    pill_h = 22 if cols >= 4 else 24
-    pill_font = _load_ui_font(11 if cols >= 4 else 12)
-    mask = _rounded_crop_mask(tile_w, tile_h, 8)
+    pill_h, pill_pad, pill_y = (22, 5, 10) if compact else (32, 8, 16)
+    pill_font = _load_ui_font(8 if compact else 12)
     badge_overlay = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
     badge_draw = ImageDraw.Draw(badge_overlay)
 
-    for idx, it in enumerate(frame_items):
-        col = idx % cols
-        row = idx // cols
-        x = right_x + col * (tile_w + gap)
-        y = pad + bar_h + gap + row * (tile_h + gap)
-        tile_img = Image.new("RGBA", (tile_w, tile_h), (0, 0, 0, 255))
+    for it, (x, y, tile_w, tile_h) in zip(frame_items, cells):
+        tile_img = Image.new("RGBA", (tile_w, tile_h), "white")
         raw_bytes = it.get("raw_bytes")
         fpath = it.get("local_path")
         try:
@@ -141,23 +171,34 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
             elif fpath and os.path.exists(fpath):
                 src_im = Image.open(fpath).convert("RGBA")
             if src_im is not None:
-                tile_img = src_im.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+                frame = ImageOps.contain(src_im, tile_img.size, Image.Resampling.LANCZOS)
+                tile_img.paste(frame, ((tile_w - frame.width) // 2, (tile_h - frame.height) // 2))
                 src_im.close()
         except Exception:
             pass
-        canvas.paste(tile_img, (x, y), mask)
+        if compact:
+            _draw_player_controls(tile_img, it.get("playback") or {}, bar_font)
+        canvas.paste(tile_img, (x, y), _rounded_crop_mask(tile_w, tile_h, 10 if compact else 12))
 
         ch = str(it.get("channel") or "CAM").upper()
         plate = str(it.get("vehicle_number") or it.get("plate") or "Vehicle")
-        close_w = pill_h
-        plate_w = max(pill_h, (draw.textbbox((0, 0), plate, font=pill_font)[2] - draw.textbbox((0, 0), plate, font=pill_font)[0]) + 18)
-        ch_w = max(pill_h, (draw.textbbox((0, 0), ch, font=pill_font)[2] - draw.textbbox((0, 0), ch, font=pill_font)[0]) + 18)
-        cx = x + tile_w - 8 - close_w
-        _draw_pill_badge(draw, badge_draw, "✕", cx, y + 8, pill_h, 6, pill_font)
-        cx -= 5 + plate_w
-        _draw_pill_badge(draw, badge_draw, plate, cx, y + 8, pill_h, 9, pill_font)
-        cx -= 5 + ch_w
-        _draw_pill_badge(draw, badge_draw, ch, cx, y + 8, pill_h, 9, pill_font)
+        if ch not in ("ADAS", "DMS", "CAM"):
+            ch = ch.capitalize()
+        right = x + tile_w - (11 if compact else 13)
+        for text in ("✕", plate, ch):
+            bbox = draw.textbbox((0, 0), text, font=pill_font)
+            width = pill_h if text == "✕" else max(pill_h, bbox[2] - bbox[0] + 2 * pill_pad)
+            top = y + pill_y
+            badge_draw.rounded_rectangle((right - width, top, right - 1, top + pill_h - 1),
+                                         radius=pill_h // 2, fill=(18, 18, 18, 128))
+            cx, cy = right - width // 2, top + pill_h // 2
+            if text == "✕":
+                d = max(3, pill_h // 8)
+                badge_draw.line((cx - d, cy - d, cx + d, cy + d), fill="white")
+                badge_draw.line((cx + d, cy - d, cx - d, cy + d), fill="white")
+            else:
+                badge_draw.text((cx, cy), text, font=pill_font, fill="white", anchor="mm")
+            right -= width + pill_pad
 
     canvas = Image.alpha_composite(canvas, badge_overlay).convert("RGB")
     canvas.save(out_path, format="PNG")
@@ -784,6 +825,7 @@ class PlaywrightWorker:
                         batch_done[key] = {
                             "plate": item.get("plate") or "Vehicle",
                             "channel": item.get("channel") or "CAM",
+                            "playback": item.get("playback"),
                             "raw_bytes": raw_bytes,
                             "ticksLive": ticks,
                         }
@@ -794,6 +836,7 @@ class PlaywrightWorker:
                             batch_done[key] = {
                                 "plate": item.get("plate") or "Vehicle",
                                 "channel": item.get("channel") or "CAM",
+                                "playback": item.get("playback"),
                                 "raw_bytes": shot_bytes,
                                 "ticksLive": ticks,
                             }
@@ -826,6 +869,7 @@ class PlaywrightWorker:
                             batch_done[key] = {
                                 "plate": item.get("plate") or "Vehicle",
                                 "channel": item.get("channel") or "CAM",
+                                "playback": item.get("playback"),
                                 "raw_bytes": raw_bytes,
                                 "ticksLive": int(item.get("ticksLive") or 1),
                             }
@@ -838,6 +882,7 @@ class PlaywrightWorker:
                             batch_done[key] = {
                                 "plate": item.get("plate") or "Vehicle",
                                 "channel": item.get("channel") or "CAM",
+                                "playback": item.get("playback"),
                                 "raw_bytes": shot_bytes,
                                 "ticksLive": int(item.get("ticksLive") or 1),
                             }
@@ -857,7 +902,7 @@ class PlaywrightWorker:
         return missing
 
     def cautio_snapshot_view_capture(self, org_id: str, channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
-        """Runs full Snapshot View workflow invisibly in headless Chromium: scans all active vehicles, waits for spinners/streams, closes loaded tiles early, retries failed cams LAST, and stitches 4-col grid."""
+        """Runs full Snapshot View workflow invisibly in headless Chromium: scans all active vehicles, waits for spinners/streams, closes loaded tiles early, retries failed cams LAST, and stitches a responsive grid."""
         page = self.get_cautio_page()
         clean_id = str(org_id or "").split(":")[0].strip()
         target = f"{ConfigStore.MONITORING_URL}/fleet-live-monitoring/live-tracking?orgs={clean_id}:0"
@@ -1550,7 +1595,12 @@ class PlaywrightWorker:
                             if ((dataUrl && dataUrl.length > 500) || canUseCrop) {
                                 const ticks = (window.__pwSnap._ticks.get(key) || 0) + 1;
                                 window.__pwSnap._ticks.set(key, ticks);
-                                out.push({ key, plate, channel: ch, dataUrl: dataUrl || '', needsCrop: !dataUrl && canUseCrop, rect, ticksLive: ticks });
+                                const playback = media.tagName === 'VIDEO' ? {
+                                    currentTime: Number.isFinite(media.currentTime) ? media.currentTime : null,
+                                    duration: Number.isFinite(media.duration) ? media.duration : null,
+                                    muted: media.muted || media.volume === 0,
+                                } : null;
+                                out.push({ key, plate, channel: ch, dataUrl: dataUrl || '', needsCrop: !dataUrl && canUseCrop, rect, ticksLive: ticks, playback });
                                 if (ticks >= 2 && dataUrl && !window.__pwSnap._closedKeys.has(key)) {
                                     window.__pwSnap._closedKeys.add(key);
                                     closeSingleTile(tile);
@@ -1733,6 +1783,7 @@ class PlaywrightWorker:
                     "image_url": f"/cache/snapshots/{clean_id}/{fname}",
                     "local_path": fpath,
                     "raw_bytes": raw_bytes,
+                    "playback": fr.get("playback"),
                     "captured_at": time.strftime("%H:%M:%S"),
                 })
 
@@ -1741,7 +1792,7 @@ class PlaywrightWorker:
                 "captured_count": len(items),
                 "scanned_count": total_targets,
                 "total_targets": total_targets,
-                "message": f"Stitching {len(items)} live camera(s) into 4-column Snapshot View...",
+                "message": f"Stitching {len(items)} live camera(s) into Snapshot View...",
             })
             full_file = f"snapshot_view_{ts}.png"
             full_path = os.path.join(snap_dir, full_file)

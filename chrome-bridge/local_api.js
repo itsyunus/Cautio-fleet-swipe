@@ -997,6 +997,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       body?.max_vehicles ?? "all",
       body?.mode || "live",
       Array.isArray(body?.vehicles) ? body.vehicles : [],
+      mapping.monitoring_org_name || clientName,
     );
   }
 
@@ -1011,6 +1012,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       body?.max_vehicles ?? "all",
       body?.mode || "live",
       Array.isArray(body?.vehicles) ? body.vehicles : [],
+      mapping.monitoring_org_name || clientName,
     );
   }
 

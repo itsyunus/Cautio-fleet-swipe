@@ -40,6 +40,8 @@ const state = {
   snapshots: [],
   allCapturedSnapshots: [],
   snapshotSidePanelUrl: "",
+  snapshotSidePanelModel: null,
+  snapshotRebuilding: false,
   snapshotComposite: null,
   snapshotChannel: "ADAS",
   snapshotMaxVehicles: "all",
@@ -319,7 +321,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.19";
+const REQUIRED_BRIDGE_VERSION = "1.8.21";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -2006,6 +2008,8 @@ async function selectClient(clientName, { preserveDeckView = false } = {}) {
     state.snapshots = [];
     state.allCapturedSnapshots = [];
     state.snapshotSidePanelUrl = "";
+    state.snapshotSidePanelModel = null;
+    state.snapshotRebuilding = false;
     state.snapshotComposite = null;
     state.snapshotLoading = false;
     state.snapshotProgress = null;
@@ -2399,118 +2403,31 @@ async function loadHtmlImage(src) {
   }
 }
 
-function drawCanvasRoundedRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
-}
-
-function drawCanvasPill(ctx, text, x, y, h = 24, padX = 11) {
-  ctx.font = "600 12px sans-serif";
-  const w = Math.max(24, Math.round(ctx.measureText(text).width) + padX * 2);
-  ctx.fillStyle = "rgba(17, 24, 39, 0.78)";
-  drawCanvasRoundedRect(ctx, x, y, w, h, h / 2);
-  ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + padX, y + h / 2 + 0.5);
-  return w;
-}
-
 async function rebuildSnapshotComposite() {
-  const items = state.snapshots || [];
+  const seq = ++state.snapshotSeq;
+  const items = [...state.snapshots];
+  state.snapshotRebuilding = items.length > 0;
+  state.snapshotError = null;
   if (!items.length) {
     state.snapshotComposite = null;
     renderSnapshotGrid();
     return;
   }
+  const sendBtn = $("btn-allclear-send");
+  if (sendBtn) sendBtn.disabled = true;
   try {
+    if (!globalThis.SnapshotLayout) await import("/chrome-bridge/snapshot-layout.js");
     let sideImg = null;
     if (state.snapshotSidePanelUrl) {
       sideImg = await loadHtmlImage(state.snapshotSidePanelUrl).catch(() => null);
     }
-    const n = items.length;
-    const cols = n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
-    const rows = Math.ceil(n / cols);
-    const pad = 10;
-    const gap = 8;
-    const sideW = sideImg ? 290 : 0;
-    const sideH = sideImg ? Math.round((sideImg.height / Math.max(1, sideImg.width)) * sideW) : 0;
-    const rightX = sideW ? sideW + 14 : pad;
-    const tileW = cols === 1 ? 740 : cols === 2 ? 480 : cols === 3 ? 360 : 300;
-    const tileH = Math.round((tileW * 9) / 16);
-    const gridW = cols * tileW + (cols - 1) * gap;
-    const barH = 38;
-    const rightH = pad + barH + gap + rows * tileH + (rows - 1) * gap + pad;
-    const totalW = rightX + gridW + pad;
-    const totalH = Math.max(rightH, sideH ? sideH + pad * 2 : 0);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = totalW;
-    canvas.height = totalH;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, totalW, totalH);
-    if (sideImg) {
-      ctx.drawImage(sideImg, 6, 6, sideW, sideH);
-    }
-
-    ctx.fillStyle = "#111315";
-    drawCanvasRoundedRect(ctx, rightX, pad, gridW, barH, 8);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "600 13px sans-serif";
-    ctx.textBaseline = "middle";
-    const st = state.overview?.live_status || {};
-    const barText = sideImg
-      ? "Clear All Videos"
-      : `Clear All Videos   ·   All: ${st.total ?? n}  Running: ${st.running ?? "?"}  Idle: ${st.idle ?? "?"}  Offline: ${st.offline ?? "?"}  (${state.snapshotChannel})`;
-    const bw = ctx.measureText(barText).width;
-    ctx.fillText(barText, rightX + Math.max(12, Math.round((gridW - bw) / 2)), pad + barH / 2 + 0.5);
-
-    for (let i = 0; i < n; i++) {
-      const it = items[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = rightX + col * (tileW + gap);
-      const y = pad + barH + gap + row * (tileH + gap);
-
-      ctx.save();
-      drawCanvasRoundedRect(ctx, x, y, tileW, tileH, 8);
-      ctx.clip();
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(x, y, tileW, tileH);
-      try {
-        const im = await loadHtmlImage(it.image_url);
-        ctx.drawImage(im, x, y, tileW, tileH);
-      } catch {}
-      ctx.restore();
-
-      const ch = String(it.channel || "CAM").toUpperCase();
-      const plate = String(it.vehicle_number || "Vehicle");
-      const pillH = cols >= 4 ? 22 : 24;
-      const closeW = pillH;
-      ctx.font = cols >= 4 ? "600 11px sans-serif" : "600 12px sans-serif";
-      const plateW = Math.round(ctx.measureText(plate).width) + 18;
-      const chW = Math.round(ctx.measureText(ch).width) + 18;
-      let cx = x + tileW - 8 - closeW;
-      drawCanvasPill(ctx, "✕", cx, y + 8, pillH, 6);
-      cx -= 5 + plateW;
-      drawCanvasPill(ctx, plate, cx, y + 8, pillH, 9);
-      cx -= 5 + chW;
-      drawCanvasPill(ctx, ch, cx, y + 8, pillH, 9);
-    }
-
+    const canvas = await SnapshotLayout.render(
+      document.createElement("canvas"), sideImg, items, state.snapshotComposite?.counts || state.overview?.live_status,
+      state.snapshotChannel, loadHtmlImage, state.snapshotSidePanelModel
+    );
+    if (state.snapshotSeq !== seq) return;
     const outUrl = canvas.toDataURL("image/png");
+    if (!outUrl.startsWith("data:image/png")) throw new Error("Empty canvas");
     const prev = state.snapshotComposite || {};
     state.snapshotComposite = {
       ...prev,
@@ -2523,7 +2440,12 @@ async function rebuildSnapshotComposite() {
       captured_at: prev.captured_at || nowClockTime(),
       image_url: outUrl,
     };
-  } catch {}
+  } catch {
+    if (state.snapshotSeq !== seq) return;
+    state.snapshotComposite = null;
+    state.snapshotError = "Could not rebuild the snapshot. Restore all feeds or capture again.";
+  }
+  state.snapshotRebuilding = false;
   renderSnapshotGrid();
 }
 
@@ -2579,6 +2501,8 @@ async function captureLiveSnapshotView(mode = "live") {
   state.snapshotJobId = null;
   state.snapshotComposite = null;
   state.snapshotSidePanelUrl = "";
+  state.snapshotSidePanelModel = null;
+  state.snapshotRebuilding = false;
   state.snapshotError = null;
   state.snapshots = [];
   state.allCapturedSnapshots = [];
@@ -2663,6 +2587,7 @@ async function captureLiveSnapshotView(mode = "live") {
       throw new Error("Blocked: snapshot has Connecting cameras — retry until all cameras are live.");
     }
     state.snapshotSidePanelUrl = data.side_panel_image || "";
+    state.snapshotSidePanelModel = data.side_panel_model || null;
     state.snapshotComposite = comp;
     state.allCapturedSnapshots = (data.items || []).map((item, idx) => ({
       ...item,
@@ -2715,7 +2640,7 @@ async function captureLiveSnapshotView(mode = "live") {
 }
 
 function canPostSnapshotView() {
-  if (state.snapshotLoading || state.snapshotError) return false;
+  if (state.snapshotLoading || state.snapshotRebuilding || state.snapshotError) return false;
   const c = state.snapshotComposite;
   if (c) {
     if (c.mode === "offline" || c.mode === "offline_list") return !!c.image_url;
@@ -2736,6 +2661,9 @@ function renderSnapshotGrid() {
   if (compWrap && compImg) {
     if (canPostSnapshotView() && state.snapshotComposite?.image_url) {
       compWrap.classList.remove("hidden");
+      const isOffline = ["offline", "offline_list"].includes(state.snapshotComposite.mode);
+      compImg.style.maxHeight = isOffline ? "520px" : "none";
+      compImg.style.height = "auto";
       compImg.src = withApiBase(state.snapshotComposite.image_url);
       if (compMeta) {
         const c = state.snapshotComposite;

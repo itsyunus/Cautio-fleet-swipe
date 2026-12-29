@@ -664,7 +664,8 @@ if (!window.__cautioContentInstalled) {
       if (!cardPills.length) continue;
 
       const plate = extractCardPlate(t);
-      cards.push({ card, plate, isRunning, pills: cardPills });
+      const status = t.match(/(?:In-trip(?:\s+since)?|Idle since|Idling)(?:\s+\d+\s*(?:seconds?|minutes?|mins?|hours?|hrs?|days?|[smhd]))*/i)?.[0];
+      cards.push({ card, plate, isRunning, status: status?.replace(/\s+/g, " "), pills: cardPills });
     }
 
     // Running (In-trip) vehicles always come before Idle vehicles
@@ -1059,6 +1060,11 @@ if (!window.__cautioContentInstalled) {
           needsCrop: !dataUrl && canUseCrop,
           rect: tileRect,
           tileEl: tile,
+          playback: media.tagName === "VIDEO" ? {
+            currentTime: Number.isFinite(media.currentTime) ? media.currentTime : null,
+            duration: Number.isFinite(media.duration) ? media.duration : null,
+            muted: media.muted || media.volume === 0,
+          } : null,
           ticksLive: (prev?.ticksLive || 0) + 1,
         });
       }
@@ -1445,7 +1451,11 @@ if (!window.__cautioContentInstalled) {
       const np = normalizePlate(t.plate);
       if (np) knownPlates.set(np, t.plate);
     }
-    return { targets, backupTargets, knownPlates };
+    const cards = candidates.map(({ plate, isRunning, status, pills }) => ({
+      plate, isRunning, status,
+      channels: [...new Set(pills.map(p => p.textContent.trim().toUpperCase()))],
+    }));
+    return { targets, backupTargets, knownPlates, cards };
   }
 
   function highlightCapturedPills(sideEl, capturedList) {
@@ -1669,10 +1679,25 @@ if (!window.__cautioContentInstalled) {
 
   // captureVisibleTab requires switching away from Fleet Swipe. Render only the
   // Vehicle Status panel, with its current layout and colors, in the inactive tab.
-  async function renderStatusPanel(panel) {
+  async function renderStatusPanel(panel, frames = [], panelHeight = 0, panelWidth = 297) {
     const crop = getSidePanelCrop(panel);
     if (!crop || !panel.isConnected) throw new Error("Cautio Vehicle Status panel is unavailable. Retry capture.");
     const box = panel.getBoundingClientRect();
+    // Only change the exported copy. The tab may still be animating a pill's
+    // foreground color when we read its computed style.
+    const selected = new Set();
+    const scroll = frames.length ? findVehicleScrollContainer(panel) : null;
+    if (frames.length) {
+      const keys = new Set(frames.map(f => f.plate + "__" + f.channel));
+      for (const { plate, pills } of collectActiveCards(panel)) {
+        for (const pill of pills) {
+          if (keys.has(plate + "__" + pill.textContent.trim().toUpperCase())) selected.add(pill);
+        }
+      }
+    }
+    const targetHeight = Math.round(panelHeight * crop.width / panelWidth);
+    const extra = scroll ? Math.max(0, Math.min(scroll.scrollHeight - scroll.clientHeight,
+      targetHeight - crop.height)) : 0;
     const doc = document.implementation.createHTMLDocument("");
     const copy = doc.importNode(panel, true);
     const source = [panel, ...panel.querySelectorAll("*")];
@@ -1707,19 +1732,35 @@ if (!window.__cautioContentInstalled) {
         const value = style.getPropertyValue(prop);
         if (value && !value.includes("url(")) node.style.setProperty(prop, value);
       }
+      // Web fonts and the page's scrollbar CSS aren't available in a data SVG.
+      node.style.fontFamily = "Arial, sans-serif";
+      node.style.scrollbarWidth = "none";
+      if (selected.has(el)) {
+        node.style.backgroundColor = "#1e1e1e";
+        node.style.borderColor = "#1e1e1e";
+      }
+      if (selected.has(el) || selected.has(el.closest("button"))) {
+        node.style.color = "#fff";
+        node.style.webkitTextFillColor = "#fff";
+      }
+      if (extra && (el === scroll || el.contains(scroll))) {
+        node.style.height = (parseFloat(style.height) + extra) + "px";
+        node.style.maxHeight = "none";
+      }
     }
     Object.assign(copy.style, {
       position: "absolute", top: (box.top - crop.y) + "px", left: (box.left - crop.x) + "px",
       right: "auto", bottom: "auto", margin: "0", transform: "none",
     });
-    const { width, height } = crop;
+    const width = crop.width;
+    const height = crop.height + extra;
     const markup = new XMLSerializer().serializeToString(copy);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
     const image = new Image();
     image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
     await image.decode();
     const canvas = document.createElement("canvas");
-    const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const scale = frames.length ? 2 : Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     const ctx = canvas.getContext("2d");
@@ -1821,7 +1862,7 @@ if (!window.__cautioContentInstalled) {
     const limitNum = (rawLimit === "all" || rawLimit === "0" || rawLimit === "")
       ? 9999
       : Math.max(1, parseInt(rawLimit, 10) || 9999);
-    const { targets } = await buildLiveTargetsPlan(sideEl, scrollEl, channel, limitNum);
+    const { targets, cards } = await buildLiveTargetsPlan(sideEl, scrollEl, channel, limitNum);
     if (!targets.length) {
       return { ok: false, counts: pillCounts, error: `No active Running/Idle vehicles have '${channel}' cameras available.` };
     }
@@ -1830,6 +1871,7 @@ if (!window.__cautioContentInstalled) {
       ok: true,
       mode: "live",
       counts: pillCounts,
+      cards,
       sideCrop: getSidePanelCrop(sideEl),
       targets: targets.map((t) => ({ plate: t.plate, channel: t.channel, isRunning: !!t.isRunning })),
     };
@@ -1853,6 +1895,7 @@ if (!window.__cautioContentInstalled) {
         plate: o.plate,
         channel: o.channel,
         dataUrl: o.dataUrl || "",
+        playback: o.playback,
         needsCrop: !!o.needsCrop,
         rect: o.rect || null,
       })),
@@ -1906,10 +1949,9 @@ if (!window.__cautioContentInstalled) {
     }
     if (msg.type === "CAUTIO_HIGHLIGHT_PILLS") {
       const sideEl = findVehicleStatusPanel();
-      highlightCapturedPills(sideEl, msg.payload?.frames || []);
       const scrollEl = findVehicleScrollContainer(sideEl);
       if (scrollEl) scrollEl.scrollTop = 0;
-      renderStatusPanel(sideEl)
+      renderStatusPanel(sideEl, msg.payload?.frames, msg.payload?.panelHeight, msg.payload?.panelWidth)
         .then(panelPng => sendResponse({ ok: true, panelPng }))
         .catch(() => sendResponse({ ok: false }));
       return true;

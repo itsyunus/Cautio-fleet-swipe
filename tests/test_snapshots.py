@@ -179,6 +179,96 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(result["reason"], "no_live_frames")
         self.assertNotIn("composite", result)
 
+    def test_snapshot_layout_and_trim(self):
+        self.install_bridge()
+        root = Path(__file__).parents[1]
+        self.page.add_script_tag(path=str(root / "chrome-bridge/snapshot-layout.js"))
+        setup = self.page.evaluate("send('CAUTIO_SCAN_LIVE_SETUP', {channel:'ALL'})")
+        self.assertEqual(setup["cards"][0]["status"], "Idle since 10 min")
+        result = self.page.evaluate("""async () => {
+            const cards = Array.from({length: 15}, (_, i) => ({
+                plate: "TEST100" + i, isRunning: i === 0, channels: ["ADAS", "DMS", "PASSENGER"],
+                status: i === 0 ? "In-trip since 3 minutes" : "Idle since 4 hours",
+            }));
+            const counts = {all: 30, running: 1, idle: 14, stopped: 0, offline: 15, low_network: 0};
+            const panel = {cards, organisation: "Test Travels"};
+            const frames = cards.slice(0, 12).map(c => ({plate:c.plate, channel:"DMS"}));
+            frames.splice(3, 0, {plate: cards[2].plate, channel: "PASSENGER"});
+            frames.push({plate: cards[11].plate, channel: "PASSENGER"});
+            const {height, sideW} = SnapshotLayout.geometry(frames.length, true);
+            const {panelPng} = await send("CAUTIO_HIGHLIGHT_PILLS", {frames, panelHeight:height, panelWidth:sideW});
+            const items = frames.map(({plate, channel}, i) => {
+                const frame = document.createElement("canvas");
+                frame.width = 640;
+                frame.height = 360;
+                const ctx = frame.getContext("2d");
+                ctx.fillStyle = `rgb(${20 + i * 10}, 90, 102)`;
+                ctx.fillRect(0, 0, 640, 360);
+                return {vehicle_number: plate, channel, image_url: frame.toDataURL(),
+                    playback: {currentTime: 42, duration: 84, muted: true}};
+            });
+            const load = async src => createImageBitmap(await (await fetch(src)).blob());
+            const side = await load(panelPng);
+            const canvas = await SnapshotLayout.render(new OffscreenCanvas(1, 1), side, items, counts, "ALL", load, panel);
+            const image = await new Promise(done => {
+                const reader = new FileReader();
+                reader.onload = () => done(reader.result);
+                canvas.convertToBlob().then(blob => reader.readAsDataURL(blob));
+            });
+            return {image, items, panelPng, panel, counts};
+        }""")
+
+        def decode(url):
+            return Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).convert("RGB")
+
+        def check_compact(image):
+            self.assertEqual(image.size, (1374, 793))
+            for i in range(14):
+                x, y = (195 + i % 4 * 294, 42 + i // 4 * 165) if i < 12 else (195 + i % 2 * 588, 538)
+                self.assertEqual(image.getpixel((x + 140, y + 70)), (20 + i * 10, 90, 102))
+                self.assertEqual(image.getpixel((x - 3, y + 70)), (255, 255, 255))
+            self.assertEqual(image.getpixel((225, 640)), (255, 255, 255))  # centered final pair
+            self.assertEqual(image.getpixel((230, 187)), (255, 255, 255))  # progress
+            self.assertNotEqual(image.getpixel((433, 187)), (255, 255, 255))
+
+        full = decode(result["image"])
+        check_compact(full)
+        self.assertEqual(full.getpixel((56, 236)), (29, 29, 29))  # DMS selected
+        self.assertEqual(full.getpixel((14, 235)), (255, 255, 255))  # ADAS unselected
+        app = (root / "web/app.js").read_text()
+        self.page.add_script_tag(content="""
+            const withApiBase = url => url, renderSnapshotGrid = () => {}, nowClockTime = () => "";
+            const $ = id => document.getElementById(id);
+            const state = {snapshotSeq: 0, snapshotChannel: "ALL", allCapturedSnapshots: []};
+        """ + app[app.index("async function loadHtmlImage"):app.index("function removeSnapshotFeed")])
+        trimmed = self.page.evaluate("""async ({items, panelPng, panel, counts}) => {
+            state.snapshotSidePanelUrl = panelPng;
+            state.snapshotSidePanelModel = panel;
+            state.snapshotComposite = {counts};
+            state.allCapturedSnapshots = items;
+            state.snapshots = items.slice(0, 9);
+            await rebuildSnapshotComposite();
+            const nine = state.snapshotComposite.image_url;
+            state.snapshots = items;
+            await rebuildSnapshotComposite();
+            return {nine, restored:state.snapshotComposite.image_url};
+        }""", {k: v for k, v in result.items() if k != "image"})
+        check_compact(decode(trimmed["restored"]))
+        nine = decode(trimmed["nine"])
+        self.assertEqual(nine.size, (1750, 897))
+        for i in range(9):
+            x, y = 308 + i % 3 * 483, 81 + i // 3 * 272
+            self.assertEqual(nine.getpixel((x + 200, y + 130)), (20 + i * 10, 90, 102))
+        with tempfile.TemporaryDirectory() as tmp:
+            from src.playwright_worker import build_cautio_composite_png
+            path = Path(tmp)
+            decode(result["panelPng"]).save(path / "panel.png")
+            for item in result["items"]:
+                item["raw_bytes"] = base64.b64decode(item["image_url"].split(",")[1])
+            build_cautio_composite_png(path / "panel.png", result["items"], {}, "ALL", path / "view.png")
+            with Image.open(path / "view.png") as image:
+                check_compact(image)
+
     def test_binary_snapshot_response(self):
         self.install_bridge()
         self.page.evaluate("""() => {
