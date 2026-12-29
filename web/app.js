@@ -1839,8 +1839,22 @@ function formatSlot(hour) {
   return `${h12}:00 ${ampm} slot`;
 }
 
+const mobileQueue = matchMedia("(max-width: 800px)");
+const sidebarKey = "fleet-swipe-sidebar";
+let sidebarCollapsed = false;
+try { sidebarCollapsed = localStorage.getItem(sidebarKey) === "collapsed"; } catch {}
+
+// Search and keyboard navigation can reveal a collapsed queue temporarily.
 function setQueueOpen(open) {
-  $("queue-toggle").setAttribute("aria-expanded", String(open && matchMedia("(max-width: 800px)").matches));
+  const mobile = mobileQueue.matches;
+  const expanded = open || (!mobile && !sidebarCollapsed);
+  const toggle = $("sidebar-toggle");
+  const label = expanded ? "Collapse Clients sidebar" : "Expand Clients sidebar";
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
+  $("queue-toggle").setAttribute("aria-expanded", String(mobile && expanded));
+  $("clients").inert = !expanded;
 }
 
 function renderClientList() {
@@ -4490,6 +4504,14 @@ function bindUI() {
     toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
   };
   const queueButton = $("queue-toggle");
+  const sidebarButton = $("sidebar-toggle");
+  sidebarButton.onclick = () => {
+    sidebarCollapsed = sidebarButton.getAttribute("aria-expanded") === "true";
+    try { localStorage.setItem(sidebarKey, sidebarCollapsed ? "collapsed" : "expanded"); } catch {}
+    setQueueOpen(false);
+  };
+  mobileQueue.addEventListener("change", () => setQueueOpen(false));
+  setQueueOpen(false);
   queueButton.onclick = () => setQueueOpen(queueButton.getAttribute("aria-expanded") !== "true");
   function focusClientSearch() {
     setQueueOpen(true);
@@ -5528,7 +5550,7 @@ function bindUI() {
       if (key === "Escape") { setQueueOpen(false); $("queue-toggle").focus(); }
       return;
     }
-    if (row || focused.closest("video, audio, .sidebar, .topbar, #alert-types, #delivery-settings, #delivery-toggle, #queue-toggle")) return;
+    if (row || focused.closest("video, audio, .sidebar, .topbar, #alert-types, #delivery-settings, #delivery-toggle, #queue-toggle, #sidebar-toggle")) return;
     if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
     if (!visible($("stage-active"))) return;
     if (key === "d") {

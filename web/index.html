@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fleet Swipe • Cautio</title>
-  <meta name="theme-color" content="#fffefa" />
+  <meta name="theme-color" content="#e7f4f2" />
   <script>
     // Resolve the theme before paint, independently of the platform connections.
     (() => {
@@ -16,7 +16,7 @@
       function renderTheme() {
         const dark = choice === "dark" || (choice !== "light" && system.matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
-        document.querySelector('meta[name="theme-color"]').content = dark ? "#1d201f" : "#fffefa";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b1b22" : "#e7f4f2";
         const toggle = document.getElementById("theme-toggle");
         if (toggle) {
           toggle.setAttribute("aria-pressed", String(dark));
@@ -39,11 +39,15 @@
   <link rel="stylesheet" href="/static/workspace.css" />
   <link rel="stylesheet" href="/static/break-manager.css" />
   <link rel="stylesheet" href="/static/admin.css" />
+  <link rel="stylesheet" href="/static/liquid.css" />
 </head>
 
 <body class="site-locked">
   <svg xmlns="http://www.w3.org/2000/svg" class="icon-defs" width="0" height="0" aria-hidden="true">
     <defs>
+      <symbol id="fs-panel" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="4"/><path d="M15 4v16m-7-11 3 3-3 3"/></symbol>
+      <symbol id="fs-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M8 3v4m8-4v4M3 10h18M8 15h2m4 0h2"/></symbol>
+      <symbol id="fs-edit" viewBox="0 0 24 24"><path d="m16 4 4 4M5 15 17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19l-6 2z"/></symbol>
       <symbol id="fs-rotate" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 7M20 4v6h-6"/></symbol>
       <symbol id="fs-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></symbol>
       <symbol id="fs-key" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.2m3.7 0h.2m3.7 0h.2m3.7 0h.2M6 12h.2m3.7 0h.2m3.7 0h.2m3.7 0h.2M8 15.5h8"/></symbol>
@@ -165,7 +169,11 @@
 
   <!-- MAIN VIEW: SWIPE DECK -->
   <main id="view-deck" class="workspace">
-    <!-- Client queue -->
+    <!-- Desktop remembers the sidebar width preference independently of the mobile queue. -->
+    <button type="button" id="sidebar-toggle" aria-controls="clients" aria-expanded="true" aria-label="Collapse Clients sidebar" title="Collapse Clients sidebar">
+      <svg class="glyph" aria-hidden="true"><use href="#fs-panel"/></svg>
+      <span>Clients</span>
+    </button>
     <button type="button" id="queue-toggle" class="btn btn-ghost" aria-controls="clients" aria-expanded="false">
       <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Clients <span id="queue-summary"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
     </button>
@@ -206,10 +214,14 @@
         <div class="next-review">
           <svg aria-hidden="true" class="hills-art" viewBox="0 0 640 156">
             <defs>
+              <linearGradient id="ridge-light" x2="1" y2=".2"><stop stop-color="var(--ridge)"/><stop offset="1" stop-color="var(--hill)"/></linearGradient>
+              <linearGradient id="meadow-light" x2=".8" y2="1"><stop stop-color="var(--meadow)"/><stop offset="1" stop-color="var(--forest)"/></linearGradient>
+              <linearGradient id="sunlight" x2="0" y2="1"><stop stop-color="#ffbc54"/><stop offset="1" stop-color="#ffecba"/></linearGradient>
               <path id="pine" d="M0 0l-10 28h5l-11 22h8l-12 22h18v9h4v-9h18L8 50h8L5 28h5Z"/>
             </defs>
             <g class="day-sky">
-              <circle cx="479" cy="64" r="53" fill="var(--sky)"/>
+              <circle cx="479" cy="64" r="63" fill="var(--sky)" opacity=".22"/>
+              <circle cx="479" cy="64" r="51" fill="url(#sunlight)"/>
               <path fill="none" stroke="var(--sky-detail)" stroke-width="2" stroke-linecap="round"
                 d="M321 36q7 0 11 5q4-7 12-8m10-14q5 0 8 4q3-5 9-6m-1 26q5 0 8 4q3-5 9-6"/>
             </g>
@@ -218,9 +230,9 @@
               <path d="M401 21l2 6 6 2-6 2-2 6-2-6-6-2 6-2zm153-9 1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
               <circle cx="324" cy="47" r="2"/><circle cx="441" cy="12" r="1.5"/><circle cx="268" cy="24" r="1.5"/>
             </g>
-            <path fill="var(--ridge)" d="M0 84Q58 83 126 54T284 62T428 66T536 50T640 13V156H0Z"/>
+            <path fill="url(#ridge-light)" d="M0 84Q58 83 126 54T284 62T428 66T536 50T640 13V156H0Z"/>
             <path fill="var(--hill)" d="M0 43C103 50 128 108 250 91S403 64 480 81S565 72 640 56V156H0Z"/>
-            <path fill="var(--meadow)" d="M0 88Q57 59 162 89T386 102T640 36V156H0Z"/>
+            <path fill="url(#meadow-light)" d="M0 88Q57 59 162 89T386 102T640 36V156H0Z"/>
             <path fill="var(--forest)" d="M0 80C119 86 183 147 350 119S508 127 640 90V156H0Z"/>
             <path fill="var(--road)" d="M86 156C156 111 460 134 369 103Q310 82 436 83Q340 84 388 101C502 141 251 126 225 156Z"/>
             <path fill="none" stroke="var(--forest)" stroke-width="2" stroke-dasharray="24 12"
@@ -799,7 +811,7 @@
         <button class="btn btn-ghost" id="manager-refresh" aria-label="Refresh report" title="Refresh report">
           <svg class="glyph" aria-hidden="true"><use href="#fs-rotate"/></svg>
         </button>
-        <button class="btn btn-primary" id="manager-admin">Admin panel</button>
+        <button class="btn btn-primary" id="manager-admin"><svg class="glyph" aria-hidden="true"><use href="#fs-shield"/></svg> Admin panel</button>
       </div>
     </div>
     <p id="break-manager-status" role="status" class="muted"></p>
@@ -855,12 +867,11 @@
   <section id="view-admin" class="subpage hidden" aria-labelledby="admin-title">
     <div class="manager-head">
       <div>
-        <div class="eyebrow">Fleet Swipe</div>
         <h2 id="admin-title">Admin panel</h2>
       </div>
       <div class="manager-actions">
         <a id="admin-original" class="btn btn-ghost hidden" target="_blank" rel="noopener noreferrer">Full dashboard ↗</a>
-        <button class="btn btn-ghost" id="admin-back">Reports</button>
+        <button class="btn btn-ghost" id="admin-back"><svg class="glyph" aria-hidden="true"><use href="#fs-layers"/></svg> Reports</button>
         <button class="btn btn-ghost hidden" id="admin-lock"><svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg> Lock</button>
       </div>
     </div>
@@ -879,7 +890,7 @@
           <h3 id="admin-heading"></h3>
           <div class="manager-actions">
             <button class="btn btn-primary btn-sm hidden" id="admin-add">Add assignment</button>
-            <button class="btn btn-ghost btn-sm" id="admin-reload">Refresh</button>
+            <button class="btn btn-ghost btn-sm" id="admin-reload"><svg class="glyph" aria-hidden="true"><use href="#fs-rotate"/></svg> Refresh</button>
           </div>
         </div>
         <p class="muted text-sm" id="admin-help"></p>

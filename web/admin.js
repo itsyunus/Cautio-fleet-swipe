@@ -9,6 +9,13 @@ function createFleetAdmin() {
       EndTime:"End time", IssueID:"Issue ID", OriginalEmployee:"Original employee", ForwardedTo:"Assigned to",
       ClosedBy:"Closed by", ClosedAt:"Closed at", Hour:"Hour (IST)" })[key] || key.replaceAll("_"," ");
   }
+  const icons = {
+    breaks:"coffee", staff:"clients", clients:"clock", followups:"camera", scores:"active",
+    updates:"layers", notes:"prompt", hidden:"off", shifts:"calendar", overrides:"tune",
+    leaves:"calendar", calls:"signal", offline:"off", exclusions:"stop", issues:"bracket",
+    allocations:"grid", vehicles:"truck", daily:"calendar", monthly:"signal", history:"rotate",
+    issue_history:"rotate",
+  };
   const help = {
     staff:"Fixed client assignments apply to a recurring hour in IST. Edit an employee’s clients or add an hour.",
     clients:"Set the active hours for each client. Use Client assignments to change the employee.",
@@ -76,12 +83,12 @@ function createFleetAdmin() {
     $("admin-help").textContent = help[report] || "Review changes before saving to live records.";
     $("admin-add").classList.toggle("hidden", report !== "staff");
     $("admin-navigation").innerHTML = Object.entries(menu).map(([name,label]) =>
-      `<button type="button" data-report="${escapeAttr(name)}" aria-pressed="${name === report}">${escapeHtml(label)}</button>`).join("");
+      `<button type="button" data-report="${escapeAttr(name)}" aria-pressed="${name === report}"><svg class="glyph" aria-hidden="true"><use href="#fs-${icons[name] || "deck"}"/></svg>${escapeHtml(label)}</button>`).join("");
     const edit = Object.keys(data.fields).length > 0;
     $("admin-columns").innerHTML = "<tr>" + (edit ? "<th>Action</th>" : "") + columns.map(k =>
       `<th>${escapeHtml(labelFor(k))}</th>`).join("") + "</tr>";
     $("admin-rows").innerHTML = rows.map(({data:r},i) => {
-      const button = edit ? `<td><button class="btn btn-sm btn-ghost" data-row="${i}">Edit</button></td>` : "";
+      const button = edit ? `<td><button class="btn btn-sm btn-ghost" data-row="${i}"><svg class="glyph" aria-hidden="true"><use href="#fs-edit"/></svg>Edit</button></td>` : "";
       return "<tr>" + button + columns.map(k => `<td>${escapeHtml(r[k] || "—")}</td>`).join("") + "</tr>";
     }).join("") || `<tr><td colspan="${columns.length + Number(edit)}">No records found.</td></tr>`;
     $("admin-count").textContent = total.toLocaleString() + " records · " + (page + 1) + " / " + pages;

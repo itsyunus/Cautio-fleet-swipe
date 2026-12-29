@@ -79,17 +79,18 @@ function createBreakManager() {
       totals.set(key, entry);
     }
     const stats = [
-      ["Breaks", rows.length], ["Total time", Math.round(minutes), "min"],
-      ["Average", rows.length ? +(minutes / rows.length).toFixed(1) : 0, "min"],
-      ["Longest", longest, "min"], ["Completed", completed], ["Running", running],
+      ["coffee", "Breaks", rows.length], ["clock", "Total time", Math.round(minutes), "min"],
+      ["active", "Average", rows.length ? +(minutes / rows.length).toFixed(1) : 0, "min"],
+      ["signal", "Longest", longest, "min"], ["check", "Completed", completed], ["play", "Running", running],
     ];
-    $("manager-stats").innerHTML = stats.map(([label, value, unit]) =>
-      `<div><dt>${label}</dt><dd>${value.toLocaleString()}${unit ? " <small>min</small>" : ""}</dd></div>`).join("");
+    $("manager-stats").innerHTML = stats.map(([icon, label, value, unit]) =>
+      `<div><dt><svg class="glyph" aria-hidden="true"><use href="#fs-${icon}"/></svg>${label}</dt><dd>${value.toLocaleString()}${unit ? " <small>min</small>" : ""}</dd></div>`).join("");
     $("manager-count").textContent = rows.length.toLocaleString();
     $("manager-rows").innerHTML = rows.slice(0, limit).map(row => {
       const tone = /^running$/i.test(row.status) ? "tag-amber" : /^completed$/i.test(row.status) ? "tag-green" : "tag-muted";
+      const initials = row.name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join("").toUpperCase();
       return `<div class="manager-row">
-        <div><strong>${escapeHtml(row.name || "Unknown")}</strong><small>${escapeHtml(row.empId)}</small></div>
+        <div class="manager-person"><span class="avatar" aria-hidden="true">${escapeHtml(initials || "?")}</span><strong>${escapeHtml(row.name || "Unknown")}</strong><small>${escapeHtml(row.empId)}</small></div>
         <div>${escapeHtml(row.date)}<small>${escapeHtml(row.startTime || "—")} – ${escapeHtml(row.endTime || "…")}</small></div>
         <span class="tag ${tone}">${escapeHtml(row.status || "Unknown")}</span>
         <strong>${row.minutes} min</strong>
