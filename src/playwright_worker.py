@@ -1152,30 +1152,26 @@ class PlaywrightWorker:
 
                 const hasVisibleStatusBlock = (tile) => {
                     if (!tile) return false;
-                    const leaves = Array.from(tile.querySelectorAll('*')).filter(el => el.children.length === 0 && !el.closest('button'));
-                    for (const el of leaves) {
-                        if (!isElVisible(el)) continue;
-                        const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+                    // Inspect direct text too, e.g. a status with a nested icon or animated dots.
+                    for (const el of [tile, ...tile.querySelectorAll("*")]) {
+                        if (el.closest("button") || !isElVisible(el)) continue;
+                        const txt = Array.from(el.childNodes)
+                            .filter(node => node.nodeType === Node.TEXT_NODE)
+                            .map(node => node.textContent).join(" ").trim();
                         if (/^(Connecting|Reconnecting|Buffering|Loading\\s*(?:stream|video)?|Stream\\s*(?:unavailable|offline|failed)|Failed\\s*to\\s*load|Unable\\s*to\\s*(?:load|connect)|Camera\\s*offline|Device\\s*offline)\\b/i.test(txt)) {
                             return true;
                         }
                     }
-                    const tileRect = getViewportRect(tile);
-                    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner" i], [class*="loading-spin"], [class~="loader" i], [role="progressbar"], [aria-label*="loading" i], svg'));
-                    for (const sp of spinners) {
+                    // A camera badge or watermark SVG can remain visible throughout playback.
+                    const loader = '[class*="animate-spin"], [class*="spinner" i], [class~="loader" i], svg[class*="loader" i], [role="progressbar"], [aria-label*="loading" i]';
+                    for (const sp of tile.querySelectorAll(loader + ', svg')) {
                         if (sp.closest('button, [role="button"], a') || !isElVisible(sp)) continue;
-                        const cls = typeof sp.className === 'string' ? sp.className : (sp.getAttribute?.('class') || '');
-                        const ariaLbl = sp.getAttribute?.('aria-label') || '';
-                        const isExplicitSpinner = /animate-spin|spinner|loading-spin|\\bloader\\b/i.test(cls) || /loading/i.test(ariaLbl) || sp.getAttribute?.('role') === 'progressbar';
                         const win = sp.ownerDocument?.defaultView || window;
                         const animName = win.getComputedStyle(sp).animationName || '';
-                        const hasSmilAnim = sp.tagName.toLowerCase() === 'svg' && Boolean(sp.querySelector?.('animateTransform, animate'));
-                        const isSpinningSvg = sp.tagName.toLowerCase() === 'svg' && ((animName && animName !== 'none') || hasSmilAnim);
-                        if (!isExplicitSpinner && !isSpinningSvg) continue;
+                        if (!sp.matches(loader) && !sp.querySelector?.('animateTransform, animate') &&
+                                !/spin|load|rotat/i.test(animName)) continue;
                         const r = getViewportRect(sp);
-                        if (!r || r.width < 16 || r.height < 16) continue;
-                        if (tileRect.width > 0 && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
-                        return true;
+                        if (r.width >= 16 && r.height >= 16) return true;
                     }
                     return false;
                 };
@@ -1401,21 +1397,24 @@ class PlaywrightWorker:
                         const fresh = await scanAllActiveCards();
                         const opened = [];
                         for (const item of batchList) {
+                            // A channel selection can replace the card or its controls.
                             const wantedPlate = normPlate(item.plate);
                             const pickFrom = (list) => {
-                                const co = (list || []).find(c => normPlate(c.plate) === wantedPlate);
-                                if (!co || !co.card?.isConnected) return null;
-                                const b = co.pills.find(p => p.isConnected && (p.textContent || '').trim().toUpperCase() === item.channel);
+                                const co = (list || []).find(c => c.card?.isConnected && normPlate(c.plate) === wantedPlate);
+                                if (!co) return null;
+                                const b = co.pills.find(p => p.isConnected && (p.textContent || '').trim().toUpperCase() === item.channel)
+                                    || Array.from(co.card.querySelectorAll('button, span'))
+                                        .find(p => p.isConnected && (p.textContent || '').trim().toUpperCase() === item.channel);
                                 return b ? { cardObj: co, btn: b } : null;
                             };
-                            let found = pickFrom(fresh) || pickFrom(collectVisibleActive(sEl));
+                            let found = pickFrom(fresh) || pickFrom(collectVisibleActive(sEl?.isConnected ? sEl : findSideEl()));
                             if (!found && scEl) {
                                 const maxSc = Math.max(0, scEl.scrollHeight - scEl.clientHeight);
                                 const step = Math.max(140, Math.round(scEl.clientHeight * 0.65));
                                 for (let pos = 0; pos <= maxSc + step; pos += step) {
                                     scEl.scrollTop = Math.min(pos, maxSc);
                                     await sleep(120);
-                                    found = pickFrom(collectVisibleActive(sEl));
+                                    found = pickFrom(collectVisibleActive(sEl?.isConnected ? sEl : findSideEl()));
                                     if (found || pos >= maxSc) break;
                                 }
                             }
@@ -1674,28 +1673,21 @@ class PlaywrightWorker:
                 blank_skipped = int(diag.get("blankFramesSkipped") or 0)
                 if clicked == 0:
                     err_msg = f"Could not open camera controls in Cautio Vehicle Status list (0/{total_targets} clicked)."
-                    reason = "no_live_frames"
                 elif media_found == 0 and conn_blocked > 0:
                     err_msg = f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting."
-                    reason = "cameras_still_connecting"
                 elif media_found == 0:
                     err_msg = f"No video/canvas player mounted for {total_targets} camera(s). Check playback in Cautio Live Tracking and retry."
-                    reason = "no_live_frames"
                 elif conn_blocked > 0 and ready_vids == 0 and live_tracks == 0:
                     err_msg = f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting."
-                    reason = "cameras_still_connecting"
                 elif ready_vids == 0 and live_tracks == 0:
                     err_msg = f"Opened {media_found} player(s) for {total_targets} camera(s), but video streams stalled before decoding."
-                    reason = "no_live_frames"
                 elif blank_skipped > 0:
                     err_msg = f"Opened {media_found} player(s) for {total_targets} camera(s), but only blank frames were painted."
-                    reason = "no_live_frames"
                 else:
                     err_msg = f"No live frames captured from {total_targets} camera(s). Check playback in Cautio Live Tracking and retry."
-                    reason = "no_live_frames"
                 return {
                     "ok": False,
-                    "reason": reason,
+                    "reason": "no_live_frames",
                     "diag": diag,
                     "error": err_msg,
                 }

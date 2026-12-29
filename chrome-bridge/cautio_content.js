@@ -714,31 +714,26 @@ if (!window.__cautioContentInstalled) {
 
   function hasVisibleStatusBlock(tile) {
     if (!tile) return false;
-    const leaves = Array.from(tile.querySelectorAll("*")).filter((el) => el.children.length === 0 && !el.closest("button"));
-    for (const el of leaves) {
-      if (!isElVisible(el)) continue;
-      const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+    // Inspect direct text too, e.g. a status with a nested icon or animated dots.
+    for (const el of [tile, ...tile.querySelectorAll("*")]) {
+      if (el.closest("button") || !isElVisible(el)) continue;
+      const txt = Array.from(el.childNodes)
+        .filter(node => node.nodeType === Node.TEXT_NODE)
+        .map(node => node.textContent).join(" ").trim();
       if (/^(Connecting|Reconnecting|Buffering|Loading\s*(?:stream|video)?|Stream\s*(?:unavailable|offline|failed)|Failed\s*to\s*load|Unable\s*to\s*(?:load|connect)|Camera\s*offline|Device\s*offline)\b/i.test(txt)) {
         return true;
       }
     }
-    // Only reject actual spinners/progressbars (never static UI control icons inside video overlays)
-    const tileRect = getViewportRect(tile);
-    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner" i], [class*="loading-spin"], [class~="loader" i], [role="progressbar"], [aria-label*="loading" i], svg'));
-    for (const sp of spinners) {
+    // A camera badge or watermark SVG can remain visible throughout playback.
+    const loader = '[class*="animate-spin"], [class*="spinner" i], [class~="loader" i], svg[class*="loader" i], [role="progressbar"], [aria-label*="loading" i]';
+    for (const sp of tile.querySelectorAll(loader + ", svg")) {
       if (sp.closest('button, [role="button"], a') || !isElVisible(sp)) continue;
-      const cls = typeof sp.className === "string" ? sp.className : (sp.getAttribute?.("class") || "");
-      const ariaLbl = sp.getAttribute?.("aria-label") || "";
-      const isExplicitSpinner = /animate-spin|spinner|loading-spin|\bloader\b/i.test(cls) || /loading/i.test(ariaLbl) || sp.getAttribute?.("role") === "progressbar";
       const win = sp.ownerDocument?.defaultView || window;
       const animName = win.getComputedStyle(sp).animationName || "";
-      const hasSmilAnim = sp.tagName.toLowerCase() === "svg" && Boolean(sp.querySelector?.("animateTransform, animate"));
-      const isSpinningSvg = sp.tagName.toLowerCase() === "svg" && ((animName && animName !== "none") || hasSmilAnim);
-      if (!isExplicitSpinner && !isSpinningSvg) continue;
+      if (!sp.matches(loader) && !sp.querySelector?.("animateTransform, animate") &&
+          !/spin|load|rotat/i.test(animName)) continue;
       const r = getViewportRect(sp);
-      if (!r || r.width < 16 || r.height < 16) continue;
-      if (tileRect.width > 0 && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
-      return true;
+      if (r.width >= 16 && r.height >= 16) return true;
     }
     return false;
   }
@@ -1254,8 +1249,8 @@ if (!window.__cautioContentInstalled) {
       if (!capturedList.length) {
         return {
           ok: false,
-          reason: "cameras_still_connecting",
-          error: `Blocked: 0/${targets.length} camera(s) came online — streams stayed Connecting.`,
+          reason: "no_live_frames",
+          error: `No live frames captured from ${targets.length} camera(s). Check playback in Cautio Live Tracking and retry.`,
         };
       }
 
@@ -1466,14 +1461,17 @@ if (!window.__cautioContentInstalled) {
     const wantedCh = String(item.channel || "").trim().toUpperCase();
 
     const pickFromList = (list) => {
-      const cardObj = (list || []).find((c) => normalizePlate(c.plate) === wantedPlate);
-      if (!cardObj || !cardObj.card?.isConnected) return null;
-      const pill = cardObj.pills.find((p) => p.isConnected && (p.textContent || "").trim().toUpperCase() === wantedCh);
+      const cardObj = (list || []).find((c) => c.card?.isConnected && normalizePlate(c.plate) === wantedPlate);
+      if (!cardObj) return null;
+      // Selecting a channel can replace sibling controls inside the vehicle card.
+      const pill = cardObj.pills.find((p) => p.isConnected && (p.textContent || "").trim().toUpperCase() === wantedCh)
+        || Array.from(cardObj.card.querySelectorAll("button, span"))
+          .find((p) => p.isConnected && (p.textContent || "").trim().toUpperCase() === wantedCh);
       return pill ? { card: cardObj.card, btn: pill } : null;
     };
 
     if (!btn || !card) {
-      const found = pickFromList(freshCandidates) || pickFromList(collectActiveCards(sideEl));
+      const found = pickFromList(freshCandidates) || pickFromList(collectActiveCards(sideEl?.isConnected ? sideEl : findVehicleStatusPanel()));
       if (found) {
         card = found.card;
         btn = found.btn;
@@ -1639,6 +1637,76 @@ if (!window.__cautioContentInstalled) {
     return { opened, missing, diag };
   }
 
+  // captureVisibleTab requires switching away from Fleet Swipe. Render only the
+  // Vehicle Status panel, with its current layout and colors, in the inactive tab.
+  async function renderOfflinePanel(panel) {
+    const crop = getSidePanelCrop(panel);
+    if (!crop || !panel.isConnected) throw new Error("Cautio Vehicle Status panel is unavailable. Retry capture.");
+    const box = panel.getBoundingClientRect();
+    const doc = document.implementation.createHTMLDocument("");
+    const copy = doc.importNode(panel, true);
+    const source = [panel, ...panel.querySelectorAll("*")];
+    const nodes = [copy, ...copy.querySelectorAll("*")];
+    const properties = [
+      "display", "box-sizing", "position", "inset", "z-index", "overflow", "visibility",
+      "opacity", "width", "height", "min-width", "min-height", "max-width", "max-height",
+      "margin", "padding", "border-top", "border-right", "border-bottom", "border-left",
+      "border-radius", "box-shadow", "background-color", "background-image", "color",
+      "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing",
+      "text-align", "text-transform", "text-overflow", "white-space", "word-break", "direction",
+      "vertical-align", "flex", "flex-flow", "align-items", "align-self", "align-content",
+      "justify-content", "justify-items", "justify-self", "gap", "order", "grid-template-columns",
+      "grid-template-rows", "grid-column", "grid-row", "transform", "transform-origin",
+      "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin",
+    ];
+    for (let i = 0; i < source.length; i++) {
+      const el = source[i];
+      const node = nodes[i];
+      if (!copy.contains(node)) continue;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || el.matches("script,style,link,iframe,object,embed,template")) {
+        node.remove();
+        continue;
+      }
+      // Keep the SVG self-contained. Never fetch external resources or include
+      // event handlers, application state, or typed input values in the export.
+      for (const attr of Array.from(node.attributes)) {
+        if (/^(on.*|style|src|srcset|href|xlink:href|value|data-.*)$/i.test(attr.name)) node.removeAttribute(attr.name);
+      }
+      for (const prop of properties) {
+        const value = style.getPropertyValue(prop);
+        if (value && !value.includes("url(")) node.style.setProperty(prop, value);
+      }
+    }
+    Object.assign(copy.style, {
+      position: "absolute", top: (box.top - crop.y) + "px", left: (box.left - crop.x) + "px",
+      right: "auto", bottom: "auto", margin: "0", transform: "none",
+    });
+    const { width, height } = crop;
+    const markup = new XMLSerializer().serializeToString(copy);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    // Transparent panels inherit the page background, including in dark mode.
+    for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+      const color = getComputedStyle(parent).backgroundColor;
+      if (color !== "rgba(0, 0, 0, 0)") {
+        ctx.fillStyle = color;
+        break;
+      }
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png");
+  }
+
   async function scanLiveSetup({ channel = "ADAS", maxVehicles = "all", mode = "live" }) {
     if (!isCautioLoggedIn()) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab." };
@@ -1709,7 +1777,14 @@ if (!window.__cautioContentInstalled) {
       }
       if (scrollEl) scrollEl.scrollTop = 0;
       await sleep(160);
-      return { ok: true, mode: cleanMode, counts: pillCounts, sideCrop: getSidePanelCrop(sideEl), targets: [] };
+      try {
+        const current = inspectVehiclePanelState(10);
+        if (!current.ready) throw new Error("Cautio Vehicle Status is still loading. Retry capture.");
+        const panelPng = await renderOfflinePanel(current.sideEl);
+        return { ok: true, mode: cleanMode, counts: current.counts, panelPng, targets: [] };
+      } finally {
+        restoreSnapshotLayout();
+      }
     }
 
     const rawLimit = String(maxVehicles ?? "all").trim().toLowerCase();
@@ -1738,6 +1813,7 @@ if (!window.__cautioContentInstalled) {
     }
     const outMap = new Map();
     const res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true, allowCrop);
+    if (res.error) return { ok: false, error: res.error };
     const needsScreenshot = res.opened.some((o) => o.needsCrop);
     return {
       ok: true,

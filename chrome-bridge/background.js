@@ -1615,9 +1615,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (!setup.ok) return setup;
 
     if (setup.mode === "offline" || setup.mode === "offline_list") {
-      const raw = await captureTabPngWithRetry(tab.id, callerTab);
-      const imgUrl = await cropDataUrlPng(raw, setup.sideCrop, "image/png", 0.95);
-      await sendTabMessage(tab.id, { type: "CAUTIO_SNAPSHOT_RESTORE" }).catch(() => {});
+      // Never activate Cautio or capture the user's foreground tab for offline reports.
+      const imgUrl = setup.panelPng;
+      if (!imgUrl?.startsWith("data:image/png;base64,")) {
+        return { ok: false, error: "Vehicle Status image unavailable. Refresh the Cautio tab and retry." };
+      }
       const capturedAt = new Date().toLocaleTimeString();
       return {
         ok: true,
@@ -1720,6 +1722,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       });
     }
 
+    let retryError = "";
     // Phase 2: Reopen missed cameras in pairs of 2 silently in background (if Phase 1 captured some)
     if (!backgroundStalledEarly && retryLastQueue.length > 0) {
       const bgRetryQueue = [...retryLastQueue];
@@ -1750,6 +1753,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
             const k = `${fr.plate}__${fr.channel}`;
             if (!capturedMap.has(k)) capturedMap.set(k, fr);
           }
+          if (batchRes.opened?.length && !resolved.length) {
+            retryError = "The live cameras opened, but Chrome could not capture the frames. Keep Cautio Live Tracking visible and retry.";
+          }
+        } else if (batchRes?._commError || batchRes?.error) {
+          retryError = batchRes?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
         }
         await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
       }
@@ -1803,7 +1811,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
         ok: false,
         reason: isConn ? "cameras_still_connecting" : "no_live_frames",
         diag: diagSummary,
-        error: errMsg,
+        error: (retryError && /^No live frames captured from /i.test(errMsg)) ? retryError : errMsg,
       };
     }
 
