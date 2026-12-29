@@ -4241,25 +4241,67 @@ async function loadOutboxTab() {
 
 function bindWorkspaceMenu() {
   const menu = $("workspace-menu");
-  const summary = menu.querySelector("summary");
-  document.addEventListener("click", event => {
-    if (!menu.contains(event.target)) menu.open = false;
-  });
-  menu.addEventListener("keydown", event => {
-    if (event.key === "Escape" && menu.open) {
-      event.preventDefault();
-      menu.open = false;
-      summary.focus();
+  const trigger = $("island-toggle");
+  const sheet = $("tool-sheet");
+  const hover = matchMedia("(any-hover: hover) and (any-pointer: fine)");
+  let timer;
+  function expand(open) {
+    clearTimeout(timer);
+    if (open === !sheet.inert) return;
+    trigger.setAttribute("aria-expanded", String(open));
+    sheet.inert = !open;
+    if (open) sheet.querySelector(".island-items").scrollTop = 0;
+  }
+
+  // A brief dwell avoids opening when passing over the corner of the toolbar.
+  menu.addEventListener("pointerenter", event => {
+    clearTimeout(timer);
+    if (event.pointerType === "mouse" && hover.matches && sheet.inert) {
+      timer = setTimeout(() => expand(true), 110);
     }
   });
-  menu.addEventListener("focusout", event => {
-    if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+  menu.addEventListener("pointerleave", event => {
+    clearTimeout(timer);
+    if (event.pointerType !== "mouse") return;
+    timer = setTimeout(() => {
+      if (!sheet.contains(document.activeElement) && !trigger.matches(":focus-visible")) expand(false);
+    }, 190);
   });
-  // Restore focus before the chosen tool opens a dialog.
-  $("tool-sheet").addEventListener("click", event => {
-    if (event.target.closest("button") && menu.open) {
-      menu.open = false;
-      summary.focus();
+  trigger.addEventListener("click", () => expand(sheet.inert));
+  document.addEventListener("pointerdown", event => {
+    if (!menu.contains(event.target)) expand(false);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !sheet.inert) {
+      event.preventDefault();
+      const restore = menu.contains(document.activeElement);
+      expand(false);
+      if (restore) trigger.focus();
+    }
+  });
+  menu.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    if (sheet.inert) expand(true);
+    const items = [...sheet.querySelectorAll("button:not(.hidden):enabled")];
+    const index = items.indexOf(document.activeElement);
+    const inGrid = document.activeElement.closest(".island-pages");
+    const step = inGrid && ["ArrowUp", "ArrowDown"].includes(event.key) ? 3 : 1;
+    const back = ["ArrowUp", "ArrowLeft"].includes(event.key);
+    let next = index + (back ? -step : step);
+    if (event.key === "Home" || (index < 0 && !back)) next = 0;
+    if (event.key === "End" || next < 0) next = items.length - 1;
+    items[next % items.length]?.focus();
+  });
+  document.addEventListener("focusin", event => {
+    if (!menu.contains(event.target)) expand(false);
+  });
+  window.addEventListener("blur", () => expand(false));
+  // Restore focus before the selected tool opens a dialog.
+  sheet.addEventListener("click", event => {
+    if (event.target.closest("button")) {
+      expand(false);
+      trigger.focus({ preventScroll:true });
     }
   }, true);
   const filters = $("alert-types");
@@ -5387,7 +5429,7 @@ function bindUI() {
 
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || e.isComposing || e.altKey || help.open) return;
-    if (document.querySelector("dialog[open], #workspace-menu[open]")) return;
+    if (document.querySelector("dialog[open], #island-toggle[aria-expanded=true]")) return;
     if (e.ctrlKey || e.metaKey) {
       if (e.key !== "Enter" || e.shiftKey) return;
       const modal = topModal();

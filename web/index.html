@@ -67,7 +67,9 @@
       <symbol id="fs-skip" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM19 5v14"/></symbol>
       <symbol id="fs-send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
       <symbol id="fs-coffee" viewBox="0 0 24 24"><path d="M3 8h13v5a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6zM16 9h2a3 3 0 0 1 0 6h-2M6 3v2m4-2v2m4-2v2M2 22h18"/></symbol>
-      <symbol id="fs-menu" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
+      <symbol id="fs-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+      <symbol id="fs-deck" viewBox="0 0 24 24"><path d="M7 3h10M8 11h8M8 15h5"/><rect x="4" y="6" width="16" height="15" rx="3"/></symbol>
+      <symbol id="fs-shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM9 12l2 2 4-5"/></symbol>
       <symbol id="fs-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
       <symbol id="fs-tune" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="17" r="2"/></symbol>
     </defs>
@@ -83,7 +85,7 @@
       <span class="brand-title">Fleet Swipe</span>
     </div>
 
-    <button class="nav-tab active" aria-current="page" data-tab="deck"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v14H4z M7 3h10 M8 10h8 M8 14h5"/></svg>Swipe deck</button>
+    <button type="button" class="nav-tab active" aria-current="page" data-tab="deck"><svg class="glyph" aria-hidden="true"><use href="#fs-deck"/></svg> Swipe deck</button>
     <div class="work-tools">
       <button id="hour-switch" type="button" class="btn" aria-haspopup="dialog" aria-controls="hour-picker" title="Switch working hour" aria-label="Switch working hour">
         <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-clock"/></svg> <span id="selected-hour">Working hour</span> <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
@@ -107,44 +109,57 @@
         <svg class="glyph theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></svg>
         <svg class="glyph theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
       </button>
-      <details id="workspace-menu">
-        <summary aria-label="More tools" title="More tools"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-menu"/></svg><span>More</span></summary>
-        <div id="tool-sheet">
-          <h3>Workspace</h3>
-          <button type="button" class="nav-tab" data-tab="admin"><svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg> Admin panel</button>
-          <button type="button" class="nav-tab" data-tab="break-manager"><svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Break Manager</button>
-          <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
-          <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
-          <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
-          <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
-            title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
-          </button>
-          <button id="show-keys" type="button" class="btn"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
-          <h3>Security</h3>
-          <button id="btn-auth-lock" type="button" class="btn btn-ghost btn-sm hidden">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg>
-            <span>Sign out &amp; lock</span>
-          </button>
-          <button id="btn-auth-reset" type="button" class="btn btn-ghost btn-sm hidden">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>
-            <span>Re-pair authenticator</span>
-          </button>
-          <h3>Settings</h3>
-          <button id="btn-connections" class="btn btn-ghost btn-sm">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Connections
-            <span class="conn-dots">
-              <span id="dot-crm" class="conn-dot" title="CRM"></span>
-              <span id="dot-cautio" class="conn-dot" title="Cautio AI"></span>
-              <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
-            </span>
-          </button>
-          <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
-            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Data source
-            <span id="label-source">Demo data</span>
-          </button>
+      <div id="workspace-menu">
+        <button id="island-toggle" type="button" aria-label="Workspace menu" aria-controls="tool-sheet" aria-expanded="false">
+          <svg class="glyph island-grid" aria-hidden="true"><use href="#fs-grid"/></svg>
+          <svg class="glyph island-chevron" aria-hidden="true"><use href="#fs-chevron"/></svg>
+          <svg class="glyph island-close" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg>
+        </button>
+        <div class="island-surface">
+          <nav id="tool-sheet" aria-labelledby="workspace-title" inert>
+            <h2 id="workspace-title">Workspace</h2>
+            <div class="island-items">
+              <div class="island-pages">
+                <button type="button" class="nav-tab active" aria-current="page" data-tab="deck"><svg class="glyph" aria-hidden="true"><use href="#fs-deck"/></svg> Swipe deck</button>
+                <button type="button" class="nav-tab" data-tab="admin"><svg class="glyph" aria-hidden="true"><use href="#fs-shield"/></svg> Admin panel</button>
+                <button type="button" class="nav-tab" data-tab="break-manager"><svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Break Manager</button>
+                <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
+                <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
+                <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
+              </div>
+              <div class="island-tools">
+                <button id="btn-quick-prompts" aria-label="Prompts" class="btn btn-ghost btn-sm"
+                  title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
+                </button>
+                <button id="show-keys" type="button" class="btn"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
+                <button id="btn-connections" class="btn btn-ghost btn-sm">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Connections
+                  <span class="conn-dots">
+                    <span id="dot-crm" class="conn-dot" title="CRM"></span>
+                    <span id="dot-cautio" class="conn-dot" title="Cautio AI"></span>
+                    <span id="dot-wa" class="conn-dot" title="WhatsApp Web"></span>
+                  </span>
+                </button>
+                <button id="btn-source-toggle" class="pill pill-demo" title="Switch between Sandbox Demo and Live Platforms">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Data source
+                  <span id="label-source">Demo data</span>
+                </button>
+              </div>
+              <div class="island-tools">
+                <button id="btn-auth-lock" type="button" class="btn btn-ghost btn-sm hidden">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-lock"/></svg>
+                  <span>Sign out &amp; lock</span>
+                </button>
+                <button id="btn-auth-reset" type="button" class="btn btn-ghost btn-sm hidden">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>
+                  <span>Re-pair authenticator</span>
+                </button>
+              </div>
+            </div>
+          </nav>
         </div>
-      </details>
+      </div>
     </div>
   </header>
 
