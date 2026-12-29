@@ -394,7 +394,7 @@ export default async function handler(req, res) {
       }
       if (action === "fleet_admin") {
         const { handleAdmin } = await import("../lib/admin.js");
-        return handleAdmin(req, res, body);
+        return await handleAdmin(req, res, body, token);
       }
       if (action === "break_manager") {
         return res.status(200).json(await readManagerReport(body.report ?? "breaks"));

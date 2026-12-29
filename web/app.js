@@ -1240,6 +1240,7 @@ async function requireProtectedAuth(onUnlocked, targetLabel = "") {
 }
 
 function lockProtectedViews(showToast = true) {
+  fleetAdmin.lock();
   state.auth.unlocked = false;
   state.auth.token = "";
   state.auth.pendingAction = null;
@@ -1424,7 +1425,9 @@ function activateTab(tab, { skipAuth = false } = {}) {
   ["deck", ...PROTECTED_TABS].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== tab);
   });
+  setQueueOpen(false);
   if (tab !== "admin") fleetAdmin.lock();
+  else fleetAdmin.enter();
   breakManager.setActive(tab === "break-manager");
   if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
   if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));
@@ -1840,14 +1843,13 @@ function formatSlot(hour) {
 }
 
 const mobileQueue = matchMedia("(max-width: 800px)");
-const sidebarKey = "fleet-swipe-sidebar";
-let sidebarCollapsed = false;
-try { sidebarCollapsed = localStorage.getItem(sidebarKey) === "collapsed"; } catch {}
+const hoverQueue = matchMedia("(any-hover: hover) and (any-pointer: fine)");
+let queueTimer;
 
-// Search and keyboard navigation can reveal a collapsed queue temporarily.
-function setQueueOpen(open) {
+function setQueueOpen(expanded) {
+  clearTimeout(queueTimer);
+  queueTimer = null;
   const mobile = mobileQueue.matches;
-  const expanded = open || (!mobile && !sidebarCollapsed);
   const toggle = $("sidebar-toggle");
   const label = expanded ? "Collapse Clients sidebar" : "Expand Clients sidebar";
   toggle.setAttribute("aria-expanded", String(expanded));
@@ -4505,11 +4507,31 @@ function bindUI() {
   };
   const queueButton = $("queue-toggle");
   const sidebarButton = $("sidebar-toggle");
-  sidebarButton.onclick = () => {
-    sidebarCollapsed = sidebarButton.getAttribute("aria-expanded") === "true";
-    try { localStorage.setItem(sidebarKey, sidebarCollapsed ? "collapsed" : "expanded"); } catch {}
-    setQueueOpen(false);
-  };
+  const sidebar = $("clients");
+  sidebarButton.onclick = () => setQueueOpen(sidebar.inert);
+  // Treat the floating handle and the panel as a single hover area.
+  for (const area of [sidebarButton, sidebar]) {
+    area.addEventListener("pointerenter", event => {
+      clearTimeout(queueTimer);
+      if (!mobileQueue.matches && hoverQueue.matches && event.pointerType === "mouse" && sidebar.inert) {
+        queueTimer = setTimeout(() => setQueueOpen(true), 110);
+      }
+    });
+    area.addEventListener("pointerleave", event => {
+      clearTimeout(queueTimer);
+      if (mobileQueue.matches || event.pointerType !== "mouse") return;
+      queueTimer = setTimeout(() => {
+        if (!sidebar.querySelector(":focus-visible") && !sidebarButton.matches(":focus-visible")) setQueueOpen(false);
+      }, 190);
+    });
+  }
+  function dismissQueue(event) {
+    if (mobileQueue.matches || sidebar.contains(event.target) || sidebarButton.contains(event.target)) return;
+    if (!sidebar.inert || queueTimer) setQueueOpen(false);
+  }
+  document.addEventListener("pointerdown", dismissQueue);
+  document.addEventListener("focusin", dismissQueue);
+  window.addEventListener("blur", () => { if (!mobileQueue.matches) setQueueOpen(false); });
   mobileQueue.addEventListener("change", () => setQueueOpen(false));
   setQueueOpen(false);
   queueButton.onclick = () => setQueueOpen(queueButton.getAttribute("aria-expanded") !== "true");
@@ -5546,6 +5568,11 @@ function bindUI() {
     if (typing || e.repeat) return;
     if (key === "/") { e.preventDefault(); focusClientSearch(); return; }
     if (key === "?") { e.preventDefault(); help.showModal(); return; }
+    if (key === "Escape" && !mobileQueue.matches && !sidebar.inert) {
+      setQueueOpen(false);
+      sidebarButton.focus({preventScroll:true});
+      return;
+    }
     if (queueButton.getAttribute("aria-expanded") === "true" && visible(queueButton)) {
       if (key === "Escape") { setQueueOpen(false); $("queue-toggle").focus(); }
       return;

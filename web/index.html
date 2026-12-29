@@ -169,15 +169,15 @@
 
   <!-- MAIN VIEW: SWIPE DECK -->
   <main id="view-deck" class="workspace">
-    <!-- Desktop remembers the sidebar width preference independently of the mobile queue. -->
-    <button type="button" id="sidebar-toggle" aria-controls="clients" aria-expanded="true" aria-label="Collapse Clients sidebar" title="Collapse Clients sidebar">
+    <!-- The floating desktop queue and mobile list share the same clients. -->
+    <button type="button" id="sidebar-toggle" aria-controls="clients" aria-expanded="false" aria-label="Expand Clients sidebar" title="Expand Clients sidebar">
       <svg class="glyph" aria-hidden="true"><use href="#fs-panel"/></svg>
       <span>Clients</span>
     </button>
     <button type="button" id="queue-toggle" class="btn btn-ghost" aria-controls="clients" aria-expanded="false">
       <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-layers"/></svg> Clients <span id="queue-summary"></span><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-chevron"/></svg>
     </button>
-    <aside id="clients" class="sidebar" aria-label="Client queue">
+    <aside id="clients" class="sidebar" inert aria-label="Client queue">
       <div class="sidebar-head">
         <div class="sidebar-title-row">
           <div>
@@ -872,6 +872,7 @@
       <div class="manager-actions">
         <a id="admin-original" class="btn btn-ghost hidden" target="_blank" rel="noopener noreferrer">Full dashboard ↗</a>
         <button class="btn btn-ghost" id="admin-back"><svg class="glyph" aria-hidden="true"><use href="#fs-layers"/></svg> Reports</button>
+        <button class="btn btn-ghost hidden" id="admin-settings" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true"><use href="#fs-tune"/></svg> Settings</button>
         <button class="btn btn-ghost hidden" id="admin-lock"><svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg> Lock</button>
       </div>
     </div>
@@ -881,8 +882,43 @@
       <p class="muted text-sm">Only the owner can change live records. Editing locks when you leave this panel or after 15 minutes of inactivity.</p>
       <label>Admin key<input class="input" id="admin-key" type="password" required autocomplete="off" spellcheck="false" /></label>
       <button class="btn btn-primary">Unlock admin panel</button>
+      <button class="link-btn hidden" type="button" id="use-pin">Use passcode</button>
     </form>
+    <div id="pin-login" class="manager-panel hidden"></div>
     <p role="status" id="admin-status"></p>
+    <dialog id="passcode-settings" class="work-dialog" aria-labelledby="settings-heading">
+      <div class="work-dialog-head">
+        <h2 id="settings-heading">Admin settings</h2>
+        <button class="btn btn-icon" id="settings-close" aria-label="Close settings">✕</button>
+      </div>
+      <form id="passcode-form" class="work-dialog-body">
+        <h3>Admin passcode</h3>
+        <p id="pin-state" class="muted text-sm"></p>
+        <label id="owner-check">Admin key<input type="password" class="input" id="settings-key" autocomplete="off" spellcheck="false" /></label>
+        <fieldset>
+          <legend>Passcode length</legend>
+          <div class="segmented">
+            <label><input type="radio" name="length" value="4" /> 4 digits</label>
+            <label><input type="radio" name="length" value="6" checked /> 6 digits</label>
+          </div>
+        </fieldset>
+        <p class="muted text-sm">This sets one passcode across devices. Keep your admin key for recovery. After five incorrect attempts, use the key to reset the passcode.</p>
+        <button class="btn btn-primary" id="pin-start">Set passcode</button>
+        <button class="btn btn-danger hidden" id="pin-disable" type="button">Turn off passcode</button>
+        <p class="pin-error" id="settings-error" role="alert"></p>
+      </form>
+      <div id="pin-setup" class="hidden"></div>
+    </dialog>
+    <template id="keypad-template">
+      <div class="pin-screen" tabindex="-1" role="group" aria-labelledby="pin-heading">
+        <svg class="glyph" aria-hidden="true"><use href="#fs-lock"/></svg>
+        <h3 id="pin-heading"></h3>
+        <div id="pin-dots" aria-live="polite" role="status"></div>
+        <p class="pin-error" id="pin-note" role="status"></p>
+        <div class="keypad"></div>
+        <button type="button" class="link-btn" id="pin-alternate"></button>
+      </div>
+    </template>
     <div class="hidden" id="admin-work">
       <nav id="admin-navigation" aria-label="Admin sections"></nav>
       <section class="manager-panel" id="admin-content">
