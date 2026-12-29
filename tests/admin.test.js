@@ -223,3 +223,98 @@ test("issue resolution is validated and timestamped and history stays read-only"
   assert.ok(edits[1].updateCells.rows[0].values[0].userEnteredValue.stringValue);
   await assert.rejects(runAdmin(f.api,{report:"history",op:"add",reason:"Invalid",changes:{}}),/read only/);
 });
+
+const profileRequest = (person={id:"T1"}) => ({op:"list",report:"employees",person});
+function team() {
+  const f=breakTable();
+  Object.assign(f.sets,{
+    Credentials:[["EmpID","Name"],["T1","Test"],["T2","Pat"]],
+    Employee_Hours:[["Employee","Hour","Fixed Clients","Custom Text"],["Pat","10","North",""],["Test","10","South",""]],
+    Client_Timings:[["Client Name","Hours"],["North","10"],["South","10"]],
+    Shift_Log:[["EmpID","Name","Date","Start_Time","End_Time","Duration","Status","Notes"],
+      ["T1","Test","01/01/2026","10:00","18:00","8h 0m","Completed",""]],
+    Shift_Overrides:[["Date","EmpId","Name","NewStart","NewEnd","UpdatedAt"],["02/01/2026","T1","Test","9","17",""]],
+    Footage_Followup:[["Date","Time","IssueID","Client","Vehicle","OriginalEmployee","ForwardedTo","Status","ClosedBy","ClosedAt"],
+      ["01/01/2026","10:00","I1","North","Car","Pat","Test","Pending","",""],
+      ["31/12/2025","12:00","I2","South","Van","Test","Pat","Closed","",""],
+      ["30/12/2025","12:00","I3","South","Van","Tester","Pat","Pending","",""]],
+    Daily_Summary:[["Date","EmpID","Employee","Clients_Assigned","Clients_Completed","Vehicles_Assigned","Vehicles_Checked","Alerts","Fatigue","Misaligns","Break_Minutes"],
+      ["01/01/2026","T1","Test","1","1","10","10","1","0","0","15"]],
+    Fleet_Admin_Log:[["UTC","Actor","Report","Action","Record","Reason","Before","After"],
+      ["","","scores","edit",JSON.stringify(["T1","01/01/2026"]),"","{}",'{"Adjustment":"88"}']],
+    Redistribution_Log:[["Date","Time","From_Employee","To_Employee","Client","Hour","Reason"],
+      ["01/01/2026","10:00","Pat","Test","North","10","Cover"]],
+  });
+  return f;
+}
+
+test("directory requests only ID and name and cannot be used for writes",async()=>{
+  const f=team();
+  const paths=[];
+  const directory=await runAdmin((book,path)=>{
+    paths.push(path);
+    return f.api(book,path);
+  },profileRequest(null));
+  assert.equal(paths.length,1);
+  assert.deepEqual(new URLSearchParams(paths[0].split("?")[1]).getAll("ranges"),["'Credentials'!A1:B"]);
+  assert.deepEqual(directory.people,[{id:"T2",name:"Pat"},{id:"T1",name:"Test"}]);
+  assert.ok(!directory.sections);
+  await assert.rejects(runAdmin(f.api,{report:"employees",op:"edit"}),/Unknown report/);
+  assert.equal(f.writes.length,0);
+});
+
+test("profile retains all matching rows, isolates other IDs and handles both sides of follow-ups",async()=>{
+  const f=team(), calls=[];
+  const row=f.sets.Breaks[1];
+  f.sets.Breaks.push(["T2","Test",...row.slice(2)],["old","Test",...row.slice(2)],[""," test ",...row.slice(2)]);
+  for (let i=0;i<42;i++) f.sets.Breaks.push(["T1","Former name",...row.slice(2)]);
+  const {sections,otherIds}=await runAdmin((book,path)=>{
+    calls.push(path);
+    return f.api(book,path);
+  },profileRequest({name:" TEST "}));
+  assert.equal(calls.length,2);
+  assert.equal(sections.breaks.rows.length,45);
+  assert.equal(otherIds,1);
+  assert.equal(sections.breaks.rows.find(r=>r.otherId).data.EmpId,"old");
+  assert.ok(!sections.breaks.rows.some(r=>r.data.EmpId==="T2"));
+  assert.deepEqual(sections.followups.rows.map(r=>r.data.IssueID),["I1","I2"]);
+  assert.equal(sections.scores.rows[0].data["Fleet score"],"88");
+  assert.equal(sections.redistribution.rows.length,1);
+  assert.equal(sections.staff.rows[0].index,3);
+});
+
+test("ambiguous names require ID and missing sections leave the other editors intact",async()=>{
+  const f=team();
+  f.sets.Credentials.push(["T3"," test "]);
+  delete f.sets.Shift_Log;
+  for (const person of [{name:"Test"},{id:"missing",name:"Test"}]) {
+    const result=await runAdmin(f.api,profileRequest(person));
+    assert.ok(result.warning && !result.sections);
+  }
+  const {sections}=await runAdmin(f.api,profileRequest());
+  assert.match(sections.staff.error,/no employee ID/);
+  assert.match(sections.shifts.error,/unavailable/);
+  assert.equal(sections.breaks.rows.length,1);
+  assert.equal(sections.breaks.create,undefined);
+  assert.equal(sections.scores.rows.length,1);
+});
+
+test("employee edits use original row versions and audited writers for every section",async()=>{
+  const f=team();
+  const {sections}=await runAdmin(f.api,profileRequest());
+  const edit=(report,changes)=>runAdmin(f.api,{op:"edit",report,changes,
+    ...sections[report].rows[0],reason:"Approved correction"});
+  for (const [report,changes] of Object.entries({
+    staff:{"Custom Text":"Review"},breaks:{EndTime:"00:30"},shifts:{End_Time:"19:00"},
+    overrides:{NewEnd:"18"},followups:{Status:"Closed"},scores:{Adjustment:"93"},
+  })) {
+    await edit(report,changes);
+    const log=f.writes.at(-1).at(-1).appendCells.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+    assert.equal(log[2],report);
+    assert.equal(log[5],"Approved correction");
+    assert.notEqual(log[6],log[7]);
+  }
+  f.sets.Employee_Hours[1][3]="Changed by another employee";
+  await assert.rejects(edit("staff",{"Fixed Clients":""}),/record changed/);
+  assert.equal(f.writes.length,6);
+});

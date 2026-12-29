@@ -179,3 +179,79 @@
 #crm-info-body .crm-related button { max-width:100%; white-space:normal }
 #crm-info-title { min-width:0 }
 #crm-view .work-dialog-actions { position:sticky; bottom:0; background:var(--surface) }
+
+/* Employee directory and owner profiles */
+button.manager-person { text-align:left; min-width:0; border-radius:12px }
+button.manager-person:hover { color:var(--accent); background:var(--accent-dim) }
+#employee-content { min-width:0; font-size:14px; overflow-wrap:anywhere }
+#employee-content :is(h3,h4) { display:flex; gap:8px; align-items:center; margin:0 }
+#employee-content .badge { color:var(--accent); background:var(--accent-dim); font-size:12px }
+#employee-content .btn { background:var(--glass); box-shadow:var(--bevel); border-color:var(--glass-edge) }
+#employee-content .btn:hover { background:var(--selected) }
+.person-bar,.person-id,.person-pager,.person-filters,.person-other { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.person-bar { justify-content:space-between }
+.people-directory p { margin:8px 0 16px }
+#person-list,#person-sections { display:grid; gap:14px; margin-top:16px }
+#person-list { grid-template-columns:repeat(auto-fill,minmax(min(225px,100%),1fr)); gap:10px }
+.person-tile,.person-record {
+  display:grid; align-items:center; gap:10px; text-align:left; font-weight:450; min-width:0;
+  grid-template-columns:auto minmax(0,1fr) auto; padding:14px; border-radius:19px; background:var(--glass);
+  box-shadow:var(--bevel); border:1px solid var(--glass-edge)
+}
+.person-tile .glyph { color:var(--muted); width:14px }
+.person-tile:hover,.person-record:hover,#person-summary button:hover { background:var(--selected); color:var(--on-selected) }
+.person-head { display:grid; gap:14px; background:linear-gradient(125deg,var(--accent-dim),transparent 65%),var(--pane) }
+.person-head .link-btn .glyph { transform:rotate(180deg); width:14px }
+.person-id { flex-wrap:nowrap }
+.person-id .avatar { width:48px; height:48px; font-size:17px; color:white; background:linear-gradient(135deg,#159982,#07454d); flex:none }
+.person-id h3 { font-size:24px }
+#person-summary { display:flex; background:var(--glass); border-radius:20px; box-shadow:var(--bevel); padding:4px }
+#person-summary button { border-radius:16px; padding:6px 18px; font-size:12px; color:var(--secondary); font-weight:500 }
+#person-summary strong { display:block; font-size:20px; color:var(--accent); line-height:1.2 }
+.person-filters .crm-search { flex:1 }
+#employee-content .person-filters input[type=date] { width:auto; height:40px; min-width:0; border-radius:20px; font-size:14px }
+.person-other { flex-wrap:nowrap; font-size:13px; color:var(--secondary) }
+#person-sections { grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr)); align-items:start }
+.person-card { padding:17px 19px 9px; scroll-margin-top:10px }
+.person-card .person-bar { margin-bottom:10px; min-height:32px }
+.person-card h4 { font-size:17px; letter-spacing:-.02em }
+.person-card h4 svg { color:var(--accent) }
+.person-card p { padding:15px 0 }
+.person-card>.person-toggle,.person-card>small { margin-bottom:8px; font-size:13px }
+.person-toggle,.person-pager button { color:var(--accent); padding:4px 8px; border-radius:14px; background:var(--accent-dim) }
+.person-toggle[aria-pressed=true] { background:var(--selected); color:var(--on-selected) }
+.person-record {
+  width:100%; padding:11px 6px; grid-template-columns:minmax(0,1fr) auto;
+  border:0; border-top:1px solid var(--border); background:none; box-shadow:none; border-radius:0
+}
+.person-record span:last-child { display:flex; align-items:center; gap:5px; color:var(--accent); font-size:13px; font-weight:550 }
+.person-record .glyph { width:15px }
+.person-record small { color:var(--secondary); margin-top:2px }
+.person-record .other-id { color:var(--amber); font-weight:600 }
+.person-pager { border-top:1px solid var(--border); justify-content:space-between; font-size:12px; padding:9px 0 2px }
+@media(min-width:1001px) { #admin-work:has(#employee-content:not(.hidden)) #crm-sections { position:sticky; top:0 } }
+@media(max-width:650px) {
+  #employee-content .manager-panel { padding:14px }
+  #employee-content .btn { padding-inline:10px; font-size:12px }
+  .person-head>.person-bar:first-child>div { display:flex; flex:1; justify-content:end; gap:6px }
+  .person-head>.person-bar:first-child .btn { white-space:nowrap }
+  .person-head .person-bar { font-size:13px }
+  #person-summary { width:100% }
+  #person-summary button { padding:6px 2px; flex:1 }
+  .person-filters .crm-search { flex-basis:100% }
+  #employee-content .person-filters input[type=date] { flex:1 }
+  .person-card h4 { font-size:16px }
+  .person-card .person-bar { gap:5px }
+  .person-record { padding-inline:0 }
+}
+#person-summary button { padding-inline:clamp(9px,1.15vw,18px) }
+.crm-client-list { display:flex; flex-wrap:wrap; gap:6px }
+.crm-client-list:empty { display:none }
+.crm-client-list button { background:var(--accent-dim); color:var(--accent); padding:6px 10px; border-radius:18px; font-size:13px; overflow-wrap:anywhere }
+.crm-client-list button:hover { background:var(--red-dim); color:var(--red) }
+@media(max-width:650px) {
+  #person-summary button { font-size:11px; padding-inline:0 }
+  #person-summary strong { font-size:18px }
+  #employee-content { scroll-margin-top:10px }
+}
+body:has(#view-admin:not(.hidden)) .toast-host { pointer-events:none }

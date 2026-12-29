@@ -90,7 +90,7 @@ function createBreakManager() {
       const tone = /^running$/i.test(row.status) ? "tag-amber" : /^completed$/i.test(row.status) ? "tag-green" : "tag-muted";
       const initials = row.name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join("").toUpperCase();
       return `<div class="manager-row">
-        <div class="manager-person"><span class="avatar" aria-hidden="true">${escapeHtml(initials || "?")}</span><strong>${escapeHtml(row.name || "Unknown")}</strong><small>${escapeHtml(row.empId)}</small></div>
+        <button class="manager-person" data-employee="${escapeAttr(row.name)}" data-id="${escapeAttr(row.empId)}" title="Open in admin panel"><span class="avatar" aria-hidden="true">${escapeHtml(initials || "?")}</span><strong>${escapeHtml(row.name || "Unknown")}</strong><small>${escapeHtml(row.empId)}</small></button>
         <div>${escapeHtml(row.date)}<small>${escapeHtml(row.startTime || "—")} – ${escapeHtml(row.endTime || "…")}</small></div>
         <span class="tag ${tone}">${escapeHtml(row.status || "Unknown")}</span>
         <strong>${row.minutes} min</strong>
@@ -238,6 +238,10 @@ function createBreakManager() {
   };
   $("manager-prev").onclick = () => { page--; renderSheet(); };
   $("manager-next").onclick = () => { page++; renderSheet(); };
+  $("manager-rows").onclick = e => {
+    const button = e.target.closest("[data-employee]");
+    if (button) fleetAdmin.openPerson({id:button.dataset.id,name:button.dataset.employee});
+  };
   $("manager-admin").onclick = () => activateTab("admin");
   refresh.onclick = load;
   mine.onclick = () => { personal = true; render(); };

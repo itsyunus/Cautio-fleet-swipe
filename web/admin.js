@@ -10,7 +10,7 @@ function createFleetAdmin() {
       ClosedBy:"Closed by", ClosedAt:"Closed at", Hour:"Hour (IST)" })[key] || key.replaceAll("_"," ");
   }
   const icons = {
-    breaks:"coffee", staff:"clients", clients:"clock", followups:"camera", scores:"active",
+    employees:"clients", breaks:"coffee", staff:"clients", clients:"clock", followups:"camera", scores:"active",
     updates:"layers", notes:"prompt", hidden:"off", shifts:"calendar", overrides:"tune",
     leaves:"calendar", calls:"signal", offline:"off", exclusions:"stop", issues:"bracket",
     allocations:"grid", vehicles:"truck", daily:"calendar", monthly:"signal", history:"rotate",
@@ -35,8 +35,8 @@ function createFleetAdmin() {
     issue_history:"Changes to issues, vehicle locations and allocations saved through Fleet Swipe.",
     history:"Changes saved in this workbook through Fleet Swipe. The before and after columns preserve the original values.",
   };
-  let key = "", report = "breaks", data, editing, pending, saving = false;
-  let revision = 0, timer;
+  let key = "", report = "employees", data, editing, pending, saving = false;
+  let revision = 0, timer, editingReport, requestedPerson;
   const passcodes = createAdminPasscodes({
     request:send,
     unlock(session) { key = session; load(); },
@@ -53,8 +53,10 @@ function createFleetAdmin() {
     clearTimeout(timer);
     if (key.startsWith("pin.") && state.auth.token) send({op:"passcode-lock"}).catch(() => {});
     key = search.value = keyInput.value = status.textContent = "";
-    data = null;
-    report = "breaks";
+    data = requestedPerson = null;
+    employees.clear();
+    $("view-admin").scrollTop = 0;
+    report = "employees";
     if (dialog.open) dialog.close();
     if (viewDialog.open) viewDialog.close();
     if (infoDialog.open) infoDialog.close();
@@ -78,6 +80,7 @@ function createFleetAdmin() {
     $("edit-actor").textContent = "";
     saving = false;
     bulkRows = [];
+    editingReport = report;
     editing = pending = null;
     fields.replaceChildren();
     reason.value = warning.textContent = $("edit-error").textContent = $("edit-summary").textContent = "";
@@ -105,7 +108,7 @@ function createFleetAdmin() {
     if (dialog.open) dialog.scrollTop = dialog.scrollHeight;
   }
   const groups = {
-    "People & clients":["staff","clients","redistribution","shifts","overrides","leaves","notes","hidden"],
+    "People & clients":["employees","staff","clients","redistribution","shifts","overrides","leaves","notes","hidden"],
     "Daily operations":["breaks","followups","scores","updates","daily","monthly"],
     "Issues & fleet":["issues","vehicles","allocations","calls","offline","exclusions"],
     "History":["history","issue_history"],
@@ -131,15 +134,21 @@ function createFleetAdmin() {
     }).join("") || '<p class="muted text-sm">No matching sections</p>';
   }
   sectionSearch.oninput = showNavigation;
-  function switchSection(name, query = "") {
+  function switchSection(name, query = "", person = null) {
     if (!name || !data.menu[name]) return;
     report = name;
     sort = sectionSearch.value = "";
     search.value = query;
     filters = {};
     desc = false;
-    load();
+    load(0,"",person);
   }
+  const employees = createEmployeePage({
+    glyph, icons, openEditor, inspectRecord,
+    select:person=>switchSection("employees","",person),
+    related:name=>relatedRecords("employee",name),
+    refresh:()=>load(0,"",data.person),
+  });
   sectionSearch.onkeydown = e => {
     if (e.key === "Enter") switchSection($("admin-navigation").querySelector("button")?.dataset.report);
   };
@@ -242,7 +251,7 @@ function createFleetAdmin() {
       /^(pending|running|hidden|n)\b/i.test(value) ? "tag-amber" : "tag-muted";
     return '<span class="tag '+tone+'">'+text+'</span>';
   }
-  function showRows() {
+  function showTable() {
     const {rows,menu,page,pages,total} = data;
     const columns = data.columns.filter(k=>!preferences.hidden?.[report]?.includes(k));
     if (!columns.length) columns.push(...data.columns);
@@ -251,9 +260,7 @@ function createFleetAdmin() {
     $("admin-help").textContent = help[report] || "Select a field to edit it or open a record to see all its details.";
     $("admin-add").classList.toggle("hidden", !data.create && report !== "staff");
     $("admin-add").textContent = data.create?.[0] || "Add assignment";
-    showNavigation();
     showFilters();
-    selected.clear();
     const editable = !!Object.keys(data.fields).length;
     const multi = data.bulk?.length;
     work.classList.toggle("compact",!!preferences.compact);
@@ -268,8 +275,8 @@ function createFleetAdmin() {
         const field = report === "scores" && k === "Fleet score" ? "Adjustment" : k;
         const content = renderValue(k,r[k]);
         const kind = Object.keys(related).find(name=>related[name].includes(k));
-        if (kind && r[k] && !Object.hasOwn(data.fields,field)) {
-          return td+`<button class="crm-lookup" data-lookup="${kind}" data-index="${i}" data-column="${escapeAttr(k)}" title="Find related records">${content}</button></td>`;
+        if (kind && r[k] && (kind === "employee" || !Object.hasOwn(data.fields,field))) {
+          return td+`<button class="crm-lookup" data-lookup="${kind}" data-index="${i}" data-column="${escapeAttr(k)}" title="${kind === "employee" ? "Open employee" : "Find related records"}">${content}</button></td>`;
         }
         return Object.hasOwn(data.fields,field) ?
           td+`<button class="crm-cell" data-row="${i}" data-field="${escapeAttr(field)}" title="Edit ${escapeAttr(labelFor(field))}">${content}</button></td>` :
@@ -281,6 +288,18 @@ function createFleetAdmin() {
     $("admin-prev").disabled = page === 0;
     $("admin-next").disabled = page + 1 >= pages;
     work.querySelector(".manager-grid").scrollTo(0,0);
+  }
+  function showRows() {
+    showNavigation();
+    selected.clear();
+    const profile = report === "employees";
+    $("admin-content").classList.toggle("hidden",profile);
+    $("employee-content").classList.toggle("hidden",!profile);
+    if (profile) employees.show(data);
+    else {
+      employees.clear();
+      showTable();
+    }
     if (data.url?.startsWith("https://")) {
       $("admin-original").href = data.url;
       $("admin-original").classList.remove("hidden");
@@ -303,7 +322,7 @@ function createFleetAdmin() {
     const select = $("crm-start");
     select.replaceChildren();
     for (const [k,v] of Object.entries(data.menu)) select.append(new Option(v,k));
-    select.value = preferences.start || "breaks";
+    select.value = preferences.start || "employees";
     $("crm-compact").checked = !!preferences.compact;
     $("crm-pin").checked = !!preferences.pins?.includes(report);
     $("crm-columns").innerHTML = data.columns.map(k=>
@@ -339,7 +358,7 @@ function createFleetAdmin() {
   $("crm-audit").onclick = () => details("Who can see my edits?",[
     ["Fleet Swipe",auditText()],["Change history","Anyone with access to the workbook log can see the time, reason and values before and after each edit. The shared sign-in doesn’t verify a personal email."],
     ["Review edits","Use Change history for CRM records and Fleet issue history for the issue tracker."]]);
-  function inspectRecord(row) {
+  function inspectRecord(row,section = report) {
     const {Before,After,...summary} = row.data;
     const lines = Object.entries(summary).map(([k,v])=>[labelFor(k),v]);
     if (Before || After) {
@@ -351,22 +370,30 @@ function createFleetAdmin() {
         }
       } catch { lines.push(["Before",Before],["After",After]); }
     }
-    details(data.menu[report],lines);
+    details(data.menu[section],lines);
   }
-  async function load(page = 0, notice = "") {
-    if (!data && Object.values(groups).flat().includes(preferences.start)) report = preferences.start;
+  async function load(page = 0, notice = "", person = requestedPerson) {
+    if (person) report = "employees";
+    else if (!data && Object.values(groups).flat().includes(preferences.start)) report = preferences.start;
     const token = ++revision;
     touch();
     status.textContent = notice + " Loading records…";
     login.querySelector("button").disabled = true;
     work.inert = true;
     try {
-      const result = await send({ op:"list", page, query:search.value, filters, sort, desc });
+      const result = await send({ op:"list", person, page, query:search.value, filters, sort, desc });
       if (token !== revision) return;
+      requestedPerson = null;
+      const changed = data?.report !== result.report || data?.person?.id !== result.person?.id;
+      if (changed) $("view-admin").scrollTop = 0;
       data = result;
       data.view = {sort,desc,filters:{...filters},query:search.value};
       showRows();
       status.textContent = notice;
+      if (changed && data.person && matchMedia("(max-width: 650px)").matches) {
+        $("employee-content").scrollIntoView({block:"start"});
+      }
+      if (notice && data.person) toast(notice,"ok",1600);
     } catch (err) {
       if (token !== revision) return;
       if (data) {
@@ -374,11 +401,12 @@ function createFleetAdmin() {
         ({sort,desc,filters} = data.view);
         search.value = data.view.query;
         showNavigation();
-        showFilters();
+        if (report !== "employees") showFilters();
       } else if (preferences.start && err.status !== 403 && err.status !== 401) {
         delete preferences.start;
       }
       failed(err);
+      if (data?.person) toast(notice + " " + err.message,"err");
     } finally {
       if (token === revision) {
         login.querySelector("button").disabled = false;
@@ -458,17 +486,38 @@ function createFleetAdmin() {
       fields.append(grid);
     }
     if (type === "clients") {
+      const chips = document.createElement("div");
+      chips.className = "crm-client-list";
+      const clients = () => input.value.split(",").map(v=>v.trim()).filter(Boolean);
+      function renderClients() {
+        chips.replaceChildren();
+        clients().forEach((client,i)=>{
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.textContent = client + " ×";
+          chip.setAttribute("aria-label","Remove " + client);
+          chip.onclick = () => {
+            input.value = clients().filter((_,j)=>j!==i).join(", ");
+            renderClients();
+            resetReview();
+          };
+          chips.append(chip);
+        });
+      }
+      input.oninput = renderClients;
+      renderClients();
       const add = document.createElement("select");
       add.className = "input";
       add.setAttribute("aria-label","Add client to list");
       add.append(new Option("Add a client…",""));
       for (const c of data.options.clients) add.append(new Option(c,c));
       add.onchange = () => {
-        input.value = [...new Set([...input.value.split(",").map(s=>s.trim()),add.value].filter(Boolean))].join(", ");
+        input.value = [...new Set([...clients(),add.value].filter(Boolean))].join(", ");
         add.value = "";
+        renderClients();
         resetReview();
       };
-      fields.append(add);
+      fields.append(chips,add);
     }
   }
   function resetReview() {
@@ -497,16 +546,21 @@ function createFleetAdmin() {
     remove.classList.add("hidden");
     dialog.showModal();
   };
-  function openEditor(row,focusField) {
+  function openEditor(row,focusField,section = data) {
     clearEditor();
+    editingReport = section.report;
     editing = row;
     const record = row?.data || {};
-    $("edit-title").textContent = row ? data.menu[report] : data.create?.[0] || "Add assignment";
-    $("edit-summary").textContent = row ? Object.entries(record).map(([k,v]) => labelFor(k) + " · " + (v || "—")).join("\n") : help[report] || "Create a record in " + data.menu[report] + ".";
-    const schema = row ? data.fields : data.create?.[1] || {Employee:"employee",Hour:"slot",...data.fields};
-    for (const [name,type] of Object.entries(schema)) makeInput(name,type,record[name] ?? "");
+    $("edit-title").textContent = row ? data.menu[editingReport] : section.create?.[0] || "Add assignment";
+    $("edit-summary").textContent = row ? Object.entries(record).map(([k,v]) => labelFor(k) + " · " + (v || "—")).join("\n") : help[editingReport] || "Create a record in " + data.menu[editingReport] + ".";
+    const schema = row ? section.fields : section.create?.[1] || {Employee:"employee",Hour:"slot",...section.fields};
+    for (const [name,type] of Object.entries(schema)) {
+      const owner = !row && data.person && ["Name","Employee","From_Employee"].includes(name);
+      if (editingReport === "shifts" && !record.End_Time && name !== "Notes") continue;
+      makeInput(name,owner ? [data.person.name] : type,owner ? data.person.name : record[name] ?? "");
+    }
     const assigned = (record["Fixed Clients"] || "").split(",").map(n=>n.trim()).filter(Boolean);
-    if (report === "staff" && assigned.length) {
+    if (editingReport === "staff" && assigned.length) {
       const transfer = document.createElement("button");
       transfer.type = "button";
       transfer.className = "btn btn-ghost";
@@ -520,7 +574,7 @@ function createFleetAdmin() {
       };
       fields.append(transfer);
     }
-    remove.classList.toggle("hidden", report !== "breaks" || !row);
+    remove.classList.toggle("hidden", editingReport !== "breaks" || !row);
     resetReview();
     dialog.showModal();
     dialog.scrollTop = 0;
@@ -534,7 +588,7 @@ function createFleetAdmin() {
       return;
     }
     const changes = {}, lines = [];
-    const body = { op:deleting ? "remove" : editing ? "edit" : "add", index:editing?.index,
+    const body = { report:editingReport, op:deleting ? "remove" : editing ? "edit" : "add", index:editing?.index,
       version:editing?.version, reason:reason.value.trim(), changes };
     if (bulkRows.length) {
       body.op = "bulk";
@@ -545,7 +599,7 @@ function createFleetAdmin() {
       body.selection = [];
       for (const row of bulkRows) {
         const old = row.data[field.name];
-        if (old === value || (report === "followups" && value === "Closed" && old?.startsWith("Closed"))) continue;
+        if (old === value || (editingReport === "followups" && value === "Closed" && old?.startsWith("Closed"))) continue;
         body.selection.push({index:row.index,version:row.version});
         lines.push("Row " + row.index + " · " + Object.values(row.data).slice(0,3).join(" · ") + "\n" + labelFor(field.name) + " · " + (old || "—") + " → " + value);
       }
@@ -566,15 +620,15 @@ function createFleetAdmin() {
     } else {
       for (const el of fields.querySelectorAll("[name]")) {
         if (editing && el.value === el.dataset.old) continue;
-        if (!editing && report === "staff" && ["Employee","Hour"].includes(el.name)) body[el.name] = el.value;
+        if (!editing && editingReport === "staff" && ["Employee","Hour"].includes(el.name)) body[el.name] = el.value;
         else changes[el.name] = el.value;
         lines.push(labelFor(el.name) + " · " + (el.dataset.old || "—") + " → " + (el.value || "clear"));
       }
       if (!lines.length) { $("edit-error").textContent = "Change a field first."; return; }
-      if (report === "issues" && changes["Resolved Y/N"]) {
+      if (editingReport === "issues" && changes["Resolved Y/N"]) {
         lines.push(changes["Resolved Y/N"] === "Y" ? "Resolution time will be set to the current time." : "Resolution time will be cleared.");
       }
-      if (report === "breaks") {
+      if (editingReport === "breaks") {
         const start = form.elements.StartTime.valueAsNumber, end = form.elements.EndTime.valueAsNumber;
         if (Number.isFinite(start+end)) lines.push("Completed · " + Math.round(((end-start+86400000)%86400000)/60000) + " minutes" + (end<start ? " · overnight" : ""));
       }
@@ -599,7 +653,7 @@ function createFleetAdmin() {
       await send(pending);
       if (token !== revision) return;
       dialog.close();
-      load(data.page,"Saved to change history.");
+      load(data.page,"Saved to change history.",data.person);
     } catch (err) {
       if (token !== revision) return;
       saving = false;
@@ -626,7 +680,11 @@ function createFleetAdmin() {
   };
   $("admin-rows").onclick = e => {
     const lookup = e.target.closest("[data-lookup]")?.dataset;
-    if (lookup) return relatedRecords(lookup.lookup,data.rows[+lookup.index].data[lookup.column]);
+    if (lookup) {
+      const r = data.rows[+lookup.index].data;
+      if (lookup.lookup === "employee") return switchSection("employees","",{id:r.EmpID || r.EmpId,name:r[lookup.column]});
+      return relatedRecords(lookup.lookup,r[lookup.column]);
+    }
     const button = e.target.closest("[data-row]");
     if (!button) return;
     const row = data.rows[+button.dataset.row];
@@ -641,7 +699,11 @@ function createFleetAdmin() {
   $("admin-reload").onclick = () => load(data?.page || 0);
   for (const type of ["keydown","pointerdown"]) $("view-admin").addEventListener(type,touch);
   window.addEventListener("pagehide",lock);
-  return {lock,enter:passcodes.enter};
+  function openPerson(person) {
+    requestedPerson = person;
+    activateTab("admin");
+  }
+  return {lock,enter:passcodes.enter,openPerson};
 }
 
 // The same keypad is mounted either in the lock screen or in Settings.
