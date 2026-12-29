@@ -37,6 +37,7 @@
   </script>
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/workspace.css" />
+  <link rel="stylesheet" href="/static/break-manager.css" />
 </head>
 
 <body class="site-locked">
@@ -109,6 +110,7 @@
         <summary aria-label="More tools" title="More tools"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-menu"/></svg><span>More</span></summary>
         <div id="tool-sheet">
           <h3>Workspace</h3>
+          <button type="button" class="nav-tab" data-tab="break-manager"><svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Break Manager</button>
           <button class="nav-tab" data-tab="mappings"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15"/></svg>Mapping</button>
           <button class="nav-tab" data-tab="templates"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6 M9 15h4"/></svg>Templates</button>
           <button class="nav-tab" data-tab="outbox"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 12V5h16v7 M3 12h6l1 3h4l1-3h6v8H3z"/></svg>Outbox <span id="outbox-badge" class="badge">0</span></button>
@@ -765,6 +767,76 @@
     <div id="outbox-list" class="outbox-list"></div>
   </section>
 
+  <section id="view-break-manager" class="subpage hidden" aria-labelledby="break-manager-title">
+    <div class="manager-head">
+      <div>
+        <h2 id="break-manager-title">Break Manager</h2>
+        <p class="muted text-sm" id="manager-note">Live CRM records · Read only</p>
+      </div>
+      <div class="manager-actions">
+        <label class="manager-picker">
+          <svg class="glyph" aria-hidden="true"><use href="#fs-layers"/></svg> Reports
+          <select id="manager-picker" aria-label="Choose report" disabled><option value="breaks">Break Manager</option></select>
+          <svg class="glyph" aria-hidden="true"><use href="#fs-chevron"/></svg>
+        </label>
+        <button class="btn btn-ghost" id="manager-refresh" aria-label="Refresh report" title="Refresh report">
+          <svg class="glyph" aria-hidden="true"><use href="#fs-rotate"/></svg>
+        </button>
+        <a class="btn btn-ghost hidden" id="break-manager-link" target="_blank" rel="noopener noreferrer">New tab ↗</a>
+        <button class="btn btn-primary hidden" id="manager-toggle" aria-controls="break-manager-frame" aria-expanded="false">Full dashboard</button>
+      </div>
+    </div>
+    <p id="break-manager-status" role="status" class="muted"></p>
+    <div id="manager-report" class="hidden">
+      <div class="manager-filters">
+        <div class="segmented" role="group" aria-label="Show breaks for">
+          <button class="seg-btn" id="manager-mine">My breaks</button>
+          <button class="seg-btn" id="manager-team">Everyone</button>
+        </div>
+        <label class="search-box">
+          <svg class="glyph" aria-hidden="true"><use href="#fs-search"/></svg>
+          <input class="input" type="search" id="manager-search" autocomplete="off" aria-label="Search breaks" placeholder="Search name, ID or status" />
+        </label>
+        <select class="input" id="manager-date" aria-label="Break date"></select>
+        <select class="input" id="manager-sort" aria-label="Sort breaks">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="longest">Longest first</option>
+        </select>
+      </div>
+      <dl id="manager-stats" aria-label="Break summary"></dl>
+      <div class="manager-details">
+        <section class="manager-panel">
+          <h3>Break history <span id="manager-count" class="badge" aria-live="polite"></span></h3>
+          <div id="manager-rows"></div>
+          <button id="manager-more" class="btn btn-ghost btn-sm hidden">Show more</button>
+        </section>
+        <aside class="manager-panel" id="manager-ranking">
+          <h3>Time by employee</h3>
+          <ol id="manager-totals"></ol>
+        </aside>
+      </div>
+    </div>
+    <section id="manager-sheet" class="hidden">
+      <div class="manager-filters">
+        <label class="search-box">
+          <svg class="glyph" aria-hidden="true"><use href="#fs-search"/></svg>
+          <input class="input" type="search" id="manager-query" autocomplete="off" aria-label="Search report" placeholder="Search this report" />
+        </label>
+        <span class="muted text-sm" id="manager-results" role="status"></span>
+      </div>
+      <div class="manager-grid" tabindex="0" role="region" aria-label="Report rows">
+        <table><thead id="manager-columns"></thead><tbody id="manager-cells"></tbody></table>
+      </div>
+      <div class="manager-actions">
+        <button id="manager-prev" class="btn btn-sm btn-ghost">Previous</button>
+        <span id="manager-pages" class="muted text-sm"></span>
+        <button id="manager-next" class="btn btn-sm btn-ghost">Next</button>
+      </div>
+    </section>
+    <iframe id="break-manager-frame" class="hidden" title="Cautio Admin — Break Manager" referrerpolicy="no-referrer"></iframe>
+  </section>
+
   <!-- MODAL: CONNECTIONS -->
   <div id="modal-connections" class="modal-backdrop hidden">
     <div class="modal modal-lg">
@@ -1154,6 +1226,9 @@
         <p id="break-freeze-last" class="muted text-xs"></p>
       </div>
       <p role="status" id="break-message"></p>
+      <button type="button" class="btn btn-ghost" id="open-break-manager">
+        <svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Open Break Manager
+      </button>
       <a class="link-btn" id="break-dashboard" href="https://cautio-crm-workforce.vercel.app/dashboard" target="_blank" rel="noopener noreferrer">Open CRM dashboard ↗</a>
     </div>
     <div class="work-dialog-actions">
@@ -1177,6 +1252,7 @@
     </div>
   </dialog>
   <script src="/static/qr.js"></script>
+  <script src="/static/break-manager.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/breaks.js"></script>
 </body>

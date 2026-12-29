@@ -20,6 +20,7 @@ from src.cautio_client import CautioClient, cache_remote_image, extract_video_th
 from src.whatsapp_client import WhatsAppClient
 from src.demo_data import build_demo_dataset
 from src.logger import log
+from src.manager import read_manager_report
 
 WEB_DIR = os.path.join(BASE_DIR, "web")
 os.makedirs(WEB_DIR, exist_ok=True)
@@ -378,9 +379,11 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             if action == "verify":
                 status, payload = ConfigStore.auth_verify(body.get("code", ""))
                 return self._send_json(payload, status)
-            if action in ("credentials_get", "credentials_save", "credentials_resolve"):
+            if action in ("break_manager", "credentials_get", "credentials_save", "credentials_resolve"):
                 if not ConfigStore.is_auth_configured() or not ConfigStore.verify_auth_token(token):
                     return self._send_json({"ok": False, "auth_required": True, "error": "Sign in with your authenticator app first."}, 401)
+                if action == "break_manager":
+                    return self._send_json(read_manager_report(body.get("report", "breaks")))
                 if action == "credentials_get":
                     return self._send_json(ConfigStore.get_credentials_masked())
                 if action == "credentials_resolve":

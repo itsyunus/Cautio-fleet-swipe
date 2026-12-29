@@ -95,6 +95,7 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+const breakManager = createBreakManager();
 
 const PROMPT_CATALOG = [
   // ---- CAMERA MISALIGNED ----
@@ -1028,8 +1029,9 @@ async function api(url, opts = {}) {
 // ---- AUTHENTICATOR LOCK FOR PROTECTED VIEWS ----
 
 const AUTH_SESSION_KEY = "cautio_auth_session_v1";
-const PROTECTED_TABS = new Set(["mappings", "templates", "outbox"]);
+const PROTECTED_TABS = new Set(["mappings", "templates", "outbox", "break-manager"]);
 const PROTECTED_LABELS = {
+  "break-manager": "Break Manager",
   mappings: "Client mapping",
   templates: "Message templates",
   outbox: "Outbox history",
@@ -1417,9 +1419,11 @@ function activateTab(tab, { skipAuth = false } = {}) {
     if (active) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  ["deck", "mappings", "templates", "outbox"].forEach((v) => {
+  ["deck", ...PROTECTED_TABS].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== tab);
   });
+  // Stop the external dashboard when leaving the view, including on sign-out.
+  breakManager.setActive(tab === "break-manager");
   if (tab === "mappings") loadMappingsTab().catch((e) => toast(e.message, "err"));
   if (tab === "templates") loadTemplatesTab().catch((e) => toast(e.message, "err"));
   if (tab === "outbox") loadOutboxTab().catch((e) => toast(e.message, "err"));
@@ -1524,6 +1528,7 @@ function renderTopControls() {
 }
 
 function renderConnectionsUI() {
+  breakManager.updateEmployee();
   const c = state.connections;
   const setDot = (elId, ok) => $(elId).classList.toggle("ok", !!ok);
   setDot("dot-crm", c.crm?.connected);

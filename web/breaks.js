@@ -9,6 +9,7 @@
   const topFreezeLabel = $("break-freeze-label");
   const panel = $("break-panel");
   const close = $("break-close");
+  const openManager = $("open-break-manager");
   const message = $("break-message");
   const refresh = $("break-refresh");
   const cancel = $("break-cancel");
@@ -783,7 +784,7 @@
     if (identity.key !== expected.user.key) throw Error("The CRM account changed. Refresh before continuing.");
     if (id !== revision || !panel.open) return;
     const resume = expected.status.onBreak;
-    writing = close.disabled = true;
+    writing = close.disabled = openManager.disabled = true;
     message.textContent = resume ? "Resuming work…" : "Starting your break…";
     const result = await request(id, resume ? "/api/break/end" : "/api/break/start", "POST");
     if (!result.success) throw Error("The CRM did not confirm the change.");
@@ -834,7 +835,7 @@
       renderFreezeUI();
     } finally {
       if (id === revision) {
-        busy = writing = close.disabled = refresh.disabled = false;
+        busy = writing = close.disabled = openManager.disabled = refresh.disabled = false;
         renderFreezeUI();
       }
     }
@@ -952,6 +953,10 @@
   });
   panel.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
   close.addEventListener("click", () => { if (!writing) panel.close(); });
+  openManager.addEventListener("click", () => {
+    panel.close();
+    activateTab("break-manager");
+  });
   panel.addEventListener("close", () => {
     if (panel.open) return;
     revision++;

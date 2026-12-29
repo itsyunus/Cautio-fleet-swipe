@@ -1,0 +1,39 @@
+{
+  "Dashboard": {
+    "breaks": "Break Manager",
+    "overview": "Overview"
+  },
+  "People": {
+    "shift_log": "Shift log",
+    "shift_overrides": "Shift overrides",
+    "leaves": "Leave",
+    "employee_hours": "Employee hours"
+  },
+  "Monitoring": {
+    "break_watchlist": "Break watchlist",
+    "activity_checks": "Activity checks",
+    "security_audit": "Security audit"
+  },
+  "CRM & clients": {
+    "clients": "Client directory",
+    "crm_updates": "CRM updates",
+    "daily_summary": "Daily summary",
+    "client_timings": "Client timings",
+    "client_notes": "Client notes",
+    "client_hidden": "Hidden clients",
+    "redistribution": "Redistribution"
+  },
+  "Offline & reports": {
+    "offline_calls": "Offline calls",
+    "offline_reports": "Offline reports",
+    "exclusions": "Exclusions",
+    "footage": "Footage follow-up",
+    "monthly_history": "Monthly history"
+  },
+  "Issues & fleet": {
+    "issues_realtime": "Live issues",
+    "issue_not_closed": "Open issues",
+    "vehicle_locations": "Vehicle locations",
+    "allocations": "Allocations"
+  }
+}

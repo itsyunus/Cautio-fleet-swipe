@@ -1,3 +1,4 @@
+import { readManagerReport } from "../lib/manager.js";
 import crypto from "node:crypto";
 import { put, list, get } from "@vercel/blob";
 
@@ -387,9 +388,12 @@ export default async function handler(req, res) {
       });
     }
 
-    if (action === "credentials_get" || action === "credentials_save" || action === "credentials_resolve") {
+    if (["break_manager", "credentials_get", "credentials_save", "credentials_resolve"].includes(action)) {
       if (!verifyToken(authState, token)) {
         return res.status(401).json({ ok: false, auth_required: true, error: "Sign in with your authenticator app first." });
+      }
+      if (action === "break_manager") {
+        return res.status(200).json(await readManagerReport(body.report ?? "breaks"));
       }
       if (action === "credentials_get") {
         return res.status(200).json({ ok: true, ...maskCredentials(decryptCredentials(authState)) });

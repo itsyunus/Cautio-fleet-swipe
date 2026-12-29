@@ -1,0 +1,91 @@
+/* Fleet's dry-run control does not apply to external admin actions. */
+body:has(#view-break-manager:not(.hidden)) .topbar :is(#hour-switch,.break-tools,#btn-dryrun-toggle) { display:none }
+#view-break-manager { max-width:1480px; padding-block:clamp(18px,3.5vh,40px) 40px }
+.manager-head,.manager-actions,.manager-filters,.manager-picker { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.manager-head { justify-content:space-between; margin-bottom:24px }
+#manager-note { margin-top:4px }
+.manager-picker,#break-manager-link { font-size:14px; font-weight:600; text-decoration:none; border:1px solid var(--line) }
+.manager-picker {
+  position:relative; border-radius:var(--radius-control); color:var(--secondary); padding:0 12px;
+  height:40px; background:var(--surface); gap:7px
+}
+.manager-picker select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
+.manager-picker .glyph:last-child { width:14px; transform:rotate(90deg) }
+.manager-picker:focus-within { outline:3px solid var(--accent); outline-offset:2px }
+.manager-picker:hover { background:var(--surface-3) }
+#manager-refresh { padding:0; width:40px }
+#break-manager-status:not(:empty) { margin:48px auto; text-align:center }
+#view-break-manager.show-admin { display:flex; flex-direction:column; max-width:none; padding:0 }
+.show-admin .manager-head { margin:0; padding:10px var(--gutter); border-bottom:1px solid var(--border) }
+.show-admin #break-manager-title { font-size:20px }
+.show-admin #manager-note { font-size:12px; margin-top:2px }
+#break-manager-frame { flex:1; width:100%; min-height:0; border:0; background:var(--surface) }
+#manager-report,#manager-sheet { display:grid; gap:22px }
+.manager-filters .search-box { flex:1 1 240px }
+.manager-filters .search-box input { padding-right:12px }
+.manager-filters select,.manager-filters .search-box input { min-height:42px; border-color:var(--line); background:var(--surface); font-size:14px }
+.manager-filters select { width:auto }
+.manager-filters .seg-btn { min-height:40px; font-size:14px }
+#manager-stats {
+  display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); border:1px solid var(--border);
+  background:var(--surface); border-radius:var(--radius); overflow:hidden
+}
+#manager-stats div { padding:20px clamp(14px,2vw,30px); border-left:1px solid var(--border) }
+#manager-stats div:first-child { background:var(--accent-dim); border-left:0; color:var(--on-selected) }
+#manager-stats dt { font-size:13px; color:var(--muted); font-weight:550 }
+#manager-stats dd { font-size:clamp(23px,2.4vw,34px); line-height:1.2; font-weight:650; letter-spacing:-.04em; margin-top:6px }
+#manager-stats small { font-size:14px; letter-spacing:0; color:var(--muted); font-weight:500 }
+.manager-details { display:grid; grid-template-columns:minmax(0,2.15fr) minmax(280px,1fr); align-items:start; gap:20px }
+.manager-details:has(#manager-ranking.hidden) { grid-template-columns:1fr }
+.manager-panel,.manager-grid { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); min-width:0 }
+.manager-panel { padding:22px 24px }
+.manager-panel h3 { display:flex; gap:9px; align-items:center; margin-bottom:14px }
+.manager-panel .badge { font-size:13px; padding:3px 9px }
+.manager-row {
+  display:grid; grid-template-columns:1.25fr 1.3fr 112px 72px; align-items:center;
+  gap:10px; padding:14px 0; border-top:1px solid var(--border); font-size:14px; overflow-wrap:anywhere
+}
+.manager-row .tag { justify-self:start }
+.manager-row>strong { text-align:right }
+.manager-panel small { display:block; color:var(--muted); font-size:12px; margin-top:3px }
+#manager-more { display:flex; margin:10px auto 0 }
+#manager-totals li { display:grid; grid-template-columns:1fr auto; gap:5px 12px; padding:14px 0; border-top:1px solid var(--border); font-size:14px; overflow-wrap:anywhere }
+#manager-totals :is(meter,small) { grid-column:1/-1 }
+#manager-totals meter { width:100%; background:none; height:12px }
+#manager-totals meter::-webkit-meter-bar { background:var(--surface-2); border:0 }
+#manager-totals meter::-webkit-meter-optimum-value { background:var(--accent); border-radius:8px }
+#manager-totals meter::-moz-meter-bar { background:var(--accent) }
+#manager-sheet { grid-template-columns:minmax(0,1fr); gap:16px }
+.manager-grid { overflow:auto; max-height:60dvh }
+.manager-grid table { border-spacing:0; width:100%; text-align:left; font-size:14px }
+.manager-grid th { background:var(--surface-2); position:sticky; top:0; white-space:nowrap }
+.manager-grid th button { display:block; width:100%; text-align:left; color:var(--secondary); padding:12px 16px }
+.manager-grid th button:hover { color:var(--accent) }
+.manager-grid td { max-width:440px; min-width:120px; padding:14px 16px; border-top:1px solid var(--border); overflow-wrap:anywhere }
+.manager-grid tr:hover { background:var(--accent-dim) }
+#manager-sheet .manager-actions { justify-content:end }
+@media(max-width:1000px) {
+  .manager-details { grid-template-columns:minmax(0,1fr) }
+  #manager-stats { grid-template-columns:repeat(3,1fr) }
+  #manager-stats div:nth-child(4) { border-left:0 }
+  #manager-stats div:nth-child(n+4) { border-top:1px solid var(--border) }
+  .manager-filters { display:grid; grid-template-columns:1fr 1fr }
+  .manager-filters .seg-btn { flex:1 }
+  .manager-filters>* { min-width:0 }
+}
+@media(max-width:640px) {
+  .manager-head { gap:14px; margin-bottom:16px }
+  .manager-head .manager-actions { gap:6px; width:100% }
+  .manager-head :is(.btn,.manager-picker) { padding-inline:8px; font-size:13px; gap:4px }
+  #manager-toggle { margin-left:auto }
+  .manager-filters :is(.search-box,.segmented) { grid-column:1/-1 }
+  #manager-report,.manager-details { gap:14px }
+  #manager-stats div { padding:12px 9px }
+  #manager-stats :is(dt,small) { font-size:12px }
+  .manager-panel { padding:16px }
+  .manager-row { grid-template-columns:minmax(0,1fr) auto; gap:6px 10px }
+  .manager-row .tag { grid-area:1/2; justify-self:end }
+  .manager-row>div:nth-child(2) { font-size:12px; color:var(--muted) }
+  .manager-row>strong { font-size:13px }
+  #manager-sheet .manager-actions { gap:6px }
+}
