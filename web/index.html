@@ -40,6 +40,7 @@
   <link rel="stylesheet" href="/static/break-manager.css" />
   <link rel="stylesheet" href="/static/admin.css" />
   <link rel="stylesheet" href="/static/liquid.css" />
+  <link rel="stylesheet" href="/static/crm.css" />
 </head>
 
 <body class="site-locked">
@@ -920,30 +921,64 @@
       </div>
     </template>
     <div class="hidden" id="admin-work">
-      <nav id="admin-navigation" aria-label="Admin sections"></nav>
+      <aside id="crm-sections">
+        <label class="crm-search"><svg class="glyph" aria-hidden="true"><use href="#fs-search"/></svg>
+          <input id="section-search" type="search" autocomplete="off" placeholder="Find a section" aria-label="Find a section" />
+        </label>
+        <nav id="admin-navigation" aria-label="Admin sections"></nav>
+      </aside>
       <section class="manager-panel" id="admin-content">
         <div class="manager-head">
-          <h3 id="admin-heading"></h3>
+          <div class="crm-title"><h3 id="admin-heading"></h3><span id="crm-total" class="badge"></span></div>
           <div class="manager-actions">
             <button class="btn btn-primary btn-sm hidden" id="admin-add">Add assignment</button>
+            <button class="btn btn-ghost btn-sm" id="crm-customize" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true"><use href="#fs-tune"/></svg> View</button>
             <button class="btn btn-ghost btn-sm" id="admin-reload"><svg class="glyph" aria-hidden="true"><use href="#fs-rotate"/></svg> Refresh</button>
           </div>
         </div>
         <p class="muted text-sm" id="admin-help"></p>
-        <form id="admin-search" class="manager-actions">
-          <input type="search" class="input" id="admin-query" placeholder="Search all records" aria-label="Search all records" autocomplete="off"/>
-          <button class="btn">Search</button>
+        <form id="admin-search">
+          <div class="crm-search">
+            <svg class="glyph" aria-hidden="true"><use href="#fs-search"/></svg>
+            <input type="search" id="admin-query" placeholder="Search this section" aria-label="Search all records" autocomplete="off"/>
+            <button id="crm-clear" type="button" aria-label="Clear search">✕</button>
+          </div>
+          <button class="btn btn-primary" type="submit">Search</button>
         </form>
+        <div id="crm-filters"></div>
+        <div id="crm-selection" class="hidden">
+          <strong id="crm-selected"></strong>
+          <button class="btn btn-primary btn-sm" id="crm-bulk">Edit selected</button>
+          <button class="link-btn" id="crm-unselect">Clear</button>
+        </div>
         <div class="manager-grid" tabindex="0" role="region" aria-label="Admin records">
           <table><thead id="admin-columns"></thead><tbody id="admin-rows"></tbody></table>
         </div>
         <div class="manager-actions" id="admin-pager">
+          <button class="link-btn" id="crm-audit"><svg class="glyph" aria-hidden="true"><use href="#fs-shield"/></svg> Who can see my edits?</button>
           <button class="btn btn-sm" id="admin-prev">Previous</button>
           <span id="admin-count" class="muted text-sm"></span>
           <button class="btn btn-sm" id="admin-next">Next</button>
         </div>
       </section>
     </div>
+    <dialog class="work-dialog" id="crm-view" aria-labelledby="crm-view-title">
+      <form id="crm-preferences">
+        <div class="work-dialog-head"><h2 id="crm-view-title">Customize view</h2><button type="button" class="btn btn-icon" data-dismiss aria-label="Close">✕</button></div>
+        <div class="work-dialog-body">
+          <label>Open after unlocking<select class="input" id="crm-start"></select></label>
+          <label class="crm-switch">Compact rows<input type="checkbox" id="crm-compact" role="switch"/></label>
+          <label class="crm-switch">Pin this section to the top<input type="checkbox" id="crm-pin" role="switch"/></label>
+          <fieldset><legend>Visible columns</legend><div id="crm-columns"></div></fieldset>
+          <p class="muted text-sm">View preferences are saved in this browser. They don’t change CRM records.</p>
+        </div>
+        <div class="work-dialog-actions"><button class="link-btn" type="button" id="crm-reset-columns">Show all columns</button><button class="btn btn-primary">Save view</button></div>
+      </form>
+    </dialog>
+    <dialog class="work-dialog" id="crm-info" aria-labelledby="crm-info-title">
+      <div class="work-dialog-head"><h2 id="crm-info-title">Change history</h2><button class="btn btn-icon" data-dismiss aria-label="Close">✕</button></div>
+      <div class="work-dialog-body" id="crm-info-body"></div>
+    </dialog>
     <dialog class="work-dialog" id="admin-dialog" aria-labelledby="edit-title">
       <form id="admin-edit">
         <div class="work-dialog-head"><h2 id="edit-title"></h2><button id="admin-close" class="btn btn-icon" type="button" aria-label="Cancel">✕</button></div>
@@ -951,6 +986,7 @@
           <p id="edit-summary" class="text-sm"></p>
           <div id="edit-fields"></div>
           <label>Reason for change<textarea class="input" id="edit-reason" required minlength="3" maxlength="500" placeholder="Recorded in change history"></textarea></label>
+          <p id="edit-actor" class="text-sm muted"></p>
           <p id="edit-warning" class="text-sm"></p>
           <p role="alert" id="edit-error"></p>
         </div>

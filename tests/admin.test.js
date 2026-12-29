@@ -16,7 +16,7 @@ function fixture(title, columns, rows, extra = {}) {
     const ranges = new URLSearchParams(path.split("?")[1]).getAll("ranges");
     return {valueRanges:ranges.map(range=>({values:sets[range.split("'")[1]]}))};
   }
-  return { writes, sets, async select(report) {
+  return { api, writes, sets, async select(report) {
     const read = () => runAdmin(api,{report,op:"list"});
     const result = await read();
     const save = (changes, opts={}) => runAdmin(api,{report,op:"edit",...result.rows[0],reason:"Correction",changes,...opts});
@@ -118,4 +118,108 @@ test("monthly corrections reconcile the remaining total",async()=>{
   await assert.rejects(save({Total_Completed:"11"}),/cannot exceed/);
   await save({Total_Completed:"9"});
   assert.equal(f.writes[0][1].updateCells.rows[0].values[0].userEnteredValue.stringValue,"1");
+});
+
+test("filters and numeric sorting apply before pagination across the whole sheet",async()=>{
+  const f=fixture("Client_Timings","Client Name|Hours",Array.from({length:88},(_,i)=>["Fleet "+i,"10"]));
+  const list=opts=>runAdmin(f.api,{report:"clients",op:"list",...opts});
+  const sorted=await list({sort:"Client Name",page:1});
+  assert.equal(sorted.rows[0].data["Client Name"],"Fleet 40");
+  assert.equal(sorted.facets["Client Name"].length,88);
+  const filtered=await list({filters:{"Client Name":"Fleet 8"},query:"10"});
+  assert.equal(filtered.total,1);
+  await assert.rejects(list({filters:{secret:"x"}}),/Invalid filter/);
+  assert.equal(f.writes.length,0);
+});
+
+test("bulk location changes validate all rows and archive each change in one commit",async()=>{
+  const f=fixture("Vehicles Locations","Client|Vehicle Number|Location",[["Acme","A","NW"],["Acme","B","SW"]]);
+  const {result}=await f.select("vehicles");
+  const change=opts=>runAdmin(f.api,{op:"bulk",report:"vehicles",selection:result.rows,changes:{Location:"HQ"},reason:"Office move",...opts});
+  await assert.rejects(change({selection:[result.rows[0],result.rows[0]]}),/different records/);
+  await assert.rejects(change({changes:{Client:"Tamper"}}),/bulk field/);
+  await assert.rejects(change({selection:[result.rows[0],{...result.rows[1],version:"older"}]}),/changed/);
+  assert.equal(f.writes.length,0);
+  await change();
+  assert.equal(f.writes.length,1);
+  const requests=f.writes[0];
+  assert.equal(requests.filter(r=>r.updateCells).length,2);
+  assert.equal(requests.filter(r=>r.addSheet).length,1);
+  const logs=requests.filter(r=>r.appendCells).slice(1);
+  assert.equal(logs.length,2);
+  for (const row of logs) {
+    const [,actor,report,,index,why,before,after]=row.appendCells.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+    assert.equal(actor,"Fleet owner");
+    assert.equal(report,"vehicles");
+    assert.equal(why,"Office move");
+    assert.ok(index);
+    assert.notEqual(JSON.parse(before).Location,"HQ");
+    assert.equal(JSON.parse(after).Location,"HQ");
+  }
+});
+
+test("completed break creation derives ID and duration, rejects stale or ambiguous identities",async()=>{
+  const f=breakTable();
+  f.sets.Credentials=[["EmpID","Name"],["T1","Test"]];
+  const changes={Name:"Test",Date:"02/01/2026",StartTime:"23:55",EndTime:"00:06"};
+  const add=overrides=>runAdmin(f.api,{report:"breaks",op:"add",reason:"Approved correction",changes:{...changes,...overrides}});
+  await assert.rejects(add({EmpId:"manual"}),/Unsupported/);
+  await assert.rejects(add({Date:"01/01/2026"}),/already exists/);
+  await add({});
+  const values=f.writes[0][0].appendCells.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+  assert.deepEqual(values,["T1","Test","02/01/2026","23:55:00","00:06:00","11","Completed"]);
+  f.sets.Credentials.push(["T2","Test"]);
+  await assert.rejects(add({}),/unique roster/);
+});
+
+test("client records and handoffs validate ownership fields and preserve attribution",async()=>{
+  const extra={Client_Timings:[["Demo"]],Credentials:[["Alex"],["Sam"]]};
+  const f=fixture("Client_Notes","Client|Hour|Note|MarkedBy|MarkedAt|Status",[],extra);
+  const add=changes=>runAdmin(f.api,{report:"notes",op:"add",changes,reason:"New task"});
+  const note={Client:"Demo",Hour:"All",Note:"Review calls"};
+  await assert.rejects(add({...note,MarkedBy:"fake"}),/Unsupported/);
+  await assert.rejects(add({...note,Client:"Other"}),/existing client/);
+  await add(note);
+  const cells=f.writes[0][0].appendCells.rows[0].values;
+  assert.equal(cells[3].userEnteredValue.stringValue,"Fleet Admin");
+  const g=fixture("Redistribution_Log","Date|Time|From_Employee|To_Employee|Client|Hour|Reason",[],extra);
+  const handoff=to=>runAdmin(g.api,{report:"redistribution",op:"add",reason:"Cover shift",changes:{
+    Client:"Demo",Hour:"9",From_Employee:"Alex",To_Employee:to}});
+  await assert.rejects(handoff("Alex"),/different/);
+  await handoff("Sam");
+  assert.deepEqual(g.writes[0][0].appendCells.rows[0].values.slice(2).map(v=>v.userEnteredValue.stringValue),["Alex","Sam","Demo","9","Cover shift"]);
+});
+
+test("location, schedule and client creation use validated columns and reject duplicates",async()=>{
+  const examples=[
+    ["clients","Client_Timings","Client Name|Hours",{"Client Name":"North",Hours:"12, 9, 9"}],
+    ["hidden","Client_Hidden","Date|Client|Reason|MarkedBy|MarkedAt|Status",{Client:"North"}],
+    ["exclusions","Offline_Report_Exclusions","Client|Reason|MarkedBy|MarkedAt|Status",{Client:"North"}],
+    ["allocations","Allocations ","Cust Name-City|City|Name",{"Cust Name-City":"North-City",City:"City",Name:"Alex"}],
+    ["vehicles","Vehicles Locations","Client|Vehicle Number|Location|Manual|Manual",{Client:"North","Vehicle Number":"A1",Location:"Depot"}],
+    ["overrides","Shift_Overrides","Date|EmpId|Name|NewStart|NewEnd|UsedEarlyStart|UsedOT|UpdatedAt",{Date:"01/01/2026",Name:"Alex",NewStart:"8",NewEnd:"16"}],
+  ];
+  for(const [report,tab,header,changes] of examples){
+    const f=fixture(tab,header,[],{Credentials:[["EmpID","Name"],["A1","Alex"]],...(report==="clients"?{}:{Client_Timings:[["North"]]})});
+    const create=()=>runAdmin(f.api,{report,op:"add",changes,reason:"Confirmed request"});
+    await create();
+    const row=f.writes[0][0].appendCells.rows[0].values.map(c=>c.userEnteredValue.stringValue);
+    if(report==="clients")assert.equal(row[1],"9, 12");
+    if(report==="overrides")assert.equal(row[1],"A1");
+    f.sets[tab].push(row);
+    await assert.rejects(create());
+    assert.equal(f.writes.length,1);
+  }
+});
+
+test("issue resolution is validated and timestamped and history stays read-only",async()=>{
+  const cols="Issue Id|Clients|Vehicle Number|Assigned To|Issue Details|Remarks (Incident Details)|JIRA ticket ID|Resolved Y/N|Incident Type|Location|Timestamp Issues Resolved|Footage Non-Delivery Reason";
+  const f=fixture("Issues- Realtime",cols,[["I1","North","V","Sam","Footage","","","N"]]);
+  const {save}=await f.select("issues");
+  await assert.rejects(save({"Resolved Y/N":"maybe"}),/Y or N/);
+  await save({"Resolved Y/N":"Y"});
+  const edits=f.writes[0].filter(r=>r.updateCells);
+  assert.deepEqual(edits.map(r=>r.updateCells.start.columnIndex),[7,10]);
+  assert.ok(edits[1].updateCells.rows[0].values[0].userEnteredValue.stringValue);
+  await assert.rejects(runAdmin(f.api,{report:"history",op:"add",reason:"Invalid",changes:{}}),/read only/);
 });
