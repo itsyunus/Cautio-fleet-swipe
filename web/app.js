@@ -3170,7 +3170,11 @@ function renderTinderDeck() {
         : "Filtered Out / Reviewed All Alerts";
     }
     if ($("deck-finished-sub")) {
-      const hTxt = state.filterPastHours ? `Past ${state.filterPastHours}h` : "All Time";
+      const hTxt = !state.filterPastHours
+        ? "All Time"
+        : state.filterPastHours < 1
+          ? `Past ${Math.round(state.filterPastHours * 60)}m`
+          : `Past ${state.filterPastHours}h`;
       $("deck-finished-sub").textContent = zeroMatch
         ? `0 alerts returned for ${hTxt}${state.filterHasMedia ? " + With Attachments" : ""}${state.filterUnack ? " + Unacknowledged" : ""}. Widen filters above or capture Snapshot View.`
         : "No remaining unreviewed alerts in this filter view. Review again, change vehicle/dedupe filters, or save CRM.";
@@ -4773,7 +4777,8 @@ function bindUI() {
 
   if ($("filter-past-hours")) {
     $("filter-past-hours").onchange = (e) => {
-      state.filterPastHours = parseInt(e.target.value, 10);
+      const parsed = Number(e.target.value);
+      state.filterPastHours = Number.isFinite(parsed) && parsed >= 0 ? parsed : 2;
       api("/api/settings", { method: "POST", body: JSON.stringify({ past_hours: state.filterPastHours }) }).catch(() => {});
       if (state.activeClient) selectClient(state.activeClient, { preserveDeckView: true });
     };

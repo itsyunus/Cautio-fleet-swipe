@@ -6,6 +6,7 @@ handles vehicle status counts, alert fetching/hydration, image caching, and devi
 
 import base64
 import hashlib
+import math
 import os
 import subprocess
 import time
@@ -58,6 +59,26 @@ def _format_ts(ts_ms) -> str:
         return datetime.fromtimestamp(val).strftime("%d %b %y, %I:%M %p")
     except Exception:
         return str(ts_ms or "")
+
+
+def _parse_alert_epoch_ms(src: dict | None) -> float | None:
+    if not isinstance(src, dict):
+        return None
+    for cand in (src.get("incident_time"), src.get("timestamp"), src.get("end_time"), src.get("start_time")):
+        if cand is None or cand == "":
+            continue
+        try:
+            n = float(cand)
+            if math.isfinite(n) and n > 0:
+                return n if n > 10**12 else n * 1000.0
+        except (TypeError, ValueError):
+            pass
+        try:
+            dt = datetime.fromisoformat(str(cand).replace("Z", "+00:00"))
+            return dt.timestamp() * 1000.0
+        except ValueError:
+            continue
+    return None
 
 
 def _clean_urls(urls) -> list[str]:
@@ -275,7 +296,7 @@ class CautioClient:
         self,
         clean_id: str,
         org_filter: str,
-        past_hours: int | None = 2,
+        past_hours: int | float | None = 2,
         has_media: bool = True,
         alert_types: list[int] | None = None,
         unacknowledged_only: bool = False,
@@ -287,7 +308,7 @@ class CautioClient:
             "alert_validity": "true",
         }
         if past_hours is not None and past_hours > 0:
-            params["last_n_hours"] = past_hours
+            params["last_n_hours"] = max(1, math.ceil(past_hours))
         if has_media:
             params["has_media"] = "true"
         wanted_types = [int(x) for x in alert_types] if alert_types else []
@@ -470,7 +491,14 @@ class CautioClient:
             "acknowledged": bool(ack_obj and ack_obj.get("at")),
         }
 
-    def _hydrate_alerts(self, clean_id: str, res: dict, wanted_types: list[int], vehicles_raw: list | None = None) -> dict:
+    def _hydrate_alerts(
+        self,
+        clean_id: str,
+        res: dict,
+        wanted_types: list[int],
+        vehicles_raw: list | None = None,
+        past_hours: int | float | None = None,
+    ) -> dict:
         if not res.get("ok"):
             log.warning(f"alerts fetch failed ({res.get('status')}): {res.get('data')}")
             return res
@@ -479,6 +507,14 @@ class CautioClient:
         if wanted_types:
             allowed = set(wanted_types)
             items = [it for it in items if it.get("type") in allowed]
+
+        cutoff_ms = None
+        if past_hours is not None and 0 < past_hours < math.ceil(past_hours):
+            cutoff_ms = time.time() * 1000.0 - past_hours * 3600.0 * 1000.0
+            items = [
+                it for it in items
+                if (ts_ms := _parse_alert_epoch_ms(it)) is None or ts_ms >= cutoff_ms
+            ]
 
         detail_calls = [
             {
@@ -526,6 +562,12 @@ class CautioClient:
         for idx, item in enumerate(items):
             det = detail_results[idx] if idx < len(detail_results) else {}
             det_data = ((det.get("data") or {}).get("data") or {}) if det and det.get("ok") else {}
+            if cutoff_ms is not None:
+                ts_ms = _parse_alert_epoch_ms(det_data)
+                if ts_ms is None:
+                    ts_ms = _parse_alert_epoch_ms(item)
+                if ts_ms is not None and ts_ms < cutoff_ms:
+                    continue
             hydrated.append(self._hydrate_single_alert(item, det_data, veh_lookup))
 
         return {"ok": True, "items": hydrated}
@@ -585,19 +627,19 @@ class CautioClient:
             return {"ok": False, "error": last_res.get("error") or "Failed querying Cautio vehicles"}
         return self._finalize_live_status(clean_id, vehicles_raw)
 
-    def get_org_alerts(self, org_id: str, past_hours: int | None = 2, has_media: bool = True, alert_types: list[int] | None = None, unacknowledged_only: bool = False) -> dict:
+    def get_org_alerts(self, org_id: str, past_hours: int | float | None = 2, has_media: bool = True, alert_types: list[int] | None = None, unacknowledged_only: bool = False) -> dict:
         clean_id = _clean_org_id(org_id)
         org_filter = _org_filter_param(org_id)
         al_call, wanted_types = self._alerts_request_call(
             clean_id, org_filter, past_hours, has_media, alert_types, unacknowledged_only
         )
         res = worker.submit(lambda w: w.cautio_api(al_call["method"], al_call["path"], params=al_call["params"]), timeout=30.0)
-        return self._hydrate_alerts(clean_id, res, wanted_types)
+        return self._hydrate_alerts(clean_id, res, wanted_types, past_hours=past_hours)
 
     def get_org_overview_bundle(
         self,
         org_id: str,
-        past_hours: int | None = 2,
+        past_hours: int | float | None = 2,
         has_media: bool = True,
         alert_types: list[int] | None = None,
         unacknowledged_only: bool = False,
@@ -626,7 +668,7 @@ class CautioClient:
         status = self._finalize_live_status(clean_id, vehicles_raw)
         if status.get("all_offline"):
             return (status, {"ok": True, "items": []})
-        return (status, self._hydrate_alerts(clean_id, al_res, wanted_types, vehicles_raw=vehicles_raw))
+        return (status, self._hydrate_alerts(clean_id, al_res, wanted_types, vehicles_raw=vehicles_raw, past_hours=past_hours))
 
     def capture_vehicle_snapshots(self, org_id: str, vehicles: list[dict], channel: str = "ADAS", max_vehicles: int = 9999, mode: str = "live", job: dict | None = None) -> dict:
         """Captures one composite Snapshot View (or offline Vehicle Status) screenshot cleanly in headless backend."""

@@ -389,6 +389,17 @@ function fuzzySuggestOrg(crmName, orgs) {
   return best ? { ...best, score: Math.round(bestScore * 100) / 100 } : null;
 }
 
+function parseAlertEpochMs(src) {
+  for (const cand of [src?.incident_time, src?.timestamp, src?.end_time, src?.start_time]) {
+    if (cand === undefined || cand === null || cand === "") continue;
+    const n = Number(cand);
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+    const ms = Date.parse(String(cand));
+    if (Number.isFinite(ms)) return ms;
+  }
+  return null;
+}
+
 function formatTs(ts) {
   try {
     let v = Number(ts);
@@ -747,14 +758,15 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       ? (settings.default_alert_types || [4, 5, 6])
       : atRaw === "" ? [] : atRaw.split(",").map((x) => parseInt(x, 10)).filter((n) => !Number.isNaN(n));
     const phRaw = url.searchParams.get("past_hours");
-    const pastHours = phRaw !== null ? (parseInt(phRaw, 10) || 0) : (settings.past_hours ?? 2);
+    const parsedPh = phRaw !== null ? Number(phRaw) : Number(settings.past_hours ?? 2);
+    const pastHours = Number.isFinite(parsedPh) && parsedPh >= 0 ? parsedPh : 2;
     const hmRaw = url.searchParams.get("has_media");
     const hasMedia = hmRaw !== null ? hmRaw === "true" : settings.has_attachments !== false;
     const unackRaw = url.searchParams.get("unacknowledged");
     const unack = unackRaw !== null ? unackRaw === "true" : !!settings.unacknowledged_only;
 
     const aParams = { limit: 100, page: 1, organisations: orgFilter, alert_validity: "true" };
-    if (pastHours > 0) aParams.last_n_hours = pastHours;
+    if (pastHours > 0) aParams.last_n_hours = Math.max(1, Math.ceil(pastHours));
     if (hasMedia) aParams.has_media = "true";
     if (activeAlertTypes.length) aParams.alert_types = activeAlertTypes;
     if (unack) aParams.acknowledgement_filter = 3;
@@ -866,6 +878,15 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         const allow = new Set(activeAlertTypes);
         items = items.filter((it) => allow.has(it.type));
       }
+      const cutoffMs = (pastHours > 0 && pastHours < Math.ceil(pastHours))
+        ? Date.now() - pastHours * 3600 * 1000
+        : null;
+      if (cutoffMs !== null) {
+        items = items.filter((it) => {
+          const tsMs = parseAlertEpochMs(it);
+          return tsMs === null || tsMs >= cutoffMs;
+        });
+      }
 
       const detailCalls = items.map((it) => ({
         method: "GET",
@@ -892,11 +913,17 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       }
 
       const vehLookup = buildVehicleLookup(vehiclesRaw);
-      alerts = items.map((item, idx) => {
+      alerts = [];
+      for (let idx = 0; idx < items.length; idx++) {
+        const item = items[idx];
         const det = detResults[idx] || {};
         const dd = det.ok ? (det.data?.data || {}) : {};
-        return hydrateSingleAlert(item, dd, vehLookup, msgs, mention);
-      });
+        if (cutoffMs !== null) {
+          const tsMs = parseAlertEpochMs(dd) ?? parseAlertEpochMs(item);
+          if (tsMs !== null && tsMs < cutoffMs) continue;
+        }
+        alerts.push(hydrateSingleAlert(item, dd, vehLookup, msgs, mention));
+      }
     }
 
     const nowDt = new Date();

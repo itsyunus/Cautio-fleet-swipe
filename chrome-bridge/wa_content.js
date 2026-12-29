@@ -942,9 +942,9 @@ async function findChatByScrollingPane(groupName) {
   if (!pane || pane.scrollHeight <= pane.clientHeight + 20) return null;
   const origTop = pane.scrollTop;
   const step = Math.max(280, Math.floor((pane.clientHeight || 500) * 0.8));
-  const maxTop = Math.min(pane.scrollHeight, 3200);
+  const maxTop = pane.scrollHeight;
   let steps = 0;
-  for (let top = 0; top <= maxTop && steps < 5; top += step, steps++) {
+  for (let top = 0; top <= maxTop && steps < 12; top += step, steps++) {
     pane.scrollTop = top;
     await sleep(90);
     const hit = findVisibleChatSpan(groupName);
@@ -965,11 +965,6 @@ async function applySearchQueryAndFind(searchBox, queryText, groupName, waitMs =
       const m1 = await waitForFn(() => findVisibleChatSpan(groupName), waitMs);
       if (searchSteps) searchSteps.push(`main_q:${queryText}:${Date.now() - ts}ms:${m1 ? "OK" : "miss"}`);
       if (m1) return m1;
-      // If MAIN-world already wrote the exact query into the native <input>, avoid a redundant second full wait.
-      const liveVal = String((findSearchBox() || searchBox)?.value || "").trim();
-      if (liveVal === String(queryText || "").trim()) {
-        return null;
-      }
     }
   }
 
@@ -1079,7 +1074,9 @@ async function openGroupChat(groupName, trace = null) {
       }
     }
   }
+  let searchTitles = [];
   if (!match) {
+    searchTitles = getPrimaryVisibleChatTitles(6);
     const clr = findSideSearchClearButton();
     if (clr) {
       clr.click();
@@ -1094,7 +1091,10 @@ async function openGroupChat(groupName, trace = null) {
   }
   if (!match) {
     const visibleTitles = getPrimaryVisibleChatTitles(6);
-    throw new Error(`WhatsApp group '${groupName}' not found [v${WA_CONTENT_VERSION}] (visible chats: ${visibleTitles.join(" | ") || "none"})`);
+    const searchDiag = searchTitles.length && searchTitles.join("|") !== visibleTitles.join("|")
+      ? `; search results: ${searchTitles.join(" | ")}`
+      : "";
+    throw new Error(`WhatsApp group '${groupName}' not found [v${WA_CONTENT_VERSION}] (visible chats: ${visibleTitles.join(" | ") || "none"}${searchDiag})`);
   }
 
   const matchedTitle = (match.getAttribute("title") || "").trim();

@@ -1256,19 +1256,76 @@ async function proxyToLocalBackend(path, method = "GET", body = null) {
   }
 }
 
-async function captureTabPngWithRetry(tabId) {
+async function restoreTabAndWindow(restoreTabId, focusWindowId) {
+  if (focusWindowId !== undefined && focusWindowId !== null) {
+    await withTabEditRetry(() => chrome.windows.update(focusWindowId, { focused: true })).catch(() => {});
+  }
+  if (restoreTabId) {
+    await withTabEditRetry(() => chrome.tabs.update(restoreTabId, { active: true })).catch(() => {});
+  }
+}
+
+async function waitForTabPaint(tabId) {
+  if (!chrome.scripting?.executeScript) return;
+  await Promise.race([
+    chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
+    }),
+    sleep(500),
+  ]).catch(() => {});
+}
+
+async function captureTabPngWithRetry(tabId, callerTab = null) {
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
+    let switchedTabId = null;
+    let restoreWinId = null;
     try {
       const latest = await chrome.tabs.get(tabId).catch(() => null);
       if (!latest || latest.windowId === undefined) throw new Error("Cautio tab window is unavailable.");
-      await sleep(220 * (attempt + 1));
+      const win = await chrome.windows.get(latest.windowId).catch(() => null);
+      const needsFocus = attempt >= 1;
+      const wasMinimized = Boolean(win && win.state === "minimized");
+      const lastFocusedWin = (needsFocus || wasMinimized) ? await chrome.windows.getLastFocused().catch(() => null) : null;
+
+      if (wasMinimized) {
+        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { state: "normal" })).catch(() => {});
+      }
+      if (!latest.active) {
+        const [prevActive] = await chrome.tabs.query({ windowId: latest.windowId, active: true }).catch(() => []);
+        if (prevActive?.id && prevActive.id !== tabId) {
+          switchedTabId = prevActive.id;
+        } else if (callerTab?.id && callerTab.id !== tabId && callerTab.windowId === latest.windowId) {
+          switchedTabId = callerTab.id;
+        }
+        await withTabEditRetry(() => chrome.tabs.update(tabId, { active: true }));
+      }
+      if (needsFocus || wasMinimized) {
+        const prevWinId = callerTab?.windowId ?? lastFocusedWin?.id;
+        if (prevWinId !== undefined && prevWinId !== latest.windowId) {
+          restoreWinId = prevWinId;
+        }
+        if (needsFocus) {
+          await withTabEditRetry(() => chrome.windows.update(latest.windowId, { focused: true })).catch(() => {});
+        }
+      }
+
+      await waitForTabPaint(tabId);
+      await sleep(220 + attempt * 140);
       return await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
     } catch (err) {
       lastErr = err;
+    } finally {
+      if (switchedTabId) {
+        await withTabEditRetry(() => chrome.tabs.update(switchedTabId, { active: true })).catch(() => {});
+      }
+      if (restoreWinId !== null) {
+        await restoreTabAndWindow(callerTab?.id || null, restoreWinId);
+      }
     }
   }
-  throw lastErr || new Error("Failed to capture active tab screenshot without changing windows.");
+  throw lastErr || new Error("Failed to capture Cautio tab screenshot.");
 }
 
 async function fetchImageAsDataUrlInBg(url) {
@@ -1805,10 +1862,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const r = n.getBoundingClientRect();
             return r.width > 0 && r.height > 0 && r.right > 4 && r.bottom > 4 && r.top < window.innerHeight && r.left < window.innerWidth * 0.6 && !n.closest('[aria-hidden="true"]');
           };
-          const els = Array.from(
-            document.querySelectorAll('#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]), #side [contenteditable="true"], #side [role="textbox"], [aria-label*="Search" i] input, [aria-label*="Search" i][contenteditable="true"]')
-          );
-          const el = els.find(isVis);
+          const searchSelectors = [
+            '#side div[contenteditable="true"][data-tab]',
+            '#side div[contenteditable="true"]',
+            '#side input[type="search"]',
+            '#side input[type="text"]',
+            '[aria-label*="Search input" i]',
+            '[aria-label*="Search or start" i][contenteditable="true"]',
+            '[aria-label*="Search or start" i] input',
+            'input[placeholder*="Search" i]',
+            '#side input:not([type="hidden"]):not([type="file"]):not([type="checkbox"])',
+            '#side [role="textbox"]',
+            '[aria-label*="Search" i] input',
+            '[aria-label*="Search" i][contenteditable="true"]',
+          ];
+          let el = null;
+          for (const sel of searchSelectors) {
+            el = Array.from(document.querySelectorAll(sel)).find(isVis);
+            if (el) break;
+          }
           if (!el) return { ok: false, error: "no_search_el" };
 
           try { el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window, detail: 1 })); } catch {}
@@ -1868,33 +1940,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
             const tracker = el._valueTracker;
 
-            if (val && (el.value || "") !== "") {
-              if (setter) setter.call(el, "");
-              else el.value = "";
-              if (tracker) {
-                try { tracker.setValue("__cautio_clear__"); } catch {}
+            try {
+              el.select?.();
+              document.execCommand("selectAll", false, null);
+              document.execCommand("delete", false, null);
+              if (val) document.execCommand("insertText", false, val);
+            } catch {}
+
+            if ((el.value || "") !== val) {
+              if (val && (el.value || "") !== "") {
+                if (setter) setter.call(el, "");
+                else el.value = "";
+                if (tracker) {
+                  try { tracker.setValue("__cautio_clear__"); } catch {}
+                }
+                el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward", data: null }));
               }
-              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward", data: null }));
-            }
 
-            if (setter) setter.call(el, val);
-            else el.value = val;
+              if (setter) setter.call(el, val);
+              else el.value = val;
 
-            // Force React's _valueTracker to always see a change vs `val`
-            if (tracker) {
-              try { tracker.setValue(val === "" ? "__cautio_force_empty__" : "__cautio_force_prev__"); } catch {}
+              // Force React's _valueTracker to always see a change vs `val`
+              if (tracker) {
+                try { tracker.setValue(val === "" ? "__cautio_force_empty__" : "__cautio_force_prev__"); } catch {}
+              }
+              el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+              if (val) {
+                const ch = val.slice(-1);
+                try {
+                  el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+                  el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+                } catch {}
+              }
+              invokeReactInput();
             }
-            el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
-            el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: val ? "insertText" : "deleteContentBackward", data: val || null }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            if (val) {
-              const ch = val.slice(-1);
-              try {
-                el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
-                el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-              } catch {}
-            }
-            invokeReactInput();
             return { ok: true, mode: "input", valueLen: (el.value || "").length, hasTracker: !!tracker };
           }
 

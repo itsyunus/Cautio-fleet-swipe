@@ -4,6 +4,7 @@ Serves the Tinder-style Fleet UI, cached images, and REST endpoints for step-by-
 """
 
 import json
+import math
 import mimetypes
 import os
 import posixpath
@@ -130,6 +131,16 @@ def _resolve_mapping(client_name: str, is_demo: bool) -> dict | None:
     if mapping and (mapping.get("org_id") or "").startswith("demo-org-"):
         return {**mapping, "org_id": ""}
     return mapping
+
+
+def _parse_past_hours(raw_val) -> int | float | None:
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val < 0:
+        return None
+    return int(val) if val.is_integer() else val
 
 
 class CautioRequestHandler(BaseHTTPRequestHandler):
@@ -329,7 +340,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             else:
                 alert_types = None
             past_hours_raw = (qs.get("past_hours") or [""])[0]
-            past_hours = int(past_hours_raw) if past_hours_raw.isdigit() else None
+            past_hours = _parse_past_hours(past_hours_raw) if past_hours_raw != "" else None
             has_media_raw = (qs.get("has_media") or [""])[0].lower()
             has_media = (has_media_raw == "true") if has_media_raw in ("true", "false") else None
             unack_raw = (qs.get("unacknowledged") or [""])[0].lower()
@@ -612,7 +623,7 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         self,
         client_name: str,
         alert_types: list[int] | None,
-        past_hours: int | None = None,
+        past_hours: int | float | None = None,
         has_media: bool | None = None,
         unacknowledged: bool | None = None,
     ):
@@ -639,7 +650,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         mention = ensure_bold_team_mention(mapping.get("mention") or ConfigStore.get_messages().get("default_mention", "*@Team*"))
         active_alert_types = alert_types if alert_types is not None else settings.get("default_alert_types", [4, 5, 6])
 
-        active_past_hours = past_hours if past_hours is not None else int(settings.get("past_hours", 2))
+        default_ph = _parse_past_hours(settings.get("past_hours", 2))
+        active_past_hours = past_hours if past_hours is not None else (default_ph if default_ph is not None else 2)
         active_has_media = has_media if has_media is not None else bool(settings.get("has_attachments", True))
         active_unack = unacknowledged if unacknowledged is not None else bool(settings.get("unacknowledged_only", False))
 
