@@ -425,6 +425,20 @@ class PlaywrightWorker:
                 };
             });
 
+            const readBody = async (resp, item) => {
+                if (resp.ok && item.htuUrl.endsWith('/snapshot') && resp.headers.get('content-type')?.startsWith('image/')) {
+                    const blob = await resp.blob();
+                    const image = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result);
+                        reader.onerror = () => reject(reader.error);
+                        reader.readAsDataURL(blob);
+                    });
+                    return { image };
+                }
+                const text = await resp.text();
+                try { return JSON.parse(text); } catch { return { raw: text }; }
+            };
             const fetchOne = async (item) => {
                 const execSingle = async (useNonce = null) => {
                     const pr = await fetch('/api/auth/dpop-proof', {
@@ -466,9 +480,7 @@ class PlaywrightWorker:
                                 return await execSingle(dpopNonce);
                             }
                         }
-                        const text = await resp.text();
-                        let parsed = null;
-                        try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+                        const parsed = await readBody(resp, item);
                         return {
                             ok: resp.ok,
                             status: resp.status,
@@ -531,9 +543,7 @@ class PlaywrightWorker:
                             }
                         }
                         if (!res) {
-                            const text = await resp.text();
-                            let parsed = null;
-                            try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+                            const parsed = await readBody(resp, item);
                             res = {
                                 ok: resp.ok,
                                 status: resp.status,
@@ -551,7 +561,7 @@ class PlaywrightWorker:
                     } finally {
                         clearTimeout(timer);
                     }
-                    if (!res.ok && (res.status === 0 || res.status === 401 || res.status === 429 || res.status >= 500)) {
+                    if (!res.ok && !item.htuUrl.endsWith('/snapshot') && (res.status === 0 || res.status === 401 || res.status === 429 || res.status >= 500)) {
                         await new Promise(r => setTimeout(r, 300));
                         res = await fetchOne(item);
                     }
@@ -754,11 +764,10 @@ class PlaywrightWorker:
             if job and (job.get("cancelled") or job.get("stop_early")):
                 break
             time.sleep(0.5)
-            allow_dark = (time.time() - start_t) > 2.8
-            step_items = page.evaluate("""({ targets, allowDark }) => {
+            step_items = page.evaluate("""({ targets }) => {
                 if (!window.__pwSnap) return [];
-                return window.__pwSnap.pollStep(targets, allowDark);
-            }""", {"targets": opened_targets, "allowDark": allow_dark}) or []
+                return window.__pwSnap.pollStep(targets);
+            }""", {"targets": opened_targets}) or []
 
             for item in step_items:
                 key = item.get("key")
@@ -800,11 +809,11 @@ class PlaywrightWorker:
             ):
                 break
 
-        # Final dark-frame-allowed pass if anything finished right at the deadline
+        # Final pass if anything finished right at the deadline
         if not (job and (job.get("cancelled") or job.get("stop_early"))):
             final_items = page.evaluate("""({ targets }) => {
                 if (!window.__pwSnap) return [];
-                return window.__pwSnap.pollStep(targets, true);
+                return window.__pwSnap.pollStep(targets);
             }""", {"targets": opened_targets}) or []
             for item in final_items:
                 key = item.get("key")
@@ -1357,7 +1366,7 @@ class PlaywrightWorker:
                 const sideEl = findSideEl();
                 const sideCrop = computeSideCrop(sideEl);
 
-                const grabTrackFrameDataUrl = async (track, allowDark) => {
+                const grabTrackFrameDataUrl = async (track) => {
                     if (typeof ImageCapture === 'undefined' || !track || track.readyState !== 'live' || !track.enabled) return '';
                     let bmp = null;
                     try {
@@ -1368,7 +1377,7 @@ class PlaywrightWorker:
                         c.width = bmp.width;
                         c.height = bmp.height;
                         c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, c.width, c.height);
-                        if (!allowDark && !isCanvasNonBlank(c)) return '';
+                        if (!isCanvasNonBlank(c)) return '';
                         return c.toDataURL('image/jpeg', 0.90);
                     } catch {
                         return '';
@@ -1437,7 +1446,7 @@ class PlaywrightWorker:
                         }
                         return opened;
                     },
-                    pollStep: async (activeTargets, allowDark) => {
+                    pollStep: async (activeTargets) => {
                         const sEl = findSideEl();
                         let scope = findVidPane() || findRightWorkspace(sEl) || document.body;
                         if (findVidPane() && !window.__pwSnap._expanded) {
@@ -1458,11 +1467,12 @@ class PlaywrightWorker:
                         let readyCnt = 0, trackCnt = 0, blockedCnt = 0;
                         for (let idx = 0; idx < mediaEls.length; idx++) {
                             const media = mediaEls[idx];
-                            if (!media || !isElVisible(media)) continue;
+                            if (!media || !media.isConnected) continue;
+                            if (!isElVisible(media) && !(media.tagName === 'VIDEO' && media.srcObject?.getVideoTracks?.().length)) continue;
                             let hasVideoDims = true;
                             let liveTrack = null;
                             if (media.tagName === 'VIDEO') {
-                                if (media.paused && media.readyState >= 1) {
+                                if (media.paused && !media.ended && (media.srcObject || media.currentSrc || media.src)) {
                                     try { media.muted = true; media.play().catch(() => {}); } catch {}
                                 }
                                 hasVideoDims = media.readyState >= 2 && media.videoWidth > 0 && media.videoHeight > 0;
@@ -1503,6 +1513,7 @@ class PlaywrightWorker:
                                 plate = cands[0] || fb.plate;
                             }
                             const key = `${plate}__${ch}`;
+                            if (!activeTargets.some(t => t.plate === plate && t.channel === ch)) continue;
                             window.__pwSnap._tilesByKey.set(key, tile);
 
                             let rBox = getViewportRect(media);
@@ -1524,18 +1535,18 @@ class PlaywrightWorker:
                                     c.width = media.tagName === 'VIDEO' ? media.videoWidth : (media.tagName === 'IMG' ? media.naturalWidth : media.width);
                                     c.height = media.tagName === 'VIDEO' ? media.videoHeight : (media.tagName === 'IMG' ? media.naturalHeight : media.height);
                                     c.getContext('2d', { willReadFrequently: true }).drawImage(media, 0, 0, c.width, c.height);
-                                    if (!allowDark && !isCanvasNonBlank(c)) blankCanvas = true;
+                                    if (!isCanvasNonBlank(c)) blankCanvas = true;
                                     else dataUrl = c.toDataURL('image/jpeg', 0.90);
                                 } catch { tainted = true; }
                             }
                             if (!dataUrl && liveTrack) {
-                                dataUrl = await grabTrackFrameDataUrl(liveTrack, allowDark);
+                                dataUrl = await grabTrackFrameDataUrl(liveTrack);
                             }
                             if (blankCanvas && !dataUrl) {
                                 window.__pwSnap._diag.blankFramesSkipped++;
-                                if (!allowDark) continue;
+                                continue;
                             }
-                            const canUseCrop = !!rect && (tainted || (blankCanvas && allowDark));
+                            const canUseCrop = !!rect && tainted;
                             if ((dataUrl && dataUrl.length > 500) || canUseCrop) {
                                 const ticks = (window.__pwSnap._ticks.get(key) || 0) + 1;
                                 window.__pwSnap._ticks.set(key, ticks);

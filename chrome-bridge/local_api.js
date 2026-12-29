@@ -1074,8 +1074,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     const action = String(body?.action || "send").trim();
     const clientsMap = await getClientsMap();
     const mapping = findClientMapping(clientsMap, clientName) || {};
-    const groupName = String(body?.whatsapp_group || mapping.whatsapp_group || "").trim();
-    const groupLink = String(body?.whatsapp_link || mapping.whatsapp_link || "").trim();
+    const target = body?.whatsapp_group || body?.whatsapp_link ? body : mapping;
+    const groupName = String(target.whatsapp_group || "").trim();
+    const groupLink = String(target.whatsapp_link || "").trim();
     const targetLabel = groupName || groupLink;
 
     if (dryRun) {

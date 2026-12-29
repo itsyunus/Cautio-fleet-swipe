@@ -6,6 +6,7 @@ handles vehicle status counts, alert fetching/hydration, image caching, and devi
 
 import base64
 import hashlib
+import io
 import math
 import os
 import subprocess
@@ -14,6 +15,7 @@ import urllib.parse
 import uuid
 from datetime import datetime
 import requests
+from PIL import Image
 from src.config import ConfigStore, CACHE_DIR
 from src.playwright_worker import worker
 from src.logger import log
@@ -689,6 +691,8 @@ class CautioClient:
         if clean_mode in ("offline", "offline_list"):
             return live_res if isinstance(live_res, dict) else {"ok": False, "error": "Status capture failed."}
 
+        if not live_res or live_res.get("reason") not in ("no_live_frames", "cameras_still_connecting"):
+            return live_res or {"ok": False, "error": "Snapshot capture failed."}
         if not vehicles:
             status_res = self.get_org_live_status(clean_id)
             if status_res.get("ok"):
@@ -714,8 +718,17 @@ class CautioClient:
         wanted_norm = _norm_snap_key(preferred_ch)
         captured = []
 
-        cap_limit = 9999 if (max_vehicles is None or int(max_vehicles) <= 0) else int(max_vehicles)
-        active_vehicles = [v for v in vehicles if v.get("state") in (1, 2)] or vehicles
+        limit = str(max_vehicles or "all").strip().lower()
+        cap_limit = 9999 if limit in ("all", "0") else max(1, int(limit))
+
+        def is_active(v):
+            state = v.get("state")
+            if state is None and v.get("devices"):
+                state = v["devices"][0].get("state")
+            return str(state) in ("1", "2")
+
+        active_vehicles = sorted((v for v in vehicles if is_active(v)), key=lambda v: str(v.get("state")) != "1")
+        attempted = 0
         for veh in active_vehicles[:cap_limit]:
             plate = veh.get("plate_number", "Vehicle")
             all_chans = []
@@ -749,58 +762,70 @@ class CautioClient:
                     by_grp = [c for c in all_chans if _chan_group(c["name"]) == wanted_group]
                     if len(by_grp) == 1:
                         matched_chans = by_grp
-                    elif len(by_grp) == 0 and len(all_chans) == 1:
-                        matched_chans = all_chans
                     else:
                         matched_chans = []
 
             for ch in matched_chans:
+                if job and job.get("cancelled"):
+                    return {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}
+                if job and job.get("stop_early"):
+                    break
+                attempted += 1
                 dev_id = ch["dev_id"]
                 ch_idx = ch["index"]
                 ch_name = ch["name"]
-                res = worker.submit(
-                    lambda w, did=dev_id, cidx=ch_idx: w.cautio_api(
-                        "POST",
-                        f"/v2/organisations/{clean_id}/devices/{did}/snapshot",
-                        params={"channel_id": cidx, "num_shots": 1, "resolution": 2, "quality": 1, "purpose": "snapshot"},
-                    ),
-                    timeout=25.0,
-                )
-                if res.get("ok"):
+                try:
+                    res = worker.submit(
+                        lambda w, did=dev_id, cidx=ch_idx: w.cautio_api(
+                            "POST",
+                            f"/v2/organisations/{clean_id}/devices/{did}/snapshot",
+                            params={"channel_id": cidx, "num_shots": 1, "resolution": 2, "quality": 1, "purpose": "snapshot"},
+                        ),
+                        timeout=45.0,
+                    )
+                    if not res or not res.get("ok"):
+                        continue
                     body = res.get("data") or {}
+                    if not isinstance(body, dict):
+                        continue
                     payload = body.get("data") if isinstance(body.get("data"), dict) else body
-                    imgs_arr = payload.get("images") if isinstance(payload.get("images"), list) else []
-                    img_url = payload.get("image_url") or payload.get("url") or payload.get("snapshot_url") or (imgs_arr[0] if imgs_arr else "") or ""
-                    b64 = payload.get("image") or payload.get("base64") or ""
-                    if img_url:
-                        web_u, local_p = cache_remote_image(img_url, subdir=f"snapshots/{clean_id}")
-                        if local_p:
-                            captured.append({
-                                "id": f"feed_{len(captured) + 1}_{plate}_{ch_name}",
-                                "vehicle_number": plate,
-                                "channel": ch_name,
-                                "image_url": web_u,
-                                "local_path": local_p,
-                                "captured_at": time.strftime("%H:%M:%S"),
-                            })
-                    elif b64:
+                    images = payload.get("images")
+                    first = images[0] if isinstance(images, list) and images else {}
+                    if not isinstance(first, dict):
+                        first = {"url": first}
+                    url = payload.get("image_url") or payload.get("url") or payload.get("snapshot_url") or first.get("image_url") or first.get("url")
+                    b64 = payload.get("image") or payload.get("base64") or first.get("image") or first.get("base64")
+                    if isinstance(url, str) and url.startswith("https://"):
+                        # A device can reuse its URL. Do not return a previous scan's cached image.
+                        response = requests.get(url, timeout=15, headers={"Cache-Control": "no-cache"})
+                        response.raise_for_status()
+                        raw = response.content
+                    elif isinstance(b64, str) and b64:
                         raw = base64.b64decode(b64.split(",")[-1])
-                        fname = f"{plate}_{ch_idx}_{int(time.time())}.jpg"
+                    else:
+                        continue
+                    with Image.open(io.BytesIO(raw)) as image:
+                        if image.width < 120 or image.height < 75:
+                            continue
+                        fname = f"{uuid.uuid4().hex}.jpg"
                         fpath = os.path.join(snap_dir, fname)
-                        with open(fpath, "wb") as f:
-                            f.write(raw)
-                        captured.append({
-                            "id": f"feed_{len(captured) + 1}_{plate}_{ch_name}",
-                            "vehicle_number": plate,
-                            "channel": ch_name,
-                            "image_url": f"/cache/snapshots/{clean_id}/{fname}",
-                            "local_path": fpath,
-                            "captured_at": time.strftime("%H:%M:%S"),
-                        })
+                        image.convert("RGB").save(fpath, "JPEG", quality=90)
+                except (ValueError, OSError, requests.RequestException):
+                    continue
+                captured.append({
+                    "id": f"feed_{len(captured) + 1}_{plate}_{ch_name}",
+                    "vehicle_number": plate,
+                    "channel": ch_name,
+                    "image_url": f"/cache/snapshots/{clean_id}/{fname}",
+                    "local_path": fpath,
+                    "captured_at": time.strftime("%H:%M:%S"),
+                })
 
+        if job and job.get("cancelled"):
+            return {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}
         if captured:
             from src.playwright_worker import build_cautio_composite_png
-            full_file = f"snapshot_view_api_{int(time.time())}.png"
+            full_file = f"snapshot_view_api_{uuid.uuid4().hex}.png"
             full_path = os.path.join(snap_dir, full_file)
             build_cautio_composite_png(None, captured, None, preferred_ch, full_path)
             return {
@@ -813,7 +838,7 @@ class CautioClient:
                     "captured_at": time.strftime("%H:%M:%S"),
                     "loaded_count": len(captured),
                     "total_opened": len(captured),
-                    "attempted_count": len(captured),
+                    "attempted_count": attempted,
                     "has_connecting": False,
                     "channel": preferred_ch,
                 },

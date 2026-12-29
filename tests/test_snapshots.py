@@ -10,6 +10,7 @@ from unittest.mock import patch
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
+from src.cautio_client import CautioClient
 from src.playwright_worker import PlaywrightWorker
 
 
@@ -85,7 +86,7 @@ class SnapshotTests(unittest.TestCase):
         self.page.evaluate("""overlay => {
             window.overlay = overlay;
             chrome.runtime = {onMessage: {addListener: fn => {
-                window.send = (type, payload) => new Promise(done => fn({type, payload}, {}, done));
+                window.send = (type, payload) => new Promise(done => fn({type, payload, calls: payload?.calls}, {}, done));
             }}};
         }""", overlay)
         self.page.add_script_tag(path=str(Path(__file__).parents[1] / "chrome-bridge/cautio_content.js"))
@@ -138,6 +139,10 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([i["channel"] for i in opened], ["ADAS", "DMS", "REAR"])
         self.assertTrue(all(i["dataUrl"].startswith("data:image/jpeg;base64,") for i in opened))
 
+    def test_bridge_hidden_live_tracks(self):
+        opened = self.bridge_batch("<style>video {display:none}</style>")
+        self.assertEqual(len(opened), 3)
+
     def test_bridge_loading_overlays(self):
         for overlay in (
             '<div class="status">Connecting<span>...</span></div>',
@@ -173,3 +178,46 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "no_live_frames")
         self.assertNotIn("composite", result)
+
+    def test_binary_snapshot_response(self):
+        self.install_bridge()
+        self.page.evaluate("""() => {
+            window.fetch = async url => String(url).includes("dpop-proof")
+                ? Response.json({ accessToken: 'test', proofs: ['test'] })
+                : new Response(new Uint8Array([0, 255, 128]), { headers: {'Content-Type':'image/jpeg'} });
+        }""")
+        path = "/v2/organisations/test/devices/1/snapshot"
+        result = self.page.evaluate("""path => send("CAUTIO_API_BATCH",
+            {calls: [{method: "POST", path}]})""", path)
+        worker = PlaywrightWorker()
+        with patch.object(worker, "get_cautio_page", return_value=self.page):
+            backend = worker.cautio_api("POST", path)
+        for response in (result["results"][0], backend):
+            self.assertEqual(response["data"]["image"], "data:image/jpeg;base64,AP+A")
+
+
+class DeviceFallbackTests(unittest.TestCase):
+    def test_only_active_matching_devices_are_requested_and_images_must_decode(self):
+        def vehicle(plate, state, channel):
+            return {"plate_number": plate, "state": state, "devices": [
+                {"id": plate, "channels": [{"index": 0, "name": channel}]}
+            ]}
+
+        vehicles = [
+            vehicle("OFFLINE", 0, "ADAS"), vehicle("OTHER", 1, "DMS"),
+            vehicle("UNKNOWN", None, "ADAS"), vehicle("RUNNING", 1, "ADAS"), vehicle("IDLE", "2", "ADAS"),
+        ]
+        data = io.BytesIO()
+        Image.new("RGB", (320, 180), "teal").save(data, "JPEG")
+        responses = [
+            {"ok": False, "reason": "no_live_frames"},
+            {"ok": True, "data": {"image": "A" * 600}},
+            {"ok": True, "data": {"image": base64.b64encode(data.getvalue()).decode()}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp, patch("src.cautio_client.CACHE_DIR", tmp), \
+                patch("src.cautio_client.worker.submit", side_effect=responses) as submit:
+            result = CautioClient().capture_vehicle_snapshots("test", vehicles, max_vehicles="all")
+            self.assertEqual(submit.call_count, 3)
+            self.assertEqual([i["vehicle_number"] for i in result["items"]], ["IDLE"])
+            self.assertEqual(result["composite"]["attempted_count"], 2)
+            self.assertTrue(Path(result["composite"]["local_path"]).is_file())

@@ -1059,36 +1059,6 @@ function uint8ToBase64(bytes) {
   return btoa(bin);
 }
 
-async function cropDataUrlPng(dataUrl, crop, mimeType = "image/png", quality = 0.92, fallbackToOriginal = true) {
-  if (!crop || !crop.width || !crop.height || typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined") {
-    return fallbackToOriginal ? dataUrl : "";
-  }
-  try {
-    const resp = await fetch(dataUrl);
-    const blob = await resp.blob();
-    const bmp = await createImageBitmap(blob);
-    try {
-      const scaleX = bmp.width / (crop.viewportW || bmp.width);
-      const scaleY = bmp.height / (crop.viewportH || bmp.height);
-      const sx = Math.max(0, Math.round(crop.x * scaleX));
-      const sy = Math.max(0, Math.round(crop.y * scaleY));
-      const sw = Math.min(bmp.width - sx, Math.max(0, Math.round(crop.width * scaleX)));
-      const sh = Math.min(bmp.height - sy, Math.max(0, Math.round(crop.height * scaleY)));
-      if (sw < 60 || sh < 40) return fallbackToOriginal ? dataUrl : "";
-      const canvas = new OffscreenCanvas(sw, sh);
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, sw, sh);
-      const outBlob = await canvas.convertToBlob({ type: mimeType, quality });
-      const buf = new Uint8Array(await outBlob.arrayBuffer());
-      return `data:${mimeType};base64,${uint8ToBase64(buf)}`;
-    } finally {
-      bmp.close();
-    }
-  } catch {
-    return fallbackToOriginal ? dataUrl : "";
-  }
-}
-
 async function decodeImageBitmap(dataUrl) {
   const r = await fetch(dataUrl);
   return createImageBitmap(await r.blob());
@@ -1256,86 +1226,14 @@ async function proxyToLocalBackend(path, method = "GET", body = null) {
   }
 }
 
-async function restoreTabAndWindow(restoreTabId, focusWindowId) {
-  if (focusWindowId !== undefined && focusWindowId !== null) {
-    await withTabEditRetry(() => chrome.windows.update(focusWindowId, { focused: true })).catch(() => {});
-  }
-  if (restoreTabId) {
-    await withTabEditRetry(() => chrome.tabs.update(restoreTabId, { active: true })).catch(() => {});
-  }
-}
-
-async function waitForTabPaint(tabId) {
-  if (!chrome.scripting?.executeScript) return;
-  await Promise.race([
-    chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))),
-    }),
-    sleep(500),
-  ]).catch(() => {});
-}
-
-async function captureTabPngWithRetry(tabId, callerTab = null) {
-  let lastErr = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let switchedTabId = null;
-    let restoreWinId = null;
-    try {
-      const latest = await chrome.tabs.get(tabId).catch(() => null);
-      if (!latest || latest.windowId === undefined) throw new Error("Cautio tab window is unavailable.");
-      const win = await chrome.windows.get(latest.windowId).catch(() => null);
-      const needsFocus = attempt >= 1;
-      const wasMinimized = Boolean(win && win.state === "minimized");
-      const lastFocusedWin = (needsFocus || wasMinimized) ? await chrome.windows.getLastFocused().catch(() => null) : null;
-
-      if (wasMinimized) {
-        await withTabEditRetry(() => chrome.windows.update(latest.windowId, { state: "normal" })).catch(() => {});
-      }
-      if (!latest.active) {
-        const [prevActive] = await chrome.tabs.query({ windowId: latest.windowId, active: true }).catch(() => []);
-        if (prevActive?.id && prevActive.id !== tabId) {
-          switchedTabId = prevActive.id;
-        } else if (callerTab?.id && callerTab.id !== tabId && callerTab.windowId === latest.windowId) {
-          switchedTabId = callerTab.id;
-        }
-        await withTabEditRetry(() => chrome.tabs.update(tabId, { active: true }));
-      }
-      if (needsFocus || wasMinimized) {
-        const prevWinId = callerTab?.windowId ?? lastFocusedWin?.id;
-        if (prevWinId !== undefined && prevWinId !== latest.windowId) {
-          restoreWinId = prevWinId;
-        }
-        if (needsFocus) {
-          await withTabEditRetry(() => chrome.windows.update(latest.windowId, { focused: true })).catch(() => {});
-        }
-      }
-
-      await waitForTabPaint(tabId);
-      await sleep(220 + attempt * 140);
-      return await chrome.tabs.captureVisibleTab(latest.windowId, { format: "png" });
-    } catch (err) {
-      lastErr = err;
-    } finally {
-      if (switchedTabId) {
-        await withTabEditRetry(() => chrome.tabs.update(switchedTabId, { active: true })).catch(() => {});
-      }
-      if (restoreWinId !== null) {
-        await restoreTabAndWindow(callerTab?.id || null, restoreWinId);
-      }
-    }
-  }
-  throw lastErr || new Error("Failed to capture Cautio tab screenshot.");
-}
-
-async function fetchImageAsDataUrlInBg(url) {
+async function fetchImageAsDataUrlInBg(url, cache = "default") {
   if (!url) return "";
   if (String(url).startsWith("data:")) return url;
   const isVidUrl = /\.(mp4|webm|mov|m4v|3gp)(\?|#|$)/i.test(String(url));
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), isVidUrl ? 60000 : 20000);
   try {
-    const resp = await fetch(url, { signal: ctrl.signal });
+    const resp = await fetch(url, { signal: ctrl.signal, cache });
     if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching media`);
     const rawCt = (resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     let mime = rawCt;
@@ -1405,11 +1303,11 @@ function matchSnapshotTargetDevice(vehicles, target) {
   const veh = vehMatches[0];
   const allChannels = [];
   for (const dev of veh.devices || []) {
-    if (!dev?.id) continue;
+    if (!dev?.id || !/^[\w-]+$/.test(dev.id)) continue;
     const rawChans = dev.channels || dev.details?.dashcam?.channels || [];
     for (const ch of rawChans) {
       if (ch && ch.enabled === false) continue;
-      if (ch?.index === undefined || ch?.index === null) continue;
+      if (!/^\d+$/.test(String(ch?.index))) continue;
       allChannels.push({
         devId: dev.id,
         chIdx: ch.index,
@@ -1433,11 +1331,10 @@ function matchSnapshotTargetDevice(vehicles, target) {
     if (byGroup.length > 1) return null;
   }
 
-  if (allChannels.length === 1) return allChannels[0];
   return null;
 }
 
-async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehicles = []) {
+async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehicles, diag, job) {
   if (!missingTargets?.length) return [];
   let vehicles = Array.isArray(passedVehicles) && passedVehicles.length ? passedVehicles : [];
   if (!vehicles.length) {
@@ -1456,36 +1353,54 @@ async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehic
       }
     }
   }
-  if (!vehicles.length) return [];
+  if (!vehicles.length) { diag.deviceError = "No device records available."; return []; }
 
   const matched = [];
   for (const t of missingTargets) {
     const devCh = matchSnapshotTargetDevice(vehicles, t);
     if (devCh) matched.push({ target: t, devCh });
   }
-  if (!matched.length) return [];
+  if (!matched.length) { diag.deviceError = "No matching camera channel in the linked device records."; return []; }
+  if (job?.cancelled || job?.stopEarly) return [];
 
   const apiCalls = matched.map(({ devCh }) => ({
     method: "POST",
     path: `/v2/organisations/${cleanId}/devices/${devCh.devId}/snapshot`,
     params: { channel_id: devCh.chIdx, num_shots: 1, resolution: 2, quality: 1, purpose: "snapshot" },
   }));
-  const results = await cautioBatch(apiCalls);
+  const results = [];
+  for (let i = 0; i < apiCalls.length; i += 4) {
+    if (job?.cancelled || job?.stopEarly) break;
+    const chunk = apiCalls.slice(i, i + 4);
+    const response = await cautioBatch(chunk);
+    results.push(...chunk.map((_, idx) => response[idx]));
+  }
   const out = [];
   for (let i = 0; i < matched.length; i++) {
+    if (job?.cancelled || job?.stopEarly) break;
     const r = results[i];
-    if (!r?.ok) continue;
+    if (!r?.ok) {
+      diag.deviceError = r?.status ? `Device snapshot request returned HTTP ${r.status}.` : "Device snapshot request failed.";
+      continue;
+    }
     const body = r.data || {};
     const payload = (body.data && typeof body.data === "object" && !Array.isArray(body.data)) ? body.data : body;
-    const imgUrl = payload.image_url || payload.url || payload.snapshot_url || (Array.isArray(payload.images) ? payload.images[0] : "") || "";
-    const rawB64 = payload.image || payload.base64 || "";
+    const first = Array.isArray(payload.images) ? payload.images[0] : null;
+    const imgUrl = payload.image_url || payload.url || payload.snapshot_url || (typeof first === "string" ? first : first?.image_url || first?.url);
+    const rawB64 = payload.image || payload.base64 || first?.image || first?.base64;
     let dataUrl = "";
-    if (imgUrl) {
-      dataUrl = await fetchImageAsDataUrlInBg(imgUrl).catch(() => "");
+    if (typeof imgUrl === "string" && (imgUrl.startsWith("https://") || imgUrl.startsWith("data:image/"))) {
+      dataUrl = await fetchImageAsDataUrlInBg(imgUrl, "no-store").catch(() => "");
     } else if (rawB64) {
       dataUrl = String(rawB64).startsWith("data:") ? String(rawB64) : `data:image/jpeg;base64,${String(rawB64).replace(/^.*,/, "")}`;
     }
-    if (dataUrl && dataUrl.length > 300) {
+    // A queued request, HTML error page or invalid base64 is not a live image.
+    const bitmap = dataUrl.startsWith("data:image/") ? await decodeImageBitmap(dataUrl).catch(() => null) : null;
+    const valid = bitmap && bitmap.width >= 120 && bitmap.height >= 75;
+    bitmap?.close();
+    if (!valid) {
+      diag.deviceError = dataUrl ? "Device returned an unreadable image." : "Device returned no image.";
+    } else {
       out.push({
         plate: matched[i].target.plate,
         channel: matched[i].target.channel,
@@ -1504,11 +1419,14 @@ function mergeBatchDiag(acc, d) {
   acc.mediaFound = Math.max(acc.mediaFound, d.mediaFound || 0);
   acc.readyVideosFound = Math.max(acc.readyVideosFound, d.readyVideosFound || 0);
   acc.liveTracksFound = Math.max(acc.liveTracksFound, d.liveTracksFound || 0);
+  acc.unmatchedTiles += d.unmatchedTiles || 0;
   acc.connectingBlocked += d.connectingBlocked || 0;
   acc.blankFramesSkipped += d.blankFramesSkipped || 0;
+  acc.taintedBlocked += d.taintedBlocked || 0;
 }
 
 function buildSnapshotZeroError(totalTargets, diag) {
+  if (diag.taintedBlocked > 0) return "The video played but the browser blocked frame readback.";
   if (diag.clicked === 0) {
     return `Could not open camera controls in Cautio Vehicle Status list (0/${totalTargets} camera pills clicked).`;
   }
@@ -1524,6 +1442,8 @@ function buildSnapshotZeroError(totalTargets, diag) {
   if (diag.readyVideosFound === 0 && diag.liveTracksFound === 0) {
     return `Opened ${diag.mediaFound} player(s) for ${totalTargets} camera(s), but video streams stalled before decoding. Check playback in Cautio Live Tracking and retry.`;
   }
+  if (diag.unmatchedTiles > 0) return "Could not match the open players to the requested vehicle and camera labels.";
+  if (diag.connectingBlocked > 0) return "Camera players opened but still showed a loading or offline indicator.";
   if (diag.blankFramesSkipped > 0) {
     return `Opened ${diag.mediaFound} player(s) for ${totalTargets} camera(s), but only blank frames were painted. Check playback in Cautio Live Tracking and retry.`;
   }
@@ -1537,36 +1457,27 @@ async function setCautioTabVisibilityOverride(tabId, enabled) {
     world: "MAIN",
     args: [Boolean(enabled)],
     func: (enable) => {
-      window.__cautioForceVisible = !!enable;
-      if (!window.__cautioVisibilityPatched) {
-        window.__cautioVisibilityPatched = true;
-        const hiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden") || Object.getOwnPropertyDescriptor(document, "hidden");
-        const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState") || Object.getOwnPropertyDescriptor(document, "visibilityState");
-        const origHasFocus = Document.prototype.hasFocus;
-        try {
-          Object.defineProperty(document, "hidden", {
-            configurable: true,
-            get() {
-              if (window.__cautioForceVisible) return false;
-              return hiddenDesc?.get ? hiddenDesc.get.call(this) : false;
-            },
-          });
-          Object.defineProperty(document, "visibilityState", {
-            configurable: true,
-            get() {
-              if (window.__cautioForceVisible) return "visible";
-              return visDesc?.get ? visDesc.get.call(this) : "visible";
-            },
-          });
-          document.hasFocus = function () {
-            if (window.__cautioForceVisible) return true;
-            return origHasFocus ? origHasFocus.call(this) : true;
-          };
-        } catch {}
-      }
       if (enable) {
-        try { document.dispatchEvent(new Event("visibilitychange")); } catch {}
+        if (window.__cautioRestoreVisibility || !document.hidden) return;
+        const keys = ["hidden", "visibilityState", "hasFocus"];
+        const previous = keys.map(key => Object.getOwnPropertyDescriptor(document, key));
+        window.__cautioRestoreVisibility = () => {
+          keys.forEach((key, i) => {
+            if (previous[i]) Object.defineProperty(document, key, previous[i]);
+            else delete document[key];
+          });
+          delete window.__cautioRestoreVisibility;
+        };
+        Object.defineProperties(document, {
+          hidden: { configurable: true, value: false },
+          visibilityState: { configurable: true, value: "visible" },
+          hasFocus: { configurable: true, value: () => true },
+        });
+      } else {
+        if (!window.__cautioRestoreVisibility) return;
+        window.__cautioRestoreVisibility();
       }
+      document.dispatchEvent(new Event("visibilitychange"));
     },
   }).catch(() => {});
 }
@@ -1574,7 +1485,8 @@ async function setCautioTabVisibilityOverride(tabId, enabled) {
 async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = "all", callerTabId = null, mode = "live", vehicles = [], job = null }) {
   const cleanId = String(orgId || "").split(":")[0].trim();
   const targetUrl = `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking?orgs=${encodeURIComponent(cleanId)}:0`;
-  const callerTab = callerTabId ? await chrome.tabs.get(callerTabId).catch(() => null) : null;
+  let restoreDiscardable = false;
+  let liveScan = false;
   const doneKeepalive = beginSwKeepalive();
 
   const updateJob = (patch) => {
@@ -1593,7 +1505,6 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
     }
 
-    await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});
     const ready = await ensureCautioContentReady(tab.id);
     if (!ready) {
       return { ok: false, error: "Could not connect to ind-1.cautio.ai tab — reload it once and retry." };
@@ -1601,8 +1512,6 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (!ready.connected) {
       return { ok: false, error: ready.error || "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
     }
-
-    await setCautioTabVisibilityOverride(tab.id, true);
 
     updateJob({ progress: { phase: "scanning", message: "Scanning all active online vehicles in background...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
     const setup = await sendTabMessage(tab.id, {
@@ -1642,7 +1551,12 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
 
     if (job?.cancelled) return { ok: false, cancelled: true, error: "Snapshot scan cancelled." };
 
-    const sidePanelDataUrl = "";
+    liveScan = true;
+    if (tab.autoDiscardable === true) {
+      restoreDiscardable = !!(await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => null));
+    }
+    await setCautioTabVisibilityOverride(tab.id, true);
+
     const targets = setup.targets || [];
     const totalTargets = targets.length;
     const preferred = String(channel || "ADAS").trim().toUpperCase();
@@ -1657,11 +1571,13 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       mediaFound: 0,
       readyVideosFound: 0,
       liveTracksFound: 0,
+      unmatchedTiles: 0,
       connectingBlocked: 0,
       blankFramesSkipped: 0,
+      taintedBlocked: 0,
     };
     let batchNum = 0;
-    let backgroundStalledEarly = false;
+    let retryError = "";
 
     // Phase 1: Open fresh active vehicles in batches of 4 silently in background tab (never switch tabs!)
     while (pendingFresh.length > 0 && !job?.cancelled && !job?.stopEarly) {
@@ -1699,13 +1615,8 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
             retryLastQueue.push(orig);
           }
         }
-        const d = batchRes.diag || {};
-        if (capturedMap.size === 0 && d.clicked > 0 && ((d.mediaFound > 0 && d.readyVideosFound === 0 && d.liveTracksFound === 0) || d.blankFramesSkipped > 0 || d.taintedBlocked > 0)) {
-          backgroundStalledEarly = true;
-          retryLastQueue.push(...pendingFresh.splice(0));
-          break;
-        }
       } else {
+        retryError = batchRes?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
         await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
         retryLastQueue.push(...batch);
       }
@@ -1722,9 +1633,8 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       });
     }
 
-    let retryError = "";
-    // Phase 2: Reopen missed cameras in pairs of 2 silently in background (if Phase 1 captured some)
-    if (!backgroundStalledEarly && retryLastQueue.length > 0) {
+    // Retry missed cameras in smaller batches even if the first batch stalled.
+    if (retryLastQueue.length > 0) {
       const bgRetryQueue = [...retryLastQueue];
       retryLastQueue.length = 0;
       while (bgRetryQueue.length > 0 && !job?.cancelled && !job?.stopEarly) {
@@ -1775,7 +1685,10 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
           message: `Requesting silent device snapshot for ${stillMissing.length} camera(s)...`,
         },
       });
-      const devFrames = await fetchDeviceFallbackSnapshots(cleanId, stillMissing, vehicles).catch(() => []);
+      const devFrames = await fetchDeviceFallbackSnapshots(cleanId, stillMissing, vehicles, diagSummary, job).catch(() => {
+        diagSummary.deviceError = "Device snapshot request failed.";
+        return [];
+      });
       for (const fr of devFrames) {
         const k = `${fr.plate}__${fr.channel}`;
         if (!capturedMap.has(k)) capturedMap.set(k, fr);
@@ -1811,12 +1724,15 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
         ok: false,
         reason: isConn ? "cameras_still_connecting" : "no_live_frames",
         diag: diagSummary,
-        error: (retryError && /^No live frames captured from /i.test(errMsg)) ? retryError : errMsg,
+        error: [retryError || errMsg, diagSummary.deviceError].filter(Boolean).join(" "),
       };
     }
 
-    await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
-
+    const sidebar = await sendTabMessage(tab.id, {
+      type: "CAUTIO_HIGHLIGHT_PILLS",
+      payload: { frames: orderedFrames.map(({ plate, channel }) => ({ plate, channel })) },
+    });
+    const sidePanelDataUrl = sidebar?.panelPng || "";
     const capturedAt = new Date().toLocaleTimeString();
     const items = orderedFrames.map((fr, idx) => ({
       id: `feed_${idx + 1}_${fr.plate}_${fr.channel}`,
@@ -1851,7 +1767,8 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     return { ok: false, error: err?.message || String(err) };
   } finally {
     if (tab?.id) {
-      await setCautioTabVisibilityOverride(tab.id, false).catch(() => {});
+      if (liveScan) await setCautioTabVisibilityOverride(tab.id, false).catch(() => {});
+      if (restoreDiscardable) await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
       await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
     }
     doneKeepalive();

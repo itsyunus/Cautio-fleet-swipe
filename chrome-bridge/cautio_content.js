@@ -173,6 +173,16 @@ if (!window.__cautioContentInstalled) {
           if (resp.status === 401) {
             _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
           }
+          if (resp.ok && item.htuUrl.endsWith("/snapshot") && resp.headers.get("content-type")?.startsWith("image/")) {
+            const blob = await resp.blob();
+            const image = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = () => reject(reader.error);
+              reader.readAsDataURL(blob);
+            });
+            return { ok: true, status: resp.status, data: { image } };
+          }
           const text = await resp.text();
           let parsed = null;
           try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text }; }
@@ -195,7 +205,7 @@ if (!window.__cautioContentInstalled) {
       const chunkRes = await Promise.all(
         chunk.map(async (item, idx) => {
           let r = await execItem(item, accessToken, proofs[idx]);
-          if (!r.ok && (r.status === 0 || r.status === 429 || r.status >= 500)) {
+          if (!r.ok && !item.htuUrl.endsWith("/snapshot") && (r.status === 0 || r.status === 429 || r.status >= 500)) {
             await sleep(300);
             r = await execItem(item);
           }
@@ -315,7 +325,7 @@ if (!window.__cautioContentInstalled) {
     const vids = querySelectorAllDeep(root, "video").filter((v) => !inSide(v));
     const canvases = querySelectorAllDeep(root, "canvas").filter((c) => {
       if (inSide(c)) return false;
-      if (c.closest && c.closest(".gm-style")) return false;
+      if (c.closest?.('.gm-style, [aria-label*="Map" i], .mapboxgl-map, .maplibregl-map')) return false;
       const r = getViewportRect(c);
       return c.width >= 120 && c.height >= 75 && r.width >= 100 && r.height >= 60;
     });
@@ -875,15 +885,20 @@ if (!window.__cautioContentInstalled) {
     }
   }
 
-  async function grabTrackFrameDataUrl(track, allowDarkFrame = false) {
+  async function grabTrackFrameDataUrl(track) {
     if (typeof ImageCapture === "undefined" || !track || track.readyState !== "live" || !track.enabled) {
       return "";
     }
     let bmp = null;
+    let expired = false;
     try {
       const ic = new ImageCapture(track);
       bmp = await Promise.race([
-        ic.grabFrame(),
+        ic.grabFrame().then(frame => {
+          if (!expired) return frame;
+          frame.close();
+          return null;
+        }),
         sleep(1200).then(() => null),
       ]);
       if (!bmp || bmp.width <= 0 || bmp.height <= 0) return "";
@@ -891,11 +906,12 @@ if (!window.__cautioContentInstalled) {
       c.width = bmp.width;
       c.height = bmp.height;
       c.getContext("2d", { willReadFrequently: true }).drawImage(bmp, 0, 0, c.width, c.height);
-      if (!allowDarkFrame && !isCanvasNonBlank(c)) return "";
+      if (!isCanvasNonBlank(c)) return "";
       return c.toDataURL("image/jpeg", 0.90);
     } catch {
       return "";
     } finally {
+      expired = true;
       try { if (bmp && typeof bmp.close === "function") bmp.close(); } catch {}
     }
   }
@@ -930,7 +946,7 @@ if (!window.__cautioContentInstalled) {
     };
   }
 
-  async function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null, allowDarkFrame = false, allowCrop = true) {
+  async function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null, allowCrop = true) {
     const sideEl = findVehicleStatusPanel();
     let scope = vidContainer || findRightWorkspaceContainer(sideEl) || document.body;
     let { tiles, mediaEls, connEls } = getTileContainerAndElements(scope);
@@ -951,18 +967,21 @@ if (!window.__cautioContentInstalled) {
       readyVideosFound: 0,
       liveTracksFound: 0,
       connectingBlocked: connEls.length,
+      unmatchedTiles: 0,
       blankFramesSkipped: 0,
       taintedBlocked: 0,
     };
 
     for (let idx = 0; idx < mediaEls.length; idx++) {
       const media = mediaEls[idx];
-      if (!media || !isElVisible(media)) continue;
+      if (!media || !media.isConnected) continue;
+      // Background players may provide a live track before the element has a box.
+      if (!isElVisible(media) && !(media.tagName === "VIDEO" && media.srcObject?.getVideoTracks?.().length)) continue;
 
       let hasVideoDims = true;
       let liveTrack = null;
       if (media.tagName === "VIDEO") {
-        if (media.paused && media.readyState >= 1) {
+        if (media.paused && !media.ended && (media.srcObject || media.currentSrc || media.src)) {
           try {
             media.muted = true;
             media.play().catch(() => {});
@@ -991,7 +1010,11 @@ if (!window.__cautioContentInstalled) {
       const fallback = fallbackTargets[idx] || fallbackTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
       const info = readTileLabel(tile, fallback, knownPlates);
       const key = `${info.plate}__${info.channel}`;
-      const tileRect = buildTileCropRect(media);
+      if (!fallbackTargets.some(t => t.plate === info.plate && t.channel === info.channel)) {
+        stats.unmatchedTiles++;
+        continue;
+      }
+      const tileRect = allowCrop ? buildTileCropRect(media) : null;
 
       let dataUrl = "";
       let tainted = false;
@@ -1002,7 +1025,7 @@ if (!window.__cautioContentInstalled) {
           c.width = media.tagName === "VIDEO" ? media.videoWidth : (media.tagName === "IMG" ? media.naturalWidth : media.width);
           c.height = media.tagName === "VIDEO" ? media.videoHeight : (media.tagName === "IMG" ? media.naturalHeight : media.height);
           c.getContext("2d", { willReadFrequently: true }).drawImage(media, 0, 0, c.width, c.height);
-          if (!allowDarkFrame && !isCanvasNonBlank(c)) {
+          if (!isCanvasNonBlank(c)) {
             blankCanvas = true;
           } else {
             dataUrl = c.toDataURL("image/jpeg", 0.90);
@@ -1013,18 +1036,18 @@ if (!window.__cautioContentInstalled) {
       }
 
       if (!dataUrl && liveTrack) {
-        dataUrl = await grabTrackFrameDataUrl(liveTrack, allowDarkFrame);
+        dataUrl = await grabTrackFrameDataUrl(liveTrack);
       }
 
       if (blankCanvas && !dataUrl) {
         stats.blankFramesSkipped++;
-        if (!allowDarkFrame) continue;
+        continue;
       }
       if (tainted && !dataUrl) {
         stats.taintedBlocked++;
       }
 
-      const canUseCrop = allowCrop && !!tileRect && (tainted || (blankCanvas && allowDarkFrame));
+      const canUseCrop = allowCrop && !!tileRect && tainted;
       if ((dataUrl && dataUrl.length > 500) || canUseCrop) {
         stats.activeNow++;
         const prev = capturedMap.get(key);
@@ -1443,8 +1466,10 @@ if (!window.__cautioContentInstalled) {
   function getSidePanelCrop(sideEl) {
     const rawSideBox = sideEl ? sideEl.getBoundingClientRect() : null;
     if (!rawSideBox || rawSideBox.width <= 120 || rawSideBox.width > 600) return null;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    // A never-activated tab can have a 0x0 viewport. The exported panel
+    // has its own layout and should not be clipped to the browser viewport.
+    const vw = Math.max(window.innerWidth, rawSideBox.right + 4);
+    const vh = Math.max(window.innerHeight, rawSideBox.bottom + 4);
     const contentBottom = findOfflineBottomAnchor(sideEl);
     const x = Math.max(0, Math.round(rawSideBox.left - 4));
     const y = Math.max(0, Math.round(rawSideBox.top - 4));
@@ -1498,6 +1523,11 @@ if (!window.__cautioContentInstalled) {
     try {
       card.scrollIntoView({ block: "center", inline: "nearest" });
       await sleep(40);
+      if (!btn.isConnected) {
+        const current = pickFromList(collectActiveCards(findVehicleStatusPanel()));
+        if (!current) return false;
+        btn = current.btn;
+      }
       btn.click();
       return true;
     } catch {
@@ -1565,8 +1595,7 @@ if (!window.__cautioContentInstalled) {
         expandRightVideoPane();
         expandedPane = true;
       }
-      const allowDark = Date.now() - startMs > 2800;
-      const stepStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowDark, allowCrop);
+      const stepStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowCrop);
       maxMediaFound = Math.max(maxMediaFound, stepStats.mediaFound);
       maxReadyVideos = Math.max(maxReadyVideos, stepStats.readyVideosFound);
       maxLiveTracks = Math.max(maxLiveTracks, stepStats.liveTracksFound);
@@ -1589,9 +1618,9 @@ if (!window.__cautioContentInstalled) {
       if (allReady) break;
     }
 
-    // One final read with allowDark=true before returning
+    // Read any frames that arrived at the deadline.
     const { vidPane } = findVideoGridContainer();
-    const finalStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, true, allowCrop);
+    const finalStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowCrop);
     maxMediaFound = Math.max(maxMediaFound, finalStats.mediaFound);
     maxReadyVideos = Math.max(maxReadyVideos, finalStats.readyVideosFound);
     maxLiveTracks = Math.max(maxLiveTracks, finalStats.liveTracksFound);
@@ -1626,6 +1655,7 @@ if (!window.__cautioContentInstalled) {
       readyVideosFound: maxReadyVideos,
       liveTracksFound: maxLiveTracks,
       connectingBlocked: lastConnectingBlocked,
+      unmatchedTiles: finalStats.unmatchedTiles,
       blankFramesSkipped: totalBlankSkipped,
       taintedBlocked: totalTaintedBlocked,
     };
@@ -1639,7 +1669,7 @@ if (!window.__cautioContentInstalled) {
 
   // captureVisibleTab requires switching away from Fleet Swipe. Render only the
   // Vehicle Status panel, with its current layout and colors, in the inactive tab.
-  async function renderOfflinePanel(panel) {
+  async function renderStatusPanel(panel) {
     const crop = getSidePanelCrop(panel);
     if (!crop || !panel.isConnected) throw new Error("Cautio Vehicle Status panel is unavailable. Retry capture.");
     const box = panel.getBoundingClientRect();
@@ -1780,7 +1810,7 @@ if (!window.__cautioContentInstalled) {
       try {
         const current = inspectVehiclePanelState(10);
         if (!current.ready) throw new Error("Cautio Vehicle Status is still loading. Retry capture.");
-        const panelPng = await renderOfflinePanel(current.sideEl);
+        const panelPng = await renderStatusPanel(current.sideEl);
         return { ok: true, mode: cleanMode, counts: current.counts, panelPng, targets: [] };
       } finally {
         restoreSnapshotLayout();
@@ -1879,7 +1909,9 @@ if (!window.__cautioContentInstalled) {
       highlightCapturedPills(sideEl, msg.payload?.frames || []);
       const scrollEl = findVehicleScrollContainer(sideEl);
       if (scrollEl) scrollEl.scrollTop = 0;
-      sendResponse({ ok: true, sideCrop: getSidePanelCrop(sideEl) });
+      renderStatusPanel(sideEl)
+        .then(panelPng => sendResponse({ ok: true, panelPng }))
+        .catch(() => sendResponse({ ok: false }));
       return true;
     }
     if (msg.type === "CAUTIO_SNAPSHOT_PREPARE") {
