@@ -318,7 +318,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.12";
+const REQUIRED_BRIDGE_VERSION = "1.8.19";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -2253,7 +2253,7 @@ function renderOfflineSnapshotBox() {
     btn.textContent = state.offlineSnapshotLoading ? "Capturing Status..." : "Capture Vehicle Status";
   }
   if (state.offlineSnapshotLoading) {
-    if (statusEl) statusEl.textContent = "⏳ Opening Cautio Vehicle Status panel to capture offline fleet list...";
+    if (statusEl) statusEl.textContent = "⏳ Capturing Vehicle Status in the background...";
     wrap?.classList.add("hidden");
     return;
   }
@@ -2769,7 +2769,7 @@ function renderSnapshotGrid() {
     return;
   }
   if (state.snapshotError) {
-    const isConnErr = /connecting|0\/\d+ camera/i.test(state.snapshotError);
+    const isConnErr = /\bconnecting\b/i.test(state.snapshotError);
     const prefix = isConnErr ? "Cannot save/post while cameras are still Connecting:" : "Snapshot View error:";
     grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:var(--red);"><strong>${prefix}</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
     const retryBtn = $("btn-retry-snap-inline");
@@ -4626,6 +4626,10 @@ function bindUI() {
     const attachChecked = $("chk-offline-attach-img") ? $("chk-offline-attach-img").checked : false;
     if (attachChecked && state.offlineSnapshotLoading) {
       toast("Capturing Vehicle Status screenshot — please wait a second...", "warn");
+      return;
+    }
+    if (attachChecked && state.offlineSnapshotError && !state.offlineSnapshot?.image_url) {
+      toast("Retry the Vehicle Status capture or uncheck the attachment to send text only.", "warn");
       return;
     }
     state.inFlightActions.add("offline_send");

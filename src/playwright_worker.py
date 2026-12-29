@@ -1084,22 +1084,24 @@ class PlaywrightWorker:
 
                 const hasVisibleStatusBlock = (tile) => {
                     if (!tile) return false;
-                    const leaves = Array.from(tile.querySelectorAll('*')).filter(el => el.children.length === 0 && !el.closest('button'));
-                    for (const el of leaves) {
-                        if (!isElVisible(el)) continue;
-                        const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+                    // Inspect direct text too, e.g. a status with a nested icon or animated dots.
+                    for (const el of [tile, ...tile.querySelectorAll("*")]) {
+                        if (el.closest("button") || !isElVisible(el)) continue;
+                        const txt = Array.from(el.childNodes)
+                            .filter(node => node.nodeType === Node.TEXT_NODE)
+                            .map(node => node.textContent).join(" ").trim();
                         if (/^(Connecting|Reconnecting|Buffering|Loading\\s*(?:stream|video)?|Stream\\s*(?:unavailable|offline|failed)|Failed\\s*to\\s*load|Unable\\s*to\\s*(?:load|connect)|Camera\\s*offline|Device\\s*offline)\\b/i.test(txt)) {
                             return true;
                         }
                     }
-                    const tileRect = tile.getBoundingClientRect ? tile.getBoundingClientRect() : null;
-                    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"], svg'));
-                    for (const sp of spinners) {
-                        if (sp.closest('button') || !isElVisible(sp)) continue;
-                        const r = sp.getBoundingClientRect ? sp.getBoundingClientRect() : null;
-                        if (!r || r.width < 18 || r.height < 18) continue;
-                        if (tileRect && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
-                        return true;
+                    // A camera badge or watermark SVG can remain visible throughout playback.
+                    const loader = '[class*="animate-spin"], [class*="spinner" i], [class~="loader" i], svg[class*="loader" i], [role="progressbar"], [aria-label*="loading" i]';
+                    for (const sp of tile.querySelectorAll(loader + ", svg")) {
+                        if (sp.closest("button") || !isElVisible(sp)) continue;
+                        if (!sp.matches(loader) && !sp.querySelector("animateTransform, animate") &&
+                                !/spin|load|rotat/i.test(getComputedStyle(sp).animationName)) continue;
+                        const r = sp.getBoundingClientRect();
+                        if (r.width >= 18 && r.height >= 18) return true;
                     }
                     return false;
                 };
@@ -1277,9 +1279,12 @@ class PlaywrightWorker:
                         const fresh = await scanAllActiveCards();
                         const opened = [];
                         for (const item of batchList) {
-                            const cardObj = fresh.find(c => normPlate(c.plate) === normPlate(item.plate));
+                            // A channel selection can replace the card or its controls.
+                            const matches = c => c.card.isConnected && normPlate(c.plate) === normPlate(item.plate);
+                            const cardObj = fresh.find(matches) || collectVisibleActive(findSideEl()).find(matches);
                             if (!cardObj) continue;
-                            const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === item.channel);
+                            const btn = Array.from(cardObj.card.querySelectorAll('button, span'))
+                                .find(p => (p.textContent || '').trim().toUpperCase() === item.channel);
                             if (btn && cardObj.card) {
                                 try {
                                     cardObj.card.scrollIntoView({ block: 'nearest' });
@@ -1471,8 +1476,8 @@ class PlaywrightWorker:
             if not ordered_frames:
                 return {
                     "ok": False,
-                    "reason": "cameras_still_connecting",
-                    "error": f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting.",
+                    "reason": "no_live_frames",
+                    "error": f"No live frames captured from {total_targets} camera(s). Check playback in Cautio Live Tracking and retry.",
                 }
 
             hi_crop = page.evaluate("""({ frames }) => {

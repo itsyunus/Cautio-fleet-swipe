@@ -1401,7 +1401,6 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
   let tab = null;
   try {
     updateJob({ progress: { phase: "opening", message: "Scanning Cautio AI quietly in background tab (no new window)...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
-    const isLiveMode = !["offline", "offline_list"].includes(String(mode || "live").toLowerCase());
     tab = await ensureCautioTab(targetUrl, cleanId, false);
     if (!tab || !tab.id) {
       return { ok: false, error: "Could not open ind-1.cautio.ai tab in Chrome." };
@@ -1429,9 +1428,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (!setup.ok) return setup;
 
     if (setup.mode === "offline" || setup.mode === "offline_list") {
-      const raw = await captureTabPngWithRetry(tab.id, callerTab);
-      const imgUrl = await cropDataUrlPng(raw, setup.sideCrop, "image/png", 0.95);
-      await sendTabMessage(tab.id, { type: "CAUTIO_SNAPSHOT_RESTORE" }).catch(() => {});
+      // Never activate Cautio or capture the user's foreground tab for offline reports.
+      const imgUrl = setup.panelPng;
+      if (!imgUrl?.startsWith("data:image/png;base64,")) {
+        return { ok: false, error: "Vehicle Status image unavailable. Refresh the Cautio tab and retry." };
+      }
       const capturedAt = new Date().toLocaleTimeString();
       return {
         ok: true,
@@ -1523,6 +1524,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       });
     }
 
+    let retryError = "";
     // Phase 2: Reopen any cameras that failed to load LAST (in pairs of 2, 16s patient wait each)
     while (retryLastQueue.length > 0 && !job?.cancelled && !job?.stopEarly) {
       batchNum++;
@@ -1549,6 +1551,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
           const k = `${fr.plate}__${fr.channel}`;
           if (!capturedMap.has(k)) capturedMap.set(k, fr);
         }
+        if (batchRes.opened?.length && !resolved.length) {
+          retryError = "The live cameras opened, but Chrome could not capture the frames. Keep Cautio Live Tracking visible and retry.";
+        }
+      } else {
+        retryError = batchRes?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
       }
       await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
     }
@@ -1578,8 +1585,8 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
       return {
         ok: false,
-        reason: "cameras_still_connecting",
-        error: `Blocked: 0/${totalTargets} camera(s) came online — all streams stayed Connecting.`,
+        reason: "no_live_frames",
+        error: retryError || `No live frames captured from ${totalTargets} camera(s). Check playback in Cautio Live Tracking and retry.`,
       };
     }
 

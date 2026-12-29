@@ -686,7 +686,7 @@ class CautioClient:
             return live_res
         if live_res and live_res.get("cancelled"):
             return live_res
-        if clean_mode in ("offline", "offline_list") or (live_res and live_res.get("reason") == "cameras_still_connecting"):
+        if clean_mode in ("offline", "offline_list") or (live_res and live_res.get("reason") in ("cameras_still_connecting", "no_live_frames")):
             return live_res if isinstance(live_res, dict) else {"ok": False, "error": "Status capture failed."}
 
         captured = []
