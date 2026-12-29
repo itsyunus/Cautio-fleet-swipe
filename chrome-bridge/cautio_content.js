@@ -855,7 +855,7 @@ if (!window.__cautioContentInstalled) {
 
   function isCanvasNonBlank(canvas) {
     try {
-      const ctx = canvas.getContext("2d");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return true;
       const w = canvas.width;
       const h = canvas.height;
@@ -890,7 +890,7 @@ if (!window.__cautioContentInstalled) {
       const c = document.createElement("canvas");
       c.width = bmp.width;
       c.height = bmp.height;
-      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      c.getContext("2d", { willReadFrequently: true }).drawImage(bmp, 0, 0, c.width, c.height);
       if (!allowDarkFrame && !isCanvasNonBlank(c)) return "";
       return c.toDataURL("image/jpeg", 0.90);
     } catch {
@@ -1001,7 +1001,7 @@ if (!window.__cautioContentInstalled) {
           const c = document.createElement("canvas");
           c.width = media.tagName === "VIDEO" ? media.videoWidth : (media.tagName === "IMG" ? media.naturalWidth : media.width);
           c.height = media.tagName === "VIDEO" ? media.videoHeight : (media.tagName === "IMG" ? media.naturalHeight : media.height);
-          c.getContext("2d").drawImage(media, 0, 0, c.width, c.height);
+          c.getContext("2d", { willReadFrequently: true }).drawImage(media, 0, 0, c.width, c.height);
           if (!allowDarkFrame && !isCanvasNonBlank(c)) {
             blankCanvas = true;
           } else {

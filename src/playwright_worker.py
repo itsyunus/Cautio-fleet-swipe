@@ -1197,7 +1197,7 @@ class PlaywrightWorker:
 
                 const isCanvasNonBlank = (canvas) => {
                     try {
-                        const ctx = canvas.getContext('2d');
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
                         if (!ctx) return true;
                         const w = canvas.width, h = canvas.height;
                         const xs = [0.2, 0.5, 0.8].map(f => Math.max(0, Math.min(w - 1, Math.floor(w * f))));
@@ -1367,7 +1367,7 @@ class PlaywrightWorker:
                         const c = document.createElement('canvas');
                         c.width = bmp.width;
                         c.height = bmp.height;
-                        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+                        c.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, c.width, c.height);
                         if (!allowDark && !isCanvasNonBlank(c)) return '';
                         return c.toDataURL('image/jpeg', 0.90);
                     } catch {
@@ -1523,7 +1523,7 @@ class PlaywrightWorker:
                                     const c = document.createElement('canvas');
                                     c.width = media.tagName === 'VIDEO' ? media.videoWidth : (media.tagName === 'IMG' ? media.naturalWidth : media.width);
                                     c.height = media.tagName === 'VIDEO' ? media.videoHeight : (media.tagName === 'IMG' ? media.naturalHeight : media.height);
-                                    c.getContext('2d').drawImage(media, 0, 0, c.width, c.height);
+                                    c.getContext('2d', { willReadFrequently: true }).drawImage(media, 0, 0, c.width, c.height);
                                     if (!allowDark && !isCanvasNonBlank(c)) blankCanvas = true;
                                     else dataUrl = c.toDataURL('image/jpeg', 0.90);
                                 } catch { tainted = true; }
