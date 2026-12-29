@@ -874,6 +874,147 @@ async function openCautioTab() {
   return { ok: true, connected: false, state: "opened" };
 }
 
+async function crmLoginWithCreds(empId = "", password = "", force = false) {
+  if (!force) {
+    const me = await crmFetch("/api/auth/me", "GET", null, 8000);
+    if (me.ok && me.data?.user) {
+      return { ok: true, status: "already_connected", connected: true, user: me.data.user };
+    }
+  }
+  const cleanId = String(empId || "").trim();
+  const cleanPass = String(password || "");
+  if (!cleanId || !cleanPass) {
+    return { ok: false, status: "missing_credentials", connected: false, error: "CRM credentials not saved." };
+  }
+  const res = await crmFetch("/api/auth/login", "POST", { empId: cleanId, password: cleanPass }, 15000);
+  if (!res.ok) {
+    return { ok: false, status: "failed", connected: false, error: res.data?.error || res.error || `CRM login failed (${res.status})` };
+  }
+  const me2 = await crmFetch("/api/auth/me", "GET", null, 8000);
+  if (me2.ok && me2.data?.user) {
+    return { ok: true, status: "logged_in", connected: true, user: me2.data.user };
+  }
+  return {
+    ok: Boolean(res.data?.user),
+    status: res.data?.user ? "logged_in" : "failed",
+    connected: Boolean(res.data?.user),
+    user: res.data?.user || null,
+    error: res.data?.error || "CRM login completed but session cookie was not persisted.",
+  };
+}
+
+async function cautioLoginWithCreds(username = "", password = "", force = false) {
+  if (!force) {
+    const cur = await getCautioStatus();
+    if (cur?.connected) {
+      return { ok: true, status: "already_connected", ...cur };
+    }
+  }
+  const u = String(username || "").trim();
+  const p = String(password || "");
+  if (!u || !p) {
+    return { ok: false, status: "missing_credentials", connected: false, error: "Cautio AI credentials not saved." };
+  }
+
+  let tab = await findCautioTab();
+  if (!tab) {
+    const authTabs = await chrome.tabs.query({ url: "https://auth.cautio.ai/*" }).catch(() => []);
+    tab = authTabs?.[0] || null;
+  }
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: `${CAUTIO_BASE}/login`, active: false });
+  } else {
+    const curUrl = tab.url || "";
+    if (!curUrl.includes("/login") && !curUrl.includes("auth.cautio.ai")) {
+      await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: `${CAUTIO_BASE}/login` }));
+    } else if (tab.discarded || tab.status === "unloaded") {
+      await chrome.tabs.reload(tab.id).catch(() => {});
+    }
+  }
+
+  const tabId = tab.id;
+  let clickedLoginAt = 0;
+  let submittedKeycloak = false;
+  const deadline = Date.now() + 28000;
+
+  while (Date.now() < deadline) {
+    const t = await waitForTabComplete(tabId, 8000);
+    if (!t) return { ok: false, status: "failed", connected: false, error: "Cautio tab was closed." };
+    const url = t.url || "";
+
+    if (url.startsWith(CAUTIO_BASE) && !url.includes("/login") && !url.includes("/auth")) {
+      const ready = await ensureCautioContentReady(tabId);
+      if (ready?.connected) {
+        return { ok: true, status: "logged_in", ...ready };
+      }
+    }
+
+    if (url.startsWith(`${CAUTIO_BASE}/login`) && (Date.now() - clickedLoginAt > 3500) && chrome.scripting?.executeScript) {
+      const clickRes = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          const btns = Array.from(document.querySelectorAll("button, a[role='button'], input[type='submit']"));
+          const match = btns.find((el) => /sign\s*in|log\s*in|continue/i.test((el.textContent || el.value || "").trim()))
+            || document.querySelector("button[type='submit'], button");
+          if (match) match.click();
+          return Boolean(match);
+        },
+      }).catch(() => null);
+      if (clickRes?.[0]?.result) clickedLoginAt = Date.now();
+    } else if (url.includes("auth.cautio.ai") && chrome.scripting?.executeScript) {
+      const kcState = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [u, p, submittedKeycloak],
+        func: (userVal, passVal, alreadySubmitted) => {
+          const errEl = document.querySelector(".alert-error, #input-error, .kc-feedback-text, .pf-m-error");
+          const errTxt = (errEl?.textContent || "").trim();
+          if (alreadySubmitted && errTxt) {
+            return { error: errTxt };
+          }
+          if (alreadySubmitted) return { waiting: true };
+          const userInput = document.querySelector("#username, input[name='username'], input[type='email']");
+          const passInput = document.querySelector("#password, input[name='password'], input[type='password']");
+          const submitBtn = document.querySelector("#kc-login, button[type='submit'], input[type='submit']");
+          if (!userInput || !passInput || !submitBtn) return { loading: true };
+          const setVal = (el, val) => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(el, val);
+            else el.value = val;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          setVal(userInput, userVal);
+          setVal(passInput, passVal);
+          submitBtn.click();
+          return { submitted: true };
+        },
+      }).catch(() => null);
+
+      const res = kcState?.[0]?.result;
+      if (res?.error) {
+        return { ok: false, status: "failed", connected: false, error: res.error };
+      }
+      if (res?.submitted) submittedKeycloak = true;
+    }
+
+    await sleep(650);
+  }
+
+  const finalSt = await getCautioStatus();
+  if (finalSt?.connected) return { ok: true, status: "logged_in", ...finalSt };
+  return { ok: false, status: "failed", connected: false, error: finalSt?.error || "Timed out waiting for Cautio AI login." };
+}
+
+async function autoLoginPlatforms(payload = {}) {
+  const crmCreds = payload?.crm || {};
+  const cautioCreds = payload?.cautio || {};
+  const [crmRes, cautioRes] = await Promise.all([
+    crmLoginWithCreds(crmCreds.empId, crmCreds.password, false).catch((err) => ({ ok: false, status: "failed", connected: false, error: err?.message || String(err) })),
+    cautioLoginWithCreds(cautioCreds.username, cautioCreds.password, false).catch((err) => ({ ok: false, status: "failed", connected: false, error: err?.message || String(err) })),
+  ]);
+  return { ok: true, crm: crmRes, cautio: cautioRes };
+}
+
 async function cautioBatch(calls) {
   const tab = await findCautioTab();
   if (!tab) {
@@ -1530,8 +1671,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         },
         crmFetch,
+        crmLoginWithCreds,
         getCautioStatus,
         openCautioTab,
+        cautioLoginWithCreds,
         cautioBatch,
         readCautioCounts,
         fetchImageDataUrl: fetchImageAsDataUrlInBg,
@@ -1561,6 +1704,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     crmFetch(msg.path, msg.method || "GET", msg.body ?? null)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, status: 0, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg.type === "AUTO_LOGIN_PLATFORMS") {
+    const doneKeepalive = beginSwKeepalive();
+    autoLoginPlatforms(msg.payload || {})
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }))
+      .finally(doneKeepalive);
     return true;
   }
   if (msg.type === "WA_STATUS") {

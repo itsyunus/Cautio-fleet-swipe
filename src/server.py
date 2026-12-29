@@ -268,12 +268,18 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(ConfigStore.auth_status(token))
 
         if path == "/api/templates":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             return self._send_json({"ok": True, "templates": ConfigStore.get_messages()})
 
         if path == "/api/mappings":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             return self._send_json({"ok": True, "clients": ConfigStore.get_clients()})
 
         if path == "/api/outbox":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             return self._send_json({"ok": True, "items": ConfigStore.get_outbox()})
 
         if path == "/api/connect/crm/status":
@@ -305,9 +311,13 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(cautio.list_organisations(q))
 
         if path == "/api/clients":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             return self._handle_get_clients()
 
         if path == "/api/client/overview":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             client_name = (qs.get("client") or [""])[0]
             if "alert_types" in qs:
                 tokens = [x.strip() for v in qs["alert_types"] for x in v.split(",") if x.strip()]
@@ -368,6 +378,14 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             if action == "verify":
                 status, payload = ConfigStore.auth_verify(body.get("code", ""))
                 return self._send_json(payload, status)
+            if action in ("credentials_get", "credentials_save", "credentials_resolve"):
+                if not ConfigStore.is_auth_configured() or not ConfigStore.verify_auth_token(token):
+                    return self._send_json({"ok": False, "auth_required": True, "error": "Sign in with your authenticator app first."}, 401)
+                if action == "credentials_get":
+                    return self._send_json(ConfigStore.get_credentials_masked())
+                if action == "credentials_resolve":
+                    return self._send_json({"ok": True, **ConfigStore.resolve_credentials()})
+                return self._send_json(ConfigStore.save_credentials(body))
             return self._send_json({"ok": False, "error": f"Unknown auth action: {action}"}, 400)
 
         if path == "/api/templates":
@@ -377,6 +395,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "templates": saved})
 
         if path == "/api/mappings":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required. Unlock with your authenticator app.", "auth_required": True}, 401)
             crm_name = (body.get("crm_name") or "").strip()
             if not crm_name:
                 return self._send_json({"ok": False, "error": "crm_name is required"}, 400)
@@ -391,8 +411,43 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "imported": imported, "total": total})
 
         if path == "/api/connect/crm/login":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             res = crm.login(body.get("empId", ""), body.get("password", ""))
             return self._send_json(res, 200 if res.get("ok") else 400)
+
+        if path == "/api/connect/auto-login":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
+            stored = ConfigStore.resolve_credentials()
+            body_crm = body.get("crm") if isinstance(body.get("crm"), dict) else {}
+            body_cautio = body.get("cautio") if isinstance(body.get("cautio"), dict) else {}
+            crm_id = str(body_crm.get("empId") or stored["crm"]["empId"] or "").strip()
+            crm_pw = str(body_crm.get("password") or stored["crm"]["password"] or "")
+            cautio_user = str(body_cautio.get("username") or stored["cautio"]["username"] or "").strip()
+            cautio_pw = str(body_cautio.get("password") or stored["cautio"]["password"] or "")
+
+            crm_st = crm.status()
+            hub_crm = {} if crm_st.get("connected") else bridge_hub.peer_status("crm")
+            if crm_st.get("connected") or hub_crm.get("connected"):
+                crm_res = {"ok": True, "status": "already_connected", "connected": True, "user": crm_st.get("user") or hub_crm.get("user")}
+            elif crm_id and crm_pw:
+                lres = crm.login(crm_id, crm_pw)
+                crm_res = {"ok": bool(lres.get("ok")), "status": "logged_in" if lres.get("ok") else "failed", "connected": bool(lres.get("ok")), "user": lres.get("user"), "error": lres.get("error")}
+            else:
+                crm_res = {"ok": False, "status": "missing_credentials", "connected": False, "error": "CRM credentials not saved."}
+
+            cautio_st = cautio.status()
+            if cautio_st.get("connected"):
+                cautio_res = {"ok": True, "status": "already_connected", "connected": True, **cautio_st}
+            else:
+                lres = cautio.open_login(cautio_user, cautio_pw, auto=True)
+                cautio_res = {
+                    "ok": bool(lres.get("connected")),
+                    "status": lres.get("status") or ("logged_in" if lres.get("connected") else (lres.get("state") or "failed")),
+                    **lres,
+                }
+            return self._send_json({"ok": True, "crm": crm_res, "cautio": cautio_res})
 
         if path == "/api/connect/crm/token":
             res = crm.set_token(body.get("token", ""))
@@ -434,6 +489,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": accepted})
 
         if path == "/api/connect/cautio/login":
+            if not self._is_auth_ok():
+                return self._send_json({"ok": False, "error": "Authentication required.", "auth_required": True}, 401)
             res = cautio.open_login(body.get("username", ""), body.get("password", ""))
             return self._send_json({"ok": bool(res.get("connected")), **res})
 

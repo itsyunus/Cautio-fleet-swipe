@@ -344,22 +344,29 @@ class PlaywrightWorker:
         except Exception as exc:
             return {"connected": False, "state": "error", "error": str(exc)}
 
-    def cautio_open_login(self, username: str = "", password: str = "") -> dict:
+    def cautio_open_login(self, username: str = "", password: str = "", auto: bool = False) -> dict:
+        st = self.cautio_status()
+        if st.get("connected"):
+            return {**st, "status": "already_connected"}
+        if auto and not (username and password):
+            return {"connected": False, "state": "missing_credentials", "error": "Cautio AI credentials not configured."}
         if not (username and password):
-            st = self.cautio_status()
-            if st.get("connected"):
-                return st
-        self._relaunch(headless=False)
+            self._relaunch(headless=False)
+        else:
+            self._ensure_context()
         page = self.get_cautio_page()
-        page.bring_to_front()
+        if not auto:
+            page.bring_to_front()
         page.goto(f"{ConfigStore.MONITORING_URL}/login", wait_until="domcontentloaded")
-        time.sleep(1.0)
+        time.sleep(0.8)
         if "ind-1.cautio.ai/login" in page.url:
             btn = page.locator("button:has-text('Sign in'), button:has-text('Login'), button[type='submit']").first
             if btn.count() > 0:
                 btn.click()
-                page.wait_for_load_state("domcontentloaded")
-                time.sleep(1.2)
+                for _ in range(16):
+                    if "auth.cautio.ai" in page.url or ("ind-1.cautio.ai" in page.url and "/login" not in page.url):
+                        break
+                    time.sleep(0.5)
 
         if "auth.cautio.ai" in page.url and username and password:
             user_input = page.locator("#username, input[name='username'], input[type='email']").first
@@ -371,13 +378,15 @@ class PlaywrightWorker:
                 if submit.count() > 0:
                     submit.click()
                     try:
-                        page.wait_for_url("**/fleet-live-monitoring/**", timeout=15000)
+                        page.wait_for_url("**/ind-1.cautio.ai/**", timeout=18000)
                     except Exception:
                         pass
 
         status = self.cautio_status()
-        if status.get("connected") and ConfigStore.HEADLESS:
-            self._relaunch(headless=True)
+        if status.get("connected"):
+            status["status"] = "logged_in"
+            if ConfigStore.HEADLESS and self._current_headless != ConfigStore.HEADLESS:
+                self._relaunch(headless=True)
         return status
 
     def cautio_api(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:

@@ -1099,15 +1099,10 @@ async function authFetch(action, payload = {}) {
 function syncAuthUI() {
   const unlocked = Boolean(state.auth?.unlocked);
   const configured = Boolean(state.auth?.configured);
+  document.body.classList.toggle("site-locked", !unlocked);
   document.body.classList.toggle("auth-unlocked", unlocked);
-  const unlockBtn = $("btn-auth-unlock");
   const lockBtn = $("btn-auth-lock");
   const resetBtn = $("btn-auth-reset");
-  const unlockLabel = $("label-auth-unlock");
-  if (unlockLabel) {
-    unlockLabel.textContent = configured ? "Unlock protected views" : "Set up Authenticator";
-  }
-  if (unlockBtn) unlockBtn.classList.toggle("hidden", unlocked);
   if (lockBtn) lockBtn.classList.toggle("hidden", !unlocked);
   if (resetBtn) resetBtn.classList.toggle("hidden", !(unlocked && configured));
 }
@@ -1170,9 +1165,9 @@ function applyAuthModalView(mode, targetLabel = "") {
     title.textContent = isRepair ? "Pair new Authenticator App" : "Set up Authenticator App";
     desc.textContent = isRepair
       ? "Scan the new QR code in your authenticator app and enter its 6-digit code to replace the old one."
-      : `Scan this QR code once in your authenticator app, then enter the 6-digit code to lock & unlock Mapping, Templates, Outbox, and Prompts${targetLabel ? ` (opening ${targetLabel})` : ""}.`;
+      : "Scan this QR code once in your authenticator app, then enter the 6-digit code to sign in to Fleet Swipe.";
     label.textContent = "6-digit code from your app";
-    submit.textContent = isRepair ? "Save & Unlock" : "Activate & Unlock";
+    submit.textContent = isRepair ? "Save & Unlock" : "Activate & Sign in";
     setupPanel?.classList.remove("hidden");
     switchResetBtn?.classList.add("hidden");
     regenBtn?.classList.toggle("hidden", isRepair);
@@ -1185,13 +1180,11 @@ function applyAuthModalView(mode, targetLabel = "") {
     setupPanel?.classList.add("hidden");
     switchResetBtn?.classList.add("hidden");
   } else {
-    eyebrow.textContent = "Protected access";
-    title.textContent = "Unlock protected views";
-    desc.textContent = targetLabel
-      ? `Enter the 6-digit code from your authenticator app to open ${targetLabel} (unlocks Mapping, Templates, Outbox, and Prompts for this session).`
-      : "Enter the 6-digit code from your authenticator app to unlock Mapping, Templates, Outbox, and Prompts for this session.";
+    eyebrow.textContent = "Authenticator sign-in";
+    title.textContent = "Sign in to Fleet Swipe";
+    desc.textContent = "Enter the 6-digit code from your authenticator app to sign in. CRM and Cautio AI will connect automatically (WhatsApp stays manual).";
     label.textContent = "6-digit authenticator code";
-    submit.textContent = "Unlock";
+    submit.textContent = "Sign in";
     setupPanel?.classList.add("hidden");
     switchResetBtn?.classList.toggle("hidden", !state.auth.configured);
   }
@@ -1248,17 +1241,169 @@ function lockProtectedViews(showToast = true) {
   state.auth.pendingAction = null;
   state.auth.resetActive = false;
   saveStoredAuthToken("");
+  state.clients = [];
+  state.activeClient = null;
+  state.overview = null;
+  state.connections = { crm: {}, cautio: {}, whatsapp: {} };
+  renderConnectionsUI();
+  if ($("crm-saved-creds")) $("crm-saved-creds").textContent = "";
+  if ($("cautio-saved-creds")) $("cautio-saved-creds").textContent = "";
+  if ($("inp-crm-pass")) $("inp-crm-pass").value = "";
+  if ($("inp-cautio-pass")) $("inp-cautio-pass").value = "";
+  if ($("inp-crm-token")) $("inp-crm-token").value = "";
+  if ($("client-list")) $("client-list").innerHTML = "";
   if ($("mappings-tbody")) $("mappings-tbody").innerHTML = "";
   if ($("templates-form")) $("templates-form").innerHTML = "";
   if ($("outbox-list")) $("outbox-list").innerHTML = "";
   if ($("prompts-library-list")) $("prompts-library-list").innerHTML = "";
-  $("modal-prompts")?.classList.add("hidden");
-  const activeTab = document.querySelector(".nav-tab.active")?.dataset?.tab;
-  if (PROTECTED_TABS.has(activeTab)) {
-    activateTab("deck", { skipAuth: true });
-  }
+  document.querySelectorAll(".modal-backdrop:not(#modal-auth)").forEach((m) => m.classList.add("hidden"));
+  activateTab("deck", { skipAuth: true });
   syncAuthUI();
-  if (showToast) toast("Protected views locked");
+  openAuthModal();
+  if (showToast) toast("Signed out & locked");
+}
+
+function renderSavedCredsUI(summary) {
+  const crmEl = $("crm-saved-creds");
+  const cautioEl = $("cautio-saved-creds");
+  if (crmEl) {
+    const c = summary?.crm || {};
+    crmEl.textContent = c.configured
+      ? `Auto-login saved: ${c.empId}${c.source === "env" ? " (.env)" : ""}`
+      : "Auto-login not saved yet";
+    if ($("inp-crm-empid") && !$("inp-crm-empid").value && c.empId) {
+      $("inp-crm-empid").value = c.empId;
+    }
+  }
+  if (cautioEl) {
+    const m = summary?.cautio || {};
+    cautioEl.textContent = m.configured
+      ? `Auto-login saved: ${m.username}${m.source === "env" ? " (.env)" : ""}`
+      : "Auto-login not saved yet";
+    if ($("inp-cautio-user") && !$("inp-cautio-user").value && m.username) {
+      $("inp-cautio-user").value = m.username;
+    }
+  }
+}
+
+async function loadSavedCredsSummary() {
+  if (!state.auth?.unlocked) return;
+  try {
+    const res = await authFetch("credentials_get");
+    renderSavedCredsUI(res);
+  } catch {}
+}
+
+async function saveAutoLoginCreds({ crm = null, cautio = null, silent = false } = {}) {
+  const payload = {};
+  if (crm) payload.crm = crm;
+  if (cautio) payload.cautio = cautio;
+  const res = await authFetch("credentials_save", payload);
+  renderSavedCredsUI(res);
+  if (!silent) toast("Auto-login credentials saved securely");
+  return res;
+}
+
+async function autoLoginPlatforms({ manualTrigger = false } = {}) {
+  if (!state.auth?.unlocked || state.auth?.autoLoginInFlight) return null;
+  state.auth.autoLoginInFlight = true;
+  const btn = $("btn-auto-login-now");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Signing in…";
+  }
+  try {
+    let result = null;
+    const useChromeBridge = state.chromeOnly && state.bridgeAvailable;
+
+    if (useChromeBridge) {
+      let resolved = { crm: {}, cautio: {} };
+      try {
+        resolved = await authFetch("credentials_resolve");
+      } catch {}
+      const crmConnected = Boolean(state.connections?.crm?.connected);
+      const cautioConnected = Boolean(state.connections?.cautio?.connected);
+      const hasCrmCreds = Boolean(resolved?.crm?.empId && resolved?.crm?.password);
+      const hasCautioCreds = Boolean(resolved?.cautio?.username && resolved?.cautio?.password);
+      if ((crmConnected && cautioConnected) && !manualTrigger) {
+        return { ok: true, crm: { ok: true, status: "already_connected" }, cautio: { ok: true, status: "already_connected" } };
+      }
+      if ((!crmConnected && !hasCrmCreds) && (!cautioConnected && !hasCautioCreds)) {
+        if (manualTrigger) toast("Save CRM / Cautio AI credentials in Connections first.", "warn");
+        return null;
+      }
+      result = await bridgeCall("CAUTIO_BRIDGE_AUTO_LOGIN", {
+        payload: { crm: resolved.crm || {}, cautio: resolved.cautio || {} },
+      }, 45000);
+    } else {
+      let resolved = {};
+      try {
+        const r = await authFetch("credentials_resolve");
+        if (r?.crm?.empId || r?.cautio?.username) {
+          resolved = { crm: r.crm, cautio: r.cautio };
+        }
+      } catch {}
+      result = await api("/api/connect/auto-login", {
+        method: "POST",
+        body: JSON.stringify(resolved),
+      });
+    }
+
+    if (result) {
+      const via = useChromeBridge ? "chrome-bridge" : "backend";
+      if (result.crm?.connected) {
+        state.connections.crm = { connected: true, user: result.crm.user || null, via };
+      }
+      if (result.cautio?.connected) {
+        state.connections.cautio = { connected: true, user: result.cautio.user || null, via };
+      }
+      renderConnectionsUI();
+      const parts = [];
+      let hasErr = false;
+      const fmt = (name, r) => {
+        if (!r) return;
+        if (r.status === "logged_in") parts.push(`${name} logged in`);
+        else if (r.status === "already_connected" && manualTrigger) parts.push(`${name} already signed in`);
+        else if (r.status === "missing_credentials" && manualTrigger) {
+          parts.push(`${name} needs saved credentials`);
+          hasErr = true;
+        } else if (r.ok === false && r.status !== "missing_credentials") {
+          parts.push(`${name}: ${r.error || "login failed"}`);
+          hasErr = true;
+        }
+      };
+      fmt("CRM", result.crm);
+      fmt("Cautio AI", result.cautio);
+      if (parts.length) {
+        toast(parts.join(" · "), hasErr ? "warn" : "ok");
+      } else if (manualTrigger) {
+        toast("CRM & Cautio AI already signed in");
+      }
+    }
+    return result;
+  } catch (err) {
+    if (manualTrigger) toast(err.message || "Auto-login failed", "err");
+    return null;
+  } finally {
+    state.auth.autoLoginInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Auto-login CRM & Cautio AI";
+    }
+  }
+}
+
+async function onSiteAuthenticated({ autoLogin = false } = {}) {
+  document.body.classList.remove("site-locked");
+  $("modal-auth")?.classList.add("hidden");
+  syncAuthUI();
+  await detectBridge();
+  await refreshHealth();
+  if (autoLogin) {
+    await autoLoginPlatforms({ manualTrigger: false });
+    await refreshHealth();
+  }
+  await Promise.all([refreshClients(), refreshOutboxCount(), loadSavedCredsSummary()]);
 }
 
 function activateTab(tab, { skipAuth = false } = {}) {
@@ -1286,10 +1431,12 @@ async function boot() {
   loadPersistedSentLedger();
   bindUI();
   _authInitPromise = initAuth();
-  await detectBridge();
-  await Promise.all([refreshHealth(), _authInitPromise]);
-  await refreshClients();
-  await refreshOutboxCount();
+  await _authInitPromise;
+  if (!state.auth.unlocked) {
+    await openAuthModal();
+    return;
+  }
+  await onSiteAuthenticated({ autoLogin: false });
 }
 
 async function refreshHealth() {
@@ -4189,15 +4336,21 @@ function bindUI() {
         state.auth.configured = true;
         state.auth.unlocked = true;
         state.auth.token = res.token || "";
+        const wasReset = Boolean(state.auth.resetActive);
         state.auth.resetActive = false;
         saveStoredAuthToken(state.auth.token);
-        syncAuthUI();
         const nextAction = state.auth.pendingAction;
         state.auth.pendingAction = null;
         state.auth.pendingLabel = "";
         $("modal-auth").classList.add("hidden");
-        toast(action === "setup_verify" ? "Authenticator paired & protected views unlocked" : "Protected views unlocked");
-        if (typeof nextAction === "function") nextAction();
+        document.body.classList.remove("site-locked");
+        syncAuthUI();
+        toast(action === "setup_verify" ? (wasReset ? "Authenticator re-paired & unlocked" : "Authenticator paired & signed in") : "Signed in");
+        if (typeof nextAction === "function") {
+          nextAction();
+        } else if (!wasReset) {
+          onSiteAuthenticated({ autoLogin: true }).catch(() => {});
+        }
       }
     } catch (err) {
       setAuthError(err.message || "Verification failed.");
@@ -4805,6 +4958,29 @@ function bindUI() {
   }
 
   // Connections actions
+  $("btn-auto-login-now")?.addEventListener("click", async () => {
+    await autoLoginPlatforms({ manualTrigger: true });
+    await refreshHealth();
+    await refreshClients();
+  });
+  $("btn-crm-save-creds")?.addEventListener("click", async () => {
+    const empId = ($("inp-crm-empid")?.value || "").trim();
+    const password = $("inp-crm-pass")?.value || "";
+    if (!empId) return toast("Enter CRM Employee ID first", "err");
+    try {
+      await saveAutoLoginCreds({ crm: { empId, password } });
+      if ($("inp-crm-pass")) $("inp-crm-pass").value = "";
+    } catch (e) { toast(e.message, "err"); }
+  });
+  $("btn-cautio-save-creds")?.addEventListener("click", async () => {
+    const username = ($("inp-cautio-user")?.value || "").trim();
+    const password = $("inp-cautio-pass")?.value || "";
+    if (!username) return toast("Enter Cautio AI username/email first", "err");
+    try {
+      await saveAutoLoginCreds({ cautio: { username, password } });
+      if ($("inp-cautio-pass")) $("inp-cautio-pass").value = "";
+    } catch (e) { toast(e.message, "err"); }
+  });
   $("btn-crm-token").onclick = async () => {
     try {
       await api("/api/connect/crm/token", {
@@ -4818,11 +4994,25 @@ function bindUI() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("btn-crm-login").onclick = async () => {
+    let empId = ($("inp-crm-empid").value || "").trim();
+    let password = $("inp-crm-pass").value || "";
+    const typedPass = password;
+    if (!empId || !password) {
+      try {
+        const resCreds = await authFetch("credentials_resolve");
+        if (!empId) empId = resCreds?.crm?.empId || "";
+        if (!password) password = resCreds?.crm?.password || "";
+      } catch {}
+    }
     try {
       await api("/api/connect/crm/login", {
         method: "POST",
-        body: JSON.stringify({ empId: $("inp-crm-empid").value, password: $("inp-crm-pass").value }),
+        body: JSON.stringify({ empId, password }),
       });
+      if ($("chk-save-crm-creds")?.checked && empId && typedPass) {
+        await saveAutoLoginCreds({ crm: { empId, password: typedPass }, silent: true }).catch(() => {});
+      }
+      if ($("inp-crm-pass")) $("inp-crm-pass").value = "";
       toast("CRM connected!");
       await refreshHealth();
       await refreshClients();
@@ -4836,11 +5026,27 @@ function bindUI() {
     } catch (e) { toast(e.message, "err"); }
   };
   $("btn-cautio-login").onclick = async () => {
+    let username = ($("inp-cautio-user").value || "").trim();
+    let password = $("inp-cautio-pass").value || "";
+    if (!username || !password) {
+      try {
+        const resCreds = await authFetch("credentials_resolve");
+        if (!username) username = resCreds?.cautio?.username || "";
+        if (!password) password = resCreds?.cautio?.password || "";
+      } catch {}
+    }
     try {
       const res = await api("/api/connect/cautio/login", {
         method: "POST",
-        body: JSON.stringify({ username: $("inp-cautio-user").value, password: $("inp-cautio-pass").value }),
+        body: JSON.stringify({ username, password }),
       });
+      if ($("chk-save-cautio-creds")?.checked && $("inp-cautio-user").value.trim() && $("inp-cautio-pass").value) {
+        await saveAutoLoginCreds({
+          cautio: { username: $("inp-cautio-user").value.trim(), password: $("inp-cautio-pass").value },
+          silent: true,
+        }).catch(() => {});
+        $("inp-cautio-pass").value = "";
+      }
       toast(res.connected ? "Cautio AI authenticated!" : "Opened Cautio AI browser window — finish login there, then click Check.");
       await refreshHealth();
     } catch (e) { toast(e.message, "err"); }
@@ -5205,6 +5411,7 @@ function bindUI() {
           (e.shiftKey ? items.at(-1) : items[0])?.focus();
         }
       } else if (key === "Escape" && !e.repeat) {
+        if (modal.id === "modal-auth" && document.body.classList.contains("site-locked")) return;
         const close = modal.querySelector("#btn-wa-confirm-cancel, [data-close]");
         if (close) { e.preventDefault(); close.click(); }
       }

@@ -444,6 +444,7 @@ class ConfigStore:
             "reset_expires": 0,
             "signing_key": "",
             "token_version": 1,
+            "encrypted_creds": None,
             "created_at": "",
             "updated_at": "",
         }
@@ -456,6 +457,130 @@ class ConfigStore:
     @classmethod
     def _save_auth_state(cls, state: dict):
         _save_json(cls._auth_path, state)
+        try:
+            os.chmod(cls._auth_path, 0o600)
+        except OSError:
+            pass
+
+    @classmethod
+    def _cred_aes_key(cls, signing_key: str) -> bytes:
+        return hashlib.sha256(f"cautio-creds:{signing_key}".encode("utf-8")).digest()
+
+    @classmethod
+    def _encrypt_credentials(cls, creds: dict, signing_key: str) -> dict | None:
+        if not signing_key:
+            return None
+        raw = json.dumps(creds, ensure_ascii=False).encode("utf-8")
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            iv = os.urandom(12)
+            ct = AESGCM(cls._cred_aes_key(signing_key)).encrypt(iv, raw, None)
+            return {
+                "alg": "aes-256-gcm",
+                "iv": base64.b64encode(iv).decode("ascii"),
+                "data": base64.b64encode(ct).decode("ascii"),
+            }
+        except Exception:
+            return {"alg": "plain", "data": base64.b64encode(raw).decode("ascii")}
+
+    @classmethod
+    def _decrypt_credentials(cls, state: dict) -> dict:
+        empty = {"crm": {"empId": "", "password": ""}, "cautio": {"username": "", "password": ""}}
+        enc = state.get("encrypted_creds")
+        if not isinstance(enc, dict) or not enc.get("data"):
+            return empty
+        try:
+            if enc.get("alg") == "aes-256-gcm":
+                signing_key = state.get("signing_key") or ""
+                if not signing_key:
+                    return empty
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                iv = base64.b64decode(enc["iv"])
+                ct = base64.b64decode(enc["data"])
+                raw = AESGCM(cls._cred_aes_key(signing_key)).decrypt(iv, ct, None)
+            else:
+                raw = base64.b64decode(enc["data"])
+            parsed = json.loads(raw.decode("utf-8")) or {}
+            return {
+                "crm": {
+                    "empId": str((parsed.get("crm") or {}).get("empId") or "").strip(),
+                    "password": str((parsed.get("crm") or {}).get("password") or ""),
+                },
+                "cautio": {
+                    "username": str((parsed.get("cautio") or {}).get("username") or "").strip(),
+                    "password": str((parsed.get("cautio") or {}).get("password") or ""),
+                },
+            }
+        except Exception:
+            return empty
+
+    @classmethod
+    def resolve_credentials(cls) -> dict:
+        with cls._lock:
+            state = cls._load_auth_state()
+            saved = cls._decrypt_credentials(state)
+            crm_id = saved["crm"]["empId"] or (cls.CRM_EMP_ID or "").strip()
+            crm_pass = saved["crm"]["password"] or (cls.CRM_PASSWORD or "")
+            cautio_user = saved["cautio"]["username"] or (cls.MONITORING_USERNAME or "").strip()
+            cautio_pass = saved["cautio"]["password"] or (cls.MONITORING_PASSWORD or "")
+            return {
+                "crm": {
+                    "empId": crm_id,
+                    "password": crm_pass,
+                    "source": "saved" if (saved["crm"]["empId"] and saved["crm"]["password"]) else ("env" if (cls.CRM_EMP_ID and cls.CRM_PASSWORD) else "none"),
+                },
+                "cautio": {
+                    "username": cautio_user,
+                    "password": cautio_pass,
+                    "source": "saved" if (saved["cautio"]["username"] and saved["cautio"]["password"]) else ("env" if (cls.MONITORING_USERNAME and cls.MONITORING_PASSWORD) else "none"),
+                },
+            }
+
+    @classmethod
+    def get_credentials_masked(cls) -> dict:
+        resolved = cls.resolve_credentials()
+        return {
+            "ok": True,
+            "crm": {
+                "configured": bool(resolved["crm"]["empId"] and resolved["crm"]["password"]),
+                "empId": resolved["crm"]["empId"],
+                "source": resolved["crm"]["source"],
+            },
+            "cautio": {
+                "configured": bool(resolved["cautio"]["username"] and resolved["cautio"]["password"]),
+                "username": resolved["cautio"]["username"],
+                "source": resolved["cautio"]["source"],
+            },
+        }
+
+    @classmethod
+    def save_credentials(cls, payload: dict) -> dict:
+        with cls._lock:
+            state = cls._load_auth_state()
+            if not state.get("signing_key"):
+                state["signing_key"] = secrets.token_hex(32)
+            cur = cls._decrypt_credentials(state)
+            nxt = {"crm": dict(cur["crm"]), "cautio": dict(cur["cautio"])}
+            if payload.get("clearCrm"):
+                nxt["crm"] = {"empId": "", "password": ""}
+            elif isinstance(payload.get("crm"), dict):
+                c = payload["crm"]
+                if "empId" in c and c["empId"] is not None:
+                    nxt["crm"]["empId"] = str(c["empId"]).strip()
+                if c.get("password"):
+                    nxt["crm"]["password"] = str(c["password"])
+            if payload.get("clearCautio"):
+                nxt["cautio"] = {"username": "", "password": ""}
+            elif isinstance(payload.get("cautio"), dict):
+                m = payload["cautio"]
+                if "username" in m and m["username"] is not None:
+                    nxt["cautio"]["username"] = str(m["username"]).strip()
+                if m.get("password"):
+                    nxt["cautio"]["password"] = str(m["password"])
+            state["encrypted_creds"] = cls._encrypt_credentials(nxt, state["signing_key"])
+            state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            cls._save_auth_state(state)
+            return cls.get_credentials_masked()
 
     @staticmethod
     def _generate_totp_secret() -> str:

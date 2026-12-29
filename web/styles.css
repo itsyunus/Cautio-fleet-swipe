@@ -479,11 +479,13 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
 .prompt-item-actions { justify-content:flex-end }
 .alert-box,.key-warning { border-radius:12px; padding:12px 14px; color:var(--amber); background:var(--amber-bg); font-size:13px; margin-bottom:14px }
 .alert-box.connected { color:var(--green); background:var(--success-bg) }
-.auth-lock-glyph { width:15px; height:15px; color:var(--amber); flex:none }
-#tool-sheet button .auth-lock-glyph { width:15px; height:15px; color:var(--amber); margin-left:auto }
-#tool-sheet .tool-right { margin-left:auto; display:inline-flex; align-items:center; gap:6px }
-#tool-sheet .tool-right .auth-lock-glyph,#tool-sheet .tool-right .badge { margin-left:0 }
-body.auth-unlocked .auth-lock-glyph { display:none !important }
+body.site-locked > :is(.topbar,.workspace,.subpage) { display:none !important }
+body.site-locked #modal-auth { background:var(--bg); backdrop-filter:none }
+body.site-locked .site-lock-hide { display:none !important }
+.auth-site-logo { display:none; align-items:center; gap:9px; margin-bottom:10px }
+body.site-locked .auth-site-logo { display:flex }
+.auth-site-name { font-size:19px; font-weight:700; letter-spacing:-.04em }
+.conn-save-chk { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; font-weight:500; color:var(--secondary); cursor:pointer }
 .auth-modal-body { display:grid; gap:14px }
 .auth-setup-panel { display:grid; gap:10px }
 .auth-qr-card { display:grid; place-items:center; gap:10px; padding:16px; border-radius:14px; background:var(--surface-2); border:1px solid var(--border); text-align:center }

@@ -243,10 +243,10 @@ class CautioClient:
         except Exception as exc:
             return {"connected": False, "state": "error", "error": str(exc)}
 
-    def open_login(self, username: str = "", password: str = "") -> dict:
-        u = username or ConfigStore.MONITORING_USERNAME
-        p = password or ConfigStore.MONITORING_PASSWORD
-        return worker.submit(lambda w: w.cautio_open_login(u, p), timeout=45.0)
+    def open_login(self, username: str = "", password: str = "", auto: bool = False) -> dict:
+        u = (username or ConfigStore.MONITORING_USERNAME or "").strip()
+        p = password or ConfigStore.MONITORING_PASSWORD or ""
+        return worker.submit(lambda w: w.cautio_open_login(u, p, auto=auto), timeout=50.0)
 
     def list_organisations(self, query: str = "") -> dict:
         params = {"include_descendants": "true", "limit": 1000, "page": 1}

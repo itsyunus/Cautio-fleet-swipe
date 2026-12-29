@@ -99,6 +99,73 @@ function verifyToken(authState, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function deriveCredKey(authState) {
+  const envPart = process.env.BLOB_READ_WRITE_TOKEN || "";
+  return crypto.createHash("sha256").update(`${envPart}:${authState.signingKey}`).digest();
+}
+
+function encryptCredentials(credsObj, authState) {
+  const key = deriveCredKey(authState);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plain = JSON.stringify(credsObj || {});
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    data: enc.toString("base64"),
+  };
+}
+
+function decryptCredentials(authState) {
+  const empty = { crm: { empId: "", password: "" }, cautio: { username: "", password: "" } };
+  const enc = authState?.encryptedCreds;
+  if (!enc || !enc.iv || !enc.tag || !enc.data || !authState?.signingKey) return empty;
+  try {
+    const key = deriveCredKey(authState);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(enc.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(enc.tag, "base64"));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(enc.data, "base64")),
+      decipher.final(),
+    ]).toString("utf8");
+    const parsed = JSON.parse(dec) || {};
+    return {
+      crm: {
+        empId: String(parsed?.crm?.empId || "").trim(),
+        password: String(parsed?.crm?.password || ""),
+      },
+      cautio: {
+        username: String(parsed?.cautio?.username || "").trim(),
+        password: String(parsed?.cautio?.password || ""),
+      },
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function maskCredentials(creds) {
+  const crmId = String(creds?.crm?.empId || "").trim();
+  const crmPass = String(creds?.crm?.password || "");
+  const cautioUser = String(creds?.cautio?.username || "").trim();
+  const cautioPass = String(creds?.cautio?.password || "");
+  return {
+    crm: {
+      configured: Boolean(crmId && crmPass),
+      empId: crmId,
+      source: crmId && crmPass ? "saved" : "none",
+    },
+    cautio: {
+      configured: Boolean(cautioUser && cautioPass),
+      username: cautioUser,
+      source: cautioUser && cautioPass ? "saved" : "none",
+    },
+  };
+}
+
 function defaultAuthState() {
   return {
     configured: false,
@@ -107,6 +174,7 @@ function defaultAuthState() {
     resetExpires: 0,
     signingKey: "",
     tokenVersion: 1,
+    encryptedCreds: null,
     fails: 0,
     lockedUntil: 0,
     createdAt: "",
@@ -268,6 +336,7 @@ export default async function handler(req, res) {
           error: "Invalid 6-digit code. Check your authenticator app and system clock.",
         });
       }
+      const existingCreds = decryptCredentials(authState);
       authState.secret = authState.pendingSecret;
       authState.pendingSecret = "";
       authState.resetExpires = 0;
@@ -275,6 +344,10 @@ export default async function handler(req, res) {
       authState.fails = 0;
       authState.lockedUntil = 0;
       if (!authState.signingKey) authState.signingKey = crypto.randomBytes(32).toString("hex");
+      // Re-encrypt existing creds if signingKey was just created
+      if (existingCreds.crm.empId || existingCreds.cautio.username) {
+        authState.encryptedCreds = encryptCredentials(existingCreds, authState);
+      }
       authState.tokenVersion = Number(authState.tokenVersion || 0) + 1;
       if (!authState.createdAt) authState.createdAt = new Date().toISOString();
       authState.updatedAt = new Date().toISOString();
@@ -312,6 +385,39 @@ export default async function handler(req, res) {
         unlocked: true,
         token: sessionToken,
       });
+    }
+
+    if (action === "credentials_get" || action === "credentials_save" || action === "credentials_resolve") {
+      if (!verifyToken(authState, token)) {
+        return res.status(401).json({ ok: false, auth_required: true, error: "Sign in with your authenticator app first." });
+      }
+      if (action === "credentials_get") {
+        return res.status(200).json({ ok: true, ...maskCredentials(decryptCredentials(authState)) });
+      }
+      if (action === "credentials_resolve") {
+        return res.status(200).json({ ok: true, ...decryptCredentials(authState) });
+      }
+      const cur = decryptCredentials(authState);
+      const next = {
+        crm: { ...cur.crm },
+        cautio: { ...cur.cautio },
+      };
+      if (body.clearCrm) {
+        next.crm = { empId: "", password: "" };
+      } else if (body.crm && typeof body.crm === "object") {
+        if (body.crm.empId !== undefined) next.crm.empId = String(body.crm.empId || "").trim();
+        if (body.crm.password) next.crm.password = String(body.crm.password);
+      }
+      if (body.clearCautio) {
+        next.cautio = { username: "", password: "" };
+      } else if (body.cautio && typeof body.cautio === "object") {
+        if (body.cautio.username !== undefined) next.cautio.username = String(body.cautio.username || "").trim();
+        if (body.cautio.password) next.cautio.password = String(body.cautio.password);
+      }
+      authState.encryptedCreds = encryptCredentials(next, authState);
+      authState.updatedAt = new Date().toISOString();
+      await writeAuthState(authState);
+      return res.status(200).json({ ok: true, ...maskCredentials(next) });
     }
 
     return res.status(400).json({ ok: false, error: `Unknown auth action: ${action}` });

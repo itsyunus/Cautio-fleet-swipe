@@ -136,6 +136,8 @@
       forward({ type: "WA_ANALYSE" });
     } else if (event.data.type === "CAUTIO_BRIDGE_FETCH_IMAGE") {
       forward({ type: "FETCH_IMAGE_DATA_URL", url: event.data.url });
+    } else if (event.data.type === "CAUTIO_BRIDGE_AUTO_LOGIN") {
+      forward({ type: "AUTO_LOGIN_PLATFORMS", payload: event.data.payload || {} });
     }
   };
 

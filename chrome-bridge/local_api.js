@@ -696,7 +696,19 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     return { ok: true, source: "chrome-bridge", slot: norm.slot, clients: enriched };
   }
 
+  if (m === "POST" && path === "/api/connect/crm/login") {
+    return helpers.crmLoginWithCreds ? helpers.crmLoginWithCreds(body?.empId || "", body?.password || "", true) : { ok: false, error: "Reload Chrome Bridge extension" };
+  }
+
+  if (m === "POST" && path === "/api/connect/crm/logout") {
+    const r = await helpers.crmFetch("/api/auth/logout", "POST", {});
+    return { ok: Boolean(r?.ok), ...(r?.data || {}) };
+  }
+
   if (m === "POST" && path === "/api/connect/cautio/login") {
+    if ((body?.username && body?.password) && helpers.cautioLoginWithCreds) {
+      return helpers.cautioLoginWithCreds(body.username, body.password, true);
+    }
     return helpers.openCautioTab();
   }
 
