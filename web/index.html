@@ -137,6 +137,10 @@
                   title="All Client Prompts (Misaligned, Blurred, Blocked, Combos, Calls &amp; Queries)">
                   <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg> Prompts
                 </button>
+                <button id="btn-msg-composer" aria-label="CC and Support formatter" class="btn btn-ghost btn-sm"
+                  title="Format CC Sign-in / Sign-out (Incident Reporting) &amp; Support Group Messages (Shortcut: L)">
+                  <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-edit"/></svg> CC &amp; Support <kbd>L</kbd>
+                </button>
                 <button id="show-keys" type="button" class="btn"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg> Keyboard shortcuts <kbd>?</kbd></button>
                 <button id="btn-connections" class="btn btn-ghost btn-sm">
                   <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-signal"/></svg> Connections
@@ -280,6 +284,7 @@
           <div class="quick-links">
             <button id="find-client" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-search"/></svg>Find client <kbd>/</kbd></button>
             <button id="home-prompts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-prompt"/></svg>Message prompts <kbd>P</kbd></button>
+            <button id="home-composer" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-edit"/></svg>CC &amp; Support <kbd>L</kbd></button>
             <button id="home-shortcuts" type="button"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-key"/></svg>Keyboard shortcuts <kbd>?</kbd></button>
           </div>
         </div>
@@ -1253,6 +1258,197 @@
   </div>
 
   <datalist id="client-vehicle-datalist"></datalist>
+  <datalist id="comp-clients-datalist"></datalist>
+  <datalist id="comp-tag-datalist">
+    <option value="SHARED"></option>
+    <option value="NOT SHARED"></option>
+    <option value="PENDING"></option>
+    <option value=""></option>
+  </datalist>
+  <datalist id="comp-safe-datalist">
+    <option value="Nil"></option>
+    <option value="Yes"></option>
+    <option value="No"></option>
+  </datalist>
+
+  <!-- MODAL: CC & SUPPORT MESSAGE FORMATTER -->
+  <div id="modal-composer" class="modal-backdrop hidden">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow">WhatsApp message builder</div>
+          <h3>CC Login / Logout &amp; Support Formatter</h3>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+          <button type="button" id="comp-btn-pull-context" class="btn btn-ghost btn-sm"
+            title="Auto-fill Client, Vehicle, Issue &amp; Time from currently open Fleet Swipe client/alert">
+            ↓ Pull active client/alert
+          </button>
+          <button class="btn btn-icon close-modal" data-close="modal-composer" aria-label="Close">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-body comp-modal-body">
+        <div class="comp-top-bar">
+          <div class="segmented" role="group" aria-label="Message type">
+            <button type="button" class="seg-btn active" data-compmode="logout">CC Logout / Incident</button>
+            <button type="button" class="seg-btn" data-compmode="login">CC Login</button>
+            <button type="button" class="seg-btn" data-compmode="support">Support Group</button>
+          </div>
+          <label class="conn-save-chk" title="Wrap headings and labels in *asterisks* for WhatsApp bold formatting">
+            <input id="comp-bold-toggle" type="checkbox" checked />
+            <span>WhatsApp <strong>*bold*</strong> formatting</span>
+          </label>
+        </div>
+
+        <div class="comp-grid">
+          <!-- LEFT COLUMN: STRUCTURED FORM -->
+          <div class="comp-form-col">
+            <!-- CC Login / Logout shared Name -->
+            <div id="comp-section-cc" class="comp-card">
+              <div class="field">
+                <label for="comp-cc-name">Your Name (Command Center)</label>
+                <input id="comp-cc-name" class="input input-sm" type="text" placeholder="e.g. Yunus" />
+              </div>
+
+              <div id="comp-section-logout-fields" class="comp-subblock">
+                <div class="comp-row-between">
+                  <div>
+                    <span class="eyebrow">Footages fetched?</span>
+                    <div class="segmented" style="margin-top:4px;">
+                      <button type="button" class="seg-btn active" data-compfoot="no">No footages (Nil)</button>
+                      <button type="button" class="seg-btn" data-compfoot="yes">Yes, footages fetched</button>
+                    </div>
+                  </div>
+                  <button type="button" id="comp-btn-reset-nil" class="btn btn-ghost btn-sm">Reset all to Nil</button>
+                </div>
+
+                <div id="comp-footages-wrap" class="comp-subblock hidden">
+                  <div id="comp-incidents-list" class="comp-incidents-list"></div>
+                  <button type="button" id="comp-btn-add-incident" class="btn btn-ghost btn-sm">+ Add Footage / Incident</button>
+                </div>
+
+                <div class="comp-safety-grid">
+                  <div class="field">
+                    <label for="comp-safe-vehicle">4. Vehicle Safe</label>
+                    <input id="comp-safe-vehicle" class="input input-sm" list="comp-safe-datalist" type="text" value="Nil" />
+                  </div>
+                  <div class="field">
+                    <label for="comp-safe-driver">5. Driver Safe</label>
+                    <input id="comp-safe-driver" class="input input-sm" list="comp-safe-datalist" type="text" value="Nil" />
+                  </div>
+                  <div class="field">
+                    <label for="comp-safe-passenger">6. Passenger Safe</label>
+                    <input id="comp-safe-passenger" class="input input-sm" list="comp-safe-datalist" type="text" value="Nil" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Support Group Escalation Form -->
+            <div id="comp-section-support" class="comp-card hidden">
+              <div class="field">
+                <label>Support Format Preset</label>
+                <div class="chip-row">
+                  <button type="button" class="tmpl-chip active" data-suppreset="device">Device / Rebooting</button>
+                  <button type="button" class="tmpl-chip" data-suppreset="offline_parking">Offline / Parking</button>
+                  <button type="button" class="tmpl-chip" data-suppreset="missing_footage_labeled">Missing Footage (Labeled)</button>
+                  <button type="button" class="tmpl-chip" data-suppreset="missing_footage_compact">Missing Footage (Compact)</button>
+                </div>
+              </div>
+
+              <div class="form-grid" style="gap:12px;">
+                <div class="field">
+                  <label for="comp-sup-client">Client Name</label>
+                  <input id="comp-sup-client" class="input input-sm" list="comp-clients-datalist" type="text" placeholder="e.g. Kuehne Nagel" />
+                </div>
+                <div class="field">
+                  <label for="comp-sup-vehicle">Vehicle No.</label>
+                  <input id="comp-sup-vehicle" class="input input-sm" list="client-vehicle-datalist" type="text" placeholder="e.g. KA51AM6019" />
+                </div>
+                <div id="comp-sup-incident-field" class="field field-full hidden">
+                  <label for="comp-sup-incident">Incident</label>
+                  <input id="comp-sup-incident" class="input input-sm" type="text" placeholder="e.g. The vehicle crashed into the roadside barrier." />
+                </div>
+                <div id="comp-sup-inctime-field" class="field field-full hidden">
+                  <label for="comp-sup-inctime">Footage / Incident Time</label>
+                  <input id="comp-sup-inctime" class="input input-sm" type="text" placeholder="e.g. 02:58 AM to 03:02 AM or 29/12/2026(01:30 AM to 01:50 AM) slots not there." />
+                </div>
+                <div class="field field-full">
+                  <label id="comp-sup-issue-lbl" for="comp-sup-issue">Issue / Device problem</label>
+                  <input id="comp-sup-issue" class="input input-sm" type="text" placeholder="e.g. Device getting rebooting" />
+                </div>
+                <div class="field field-full">
+                  <label id="comp-sup-loc-lbl" for="comp-sup-loc">Availability / Location note</label>
+                  <input id="comp-sup-loc" class="input input-sm" type="text" placeholder="e.g. Tomorrow Vehicle will be available at Mumbai location (Bhiwandi)" />
+                </div>
+                <div id="comp-sup-map-field" class="field field-full hidden">
+                  <label for="comp-sup-map">Google Maps Link (optional)</label>
+                  <input id="comp-sup-map" class="input input-sm" type="text" placeholder="https://maps.app.goo.gl/..." />
+                </div>
+                <div id="comp-sup-timings-field" class="field field-full hidden">
+                  <label id="comp-sup-timings-lbl" for="comp-sup-timings">Location &amp; Time Window</label>
+                  <input id="comp-sup-timings" class="input input-sm" type="text" placeholder="e.g. Bangalore TR mill from 09:00 AM to 07:00 PM" />
+                </div>
+                <div class="field">
+                  <label id="comp-sup-contact-lbl" for="comp-sup-contact">Contact number</label>
+                  <input id="comp-sup-contact" class="input input-sm" type="text" placeholder="e.g. 8867548797" />
+                </div>
+                <div class="field">
+                  <label for="comp-sup-closing">Closing phrase</label>
+                  <input id="comp-sup-closing" class="input input-sm" type="text" value="- kindly look into this." />
+                </div>
+                <div class="field field-full">
+                  <label for="comp-sup-mentions">Tag / @Mentions</label>
+                  <div id="comp-mention-chips" class="chip-row" style="margin-bottom:4px;">
+                    <button type="button" class="chip active" data-mention="@Anup Cautio Ground Ops">@Anup Cautio Ground Ops</button>
+                    <button type="button" class="chip active" data-mention="@Kiran A Ops">@Kiran A Ops</button>
+                    <button type="button" class="chip" data-mention="@Cautio - Ayush Pratap">@Cautio - Ayush Pratap</button>
+                  </div>
+                  <input id="comp-sup-mentions" class="input input-sm" type="text" value="@Anup Cautio Ground Ops @Kiran A Ops" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: LIVE PREVIEW, COPY, SEND & LOG -->
+          <div class="comp-preview-col">
+            <div class="comp-card">
+              <div class="label-row">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <label for="comp-preview-output">Formatted Message Preview</label>
+                  <span id="comp-preview-edited-tag" class="tag tag-amber hidden">Edited</span>
+                </div>
+                <button type="button" id="comp-btn-regenerate" class="link-btn">Reset to form</button>
+              </div>
+              <textarea id="comp-preview-output" class="input textarea comp-preview-textarea" rows="13"></textarea>
+              <div class="panel-actions" style="margin-top:8px;">
+                <button type="button" id="comp-btn-copy" class="btn btn-primary">Copy Message</button>
+                <button type="button" id="comp-btn-save-log" class="btn btn-ghost">Save to Log</button>
+              </div>
+
+              <div class="comp-wa-send-box">
+                <label for="comp-wa-target" class="text-xs muted">Optional: Send directly via WhatsApp (group name or invite link)</label>
+                <div style="display:flex;gap:8px;margin-top:4px;">
+                  <input id="comp-wa-target" class="input input-sm" type="text" placeholder="Exact group name or https://chat.whatsapp.com/..." />
+                  <button type="button" id="comp-btn-send-wa" class="btn btn-ghost btn-sm">Send WA</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="comp-card">
+              <div class="label-row">
+                <span class="eyebrow">Recent Message Log</span>
+                <button type="button" id="comp-btn-clear-history" class="link-btn">Clear</button>
+              </div>
+              <p id="comp-history-empty" class="muted text-xs">Copied, saved, or sent messages appear here for quick reuse.</p>
+              <div id="comp-history-list" class="comp-history-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- MODAL: WHATSAPP CONFIRMATION -->
   <div id="modal-wa-confirm" class="modal-backdrop hidden">
@@ -1354,6 +1550,7 @@
     <p>Capture screenshot if available <kbd>S</kbd></p>
     <p>Review CRM before saving <kbd>D</kbd></p>
     <p>Open prompts <kbd>P</kbd></p>
+    <p>CC &amp; Support formatter <kbd>L</kbd></p>
     <h3>Snapshots and confirmation</h3>
     <p>Snapshot View / return to alerts <kbd>X</kbd></p>
     <p>Camera channel <kbd>1–5</kbd></p>
@@ -1393,6 +1590,9 @@
       <button type="button" class="btn btn-ghost" id="open-break-manager">
         <svg class="glyph" aria-hidden="true"><use href="#fs-coffee"/></svg> Open Break Manager
       </button>
+      <button type="button" class="btn btn-ghost" id="open-msg-composer">
+        <svg class="glyph" aria-hidden="true"><use href="#fs-edit"/></svg> CC Login / Logout &amp; Support
+      </button>
       <a class="link-btn" id="break-dashboard" href="https://cautio-crm-workforce.vercel.app/dashboard" target="_blank" rel="noopener noreferrer">Open CRM dashboard ↗</a>
     </div>
     <div class="work-dialog-actions">
@@ -1419,6 +1619,7 @@
   <script src="/static/break-manager.js"></script>
   <script src="/static/employees.js"></script>
   <script src="/static/admin.js"></script>
+  <script src="/static/composer.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/breaks.js"></script>
 </body>

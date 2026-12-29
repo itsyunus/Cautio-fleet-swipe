@@ -452,6 +452,7 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
   box-shadow:var(--floating-shadow);
 }
 .modal-lg { max-width:1020px }
+.modal-xl { max-width:1160px }
 .modal-sm { max-width:560px }
 .modal-head { padding:20px 24px; border-bottom:1px solid var(--border); flex-wrap:nowrap }
 .modal-head .eyebrow { color:var(--accent); font-size:13px; font-weight:600; margin-bottom:4px }
@@ -477,6 +478,22 @@ button[data-key-hint]:not(:disabled)::after { content:attr(data-key-hint) }
 .prompt-item-card { background:var(--bg); padding:14px; border-radius:14px }
 .prompt-item-preview { white-space:pre-wrap; color:var(--secondary); font-size:14px; max-width:65ch }
 .prompt-item-actions { justify-content:flex-end }
+.comp-modal-body { display:flex; flex-direction:column; gap:14px }
+.comp-top-bar,.comp-row-between,.comp-incident-head,.comp-history-meta { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+.comp-grid { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr); gap:18px; align-items:start }
+.comp-form-col,.comp-preview-col,.comp-subblock,.comp-incidents-list,.comp-history-list { display:flex; flex-direction:column; gap:12px; min-width:0 }
+.comp-card { display:flex; flex-direction:column; gap:12px; padding:16px; border-radius:16px; border:1px solid var(--border); background:var(--surface-2) }
+.comp-incident-row,.comp-history-card { display:flex; flex-direction:column; gap:8px; padding:12px; border-radius:12px; border:1px solid var(--border); background:var(--surface) }
+.comp-incident-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+.comp-inc-issue-wrap { grid-column:1/-1 }
+.comp-safety-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+.comp-preview-textarea { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:13px; line-height:1.5; min-height:260px }
+.comp-wa-send-box { border-top:1px solid var(--border); padding-top:10px; margin-top:4px }
+.comp-history-list { max-height:210px; overflow:auto }
+.comp-history-pre { max-height:130px; margin:0; font-size:11.5px }
+@media (max-width:920px) {
+  .comp-grid,.comp-incident-grid,.comp-safety-grid { grid-template-columns:1fr }
+}
 .alert-box,.key-warning { border-radius:12px; padding:12px 14px; color:var(--amber); background:var(--amber-bg); font-size:13px; margin-bottom:14px }
 .alert-box.connected { color:var(--green); background:var(--success-bg) }
 body.site-locked > :is(.topbar,.workspace,.subpage) { display:none !important }

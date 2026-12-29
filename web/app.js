@@ -97,6 +97,7 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const breakManager = createBreakManager();
 const fleetAdmin = createFleetAdmin();
+const messageComposer = typeof FleetMessageComposer !== "undefined" ? FleetMessageComposer.createController() : null;
 
 const PROMPT_CATALOG = [
   // ---- CAMERA MISALIGNED ----
@@ -692,15 +693,16 @@ function reportWaTrace(payload) {
   } catch {}
 }
 
-async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "" }) {
+async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "", whatsapp_group = "", whatsapp_link = "" }) {
   const cleanMessage = ensureBoldTeamMention(message);
   const reqId = String(request_id || makeWaRequestId(action));
   const effMediaSig = media_sig || String((images || [])[0] || "");
   const useChromeWa = await shouldUseChromeWaBridge();
   if (useChromeWa) {
     const t0 = Date.now();
-    const groupName = state.overview?.mapping?.whatsapp_group || "";
-    const groupLink = state.overview?.mapping?.whatsapp_link || "";
+    const hasOverrideTarget = Boolean(whatsapp_group || whatsapp_link);
+    const groupName = hasOverrideTarget ? String(whatsapp_group || "") : (state.overview?.mapping?.whatsapp_group || "");
+    const groupLink = hasOverrideTarget ? String(whatsapp_link || "") : (state.overview?.mapping?.whatsapp_link || "");
     const dataUrls = [];
     if (action !== "confirm") {
       for (const u of images || []) {
@@ -783,6 +785,8 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       kind,
       action,
       expected_title,
+      ...(whatsapp_group ? { whatsapp_group } : {}),
+      ...(whatsapp_link ? { whatsapp_link } : {}),
     }),
   });
 }
@@ -794,6 +798,7 @@ function shouldStageBeforeSend() {
 function openWaConfirmModal(postParams, stageRes, onCompleted) {
   $("modal-misalign").classList.add("hidden");
   $("modal-prompts")?.classList.add("hidden");
+  $("modal-composer")?.classList.add("hidden");
   state.pendingWaConfirm = { postParams, stageRes, onCompleted };
   const targetName = stageRes.resolved_title || state.overview?.mapping?.whatsapp_group || postParams.client;
   const statusEl = $("wa-confirm-status");
@@ -895,6 +900,32 @@ async function executeWithConfirmFlow(postParams, onCompleted) {
     state.waConfirmInFlight = false;
   }
 }
+
+window.sendComposerWhatsApp = async ({ target, text }) => {
+  const cleanTarget = String(target || "").trim();
+  const isLink = /^https?:\/\/|chat\.whatsapp\.com/i.test(cleanTarget);
+  const groupName = isLink ? "" : cleanTarget;
+  const groupLink = isLink ? cleanTarget : "";
+  return await executeWithConfirmFlow(
+    {
+      client: groupName || "CC & Support",
+      alert_id: null,
+      message: text,
+      images: [],
+      kind: "cc_support_message",
+      expected_title: groupName,
+      whatsapp_group: groupName,
+      whatsapp_link: groupLink,
+    },
+    (res) => {
+      if (res?.dry_run) {
+        toast(`Dry-run prepared message for ${cleanTarget}`, "ok");
+      } else {
+        toast(`Message sent to ${cleanTarget}`, "ok");
+      }
+    }
+  );
+};
 
 async function flushWhatsAppQueue(items) {
   if (!items.length) return { ok: true, dry_run: state.settings.dry_run, sent: 0 };
@@ -1491,6 +1522,7 @@ async function refreshHealth() {
     renderTopControls();
     syncAlertFilterControls();
     renderConnectionsUI();
+    messageComposer?.refreshUser();
   } catch (e) {
     toast(e.message, "err");
   }
@@ -4545,6 +4577,7 @@ function bindUI() {
     $("client-search").select();
   }
   $("find-client").onclick = focusClientSearch;
+  $("home-composer").onclick = () => messageComposer?.open();
   $("home-prompts").onclick = () => $("btn-quick-prompts").click();
   $("home-shortcuts").onclick = () => $("show-keys").click();
   $("open-first").onclick = () => $("client-list").querySelector(".client-item")?.click();
@@ -4949,6 +4982,19 @@ function bindUI() {
   // Quick Sheet Prompts Library modal & Templates search/filter
   if ($("btn-quick-prompts")) {
     $("btn-quick-prompts").onclick = () => openPromptsModal();
+  }
+  messageComposer?.bind();
+  $("modal-composer")?.querySelectorAll("[data-close]").forEach((el) => {
+    el.addEventListener("click", () => $("modal-composer")?.classList.add("hidden"));
+  });
+  if ($("btn-msg-composer")) {
+    $("btn-msg-composer").onclick = () => messageComposer?.open();
+  }
+  if ($("open-msg-composer")) {
+    $("open-msg-composer").onclick = () => {
+      $("break-panel")?.close();
+      messageComposer?.open("logout");
+    };
   }
   if ($("prompts-search")) {
     $("prompts-search").oninput = (e) => {
@@ -5582,8 +5628,16 @@ function bindUI() {
       if (key === "Escape") { setQueueOpen(false); $("queue-toggle").focus(); }
       return;
     }
+    if (!$("modal-composer")?.classList.contains("hidden")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        $("modal-composer").classList.add("hidden");
+      }
+      return;
+    }
     if (row || focused.closest("video, audio, .sidebar, .topbar, #alert-types, #delivery-settings, #delivery-toggle, #queue-toggle, #sidebar-toggle")) return;
     if (key === "p") { e.preventDefault(); $("btn-quick-prompts").click(); return; }
+    if (key === "l" || key === "L") { e.preventDefault(); messageComposer?.open(); return; }
     if (!visible($("stage-active"))) return;
     if (key === "d") {
       e.preventDefault();

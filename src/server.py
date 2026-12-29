@@ -905,8 +905,9 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
         dry_run = bool(settings.get("dry_run", True))
         client_name = body.get("client", "")
         mapping = ConfigStore.find_client_mapping(client_name) or {}
-        group_name = body.get("whatsapp_group") or mapping.get("whatsapp_group") or ""
-        group_link = body.get("whatsapp_link") or mapping.get("whatsapp_link") or ""
+        has_target_override = bool(body.get("whatsapp_group") or body.get("whatsapp_link"))
+        group_name = body.get("whatsapp_group") or ("" if has_target_override else (mapping.get("whatsapp_group") or ""))
+        group_link = body.get("whatsapp_link") or ("" if has_target_override else (mapping.get("whatsapp_link") or ""))
         action = (body.get("action") or "send").strip()
 
         res = whatsapp.send(
