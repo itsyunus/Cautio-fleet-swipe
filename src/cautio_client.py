@@ -686,60 +686,139 @@ class CautioClient:
             return live_res
         if live_res and live_res.get("cancelled"):
             return live_res
-        if clean_mode in ("offline", "offline_list") or (live_res and live_res.get("reason") == "cameras_still_connecting"):
+        if clean_mode in ("offline", "offline_list"):
             return live_res if isinstance(live_res, dict) else {"ok": False, "error": "Status capture failed."}
 
+        if not vehicles:
+            status_res = self.get_org_live_status(clean_id)
+            if status_res.get("ok"):
+                vehicles = status_res.get("vehicles") or []
+
+        def _norm_snap_key(val: str) -> str:
+            return "".join(ch for ch in str(val or "").upper() if ch.isalnum())
+
+        def _chan_group(name: str) -> str:
+            n = _norm_snap_key(name)
+            if any(k in n for k in ("ADAS", "FRONT", "ROAD")):
+                return "FRONT"
+            if any(k in n for k in ("DMS", "DRIVER")):
+                return "DRIVER"
+            if any(k in n for k in ("PASSENGER", "CABIN", "INTERNAL", "INTERIOR")):
+                return "PASSENGER"
+            if any(k in n for k in ("REAR", "BACK", "EXTERNAL", "EXTERIOR")):
+                return "REAR"
+            return n
+
+        preferred_ch = (channel or "ADAS").strip().upper()
+        wanted_group = _chan_group(preferred_ch)
+        wanted_norm = _norm_snap_key(preferred_ch)
         captured = []
 
         cap_limit = 9999 if (max_vehicles is None or int(max_vehicles) <= 0) else int(max_vehicles)
-        for veh in vehicles[:cap_limit]:
+        active_vehicles = [v for v in vehicles if v.get("state") in (1, 2)] or vehicles
+        for veh in active_vehicles[:cap_limit]:
             plate = veh.get("plate_number", "Vehicle")
+            all_chans = []
             for dev in veh.get("devices") or []:
                 dev_id = dev.get("id")
                 if not dev_id:
                     continue
-                channels = dev.get("channels") or [{"index": 1, "name": "Ch 1"}, {"index": 2, "name": "Ch 2"}]
-                for ch in channels:
-                    ch_idx = ch.get("index", 1)
-                    ch_name = ch.get("name", f"Ch {ch_idx}")
-                    res = worker.submit(
-                        lambda w: w.cautio_api(
-                            "POST",
-                            f"/v2/organisations/{clean_id}/devices/{dev_id}/snapshot",
-                            params={"channel_id": ch_idx, "num_shots": 1, "resolution": 2, "quality": 1, "purpose": "snapshot"},
-                        ),
-                        timeout=25.0,
-                    )
-                    if res.get("ok"):
-                        body = res.get("data") or {}
-                        payload = body.get("data") if isinstance(body.get("data"), dict) else body
-                        img_url = payload.get("image_url") or payload.get("url") or ""
-                        b64 = payload.get("image") or payload.get("base64") or ""
-                        if img_url:
-                            web_u, local_p = cache_remote_image(img_url, subdir=f"snapshots/{clean_id}")
+                for ch in (dev.get("channels") or []):
+                    if ch.get("enabled", True) is False or ch.get("index") is None:
+                        continue
+                    all_chans.append({
+                        "dev_id": dev_id,
+                        "index": ch.get("index"),
+                        "name": str(ch.get("name") or f"Ch {ch.get('index')}").strip(),
+                    })
+            if not all_chans:
+                continue
+
+            if preferred_ch in ("ALL", "ALL_CAMERAS", "ALL CAMERAS"):
+                matched_chans = all_chans
+            else:
+                exact = [
+                    c for c in all_chans
+                    if _norm_snap_key(c["name"]) == wanted_norm or _norm_snap_key(f"CH{c['index']}") == wanted_norm
+                ]
+                if len(exact) == 1:
+                    matched_chans = exact
+                elif len(exact) > 1:
+                    matched_chans = []
+                else:
+                    by_grp = [c for c in all_chans if _chan_group(c["name"]) == wanted_group]
+                    if len(by_grp) == 1:
+                        matched_chans = by_grp
+                    elif len(by_grp) == 0 and len(all_chans) == 1:
+                        matched_chans = all_chans
+                    else:
+                        matched_chans = []
+
+            for ch in matched_chans:
+                dev_id = ch["dev_id"]
+                ch_idx = ch["index"]
+                ch_name = ch["name"]
+                res = worker.submit(
+                    lambda w, did=dev_id, cidx=ch_idx: w.cautio_api(
+                        "POST",
+                        f"/v2/organisations/{clean_id}/devices/{did}/snapshot",
+                        params={"channel_id": cidx, "num_shots": 1, "resolution": 2, "quality": 1, "purpose": "snapshot"},
+                    ),
+                    timeout=25.0,
+                )
+                if res.get("ok"):
+                    body = res.get("data") or {}
+                    payload = body.get("data") if isinstance(body.get("data"), dict) else body
+                    imgs_arr = payload.get("images") if isinstance(payload.get("images"), list) else []
+                    img_url = payload.get("image_url") or payload.get("url") or payload.get("snapshot_url") or (imgs_arr[0] if imgs_arr else "") or ""
+                    b64 = payload.get("image") or payload.get("base64") or ""
+                    if img_url:
+                        web_u, local_p = cache_remote_image(img_url, subdir=f"snapshots/{clean_id}")
+                        if local_p:
                             captured.append({
+                                "id": f"feed_{len(captured) + 1}_{plate}_{ch_name}",
                                 "vehicle_number": plate,
                                 "channel": ch_name,
                                 "image_url": web_u,
                                 "local_path": local_p,
                                 "captured_at": time.strftime("%H:%M:%S"),
                             })
-                        elif b64:
-                            raw = base64.b64decode(b64.split(",")[-1])
-                            fname = f"{plate}_{ch_idx}_{int(time.time())}.jpg"
-                            fpath = os.path.join(snap_dir, fname)
-                            with open(fpath, "wb") as f:
-                                f.write(raw)
-                            captured.append({
-                                "vehicle_number": plate,
-                                "channel": ch_name,
-                                "image_url": f"/cache/snapshots/{clean_id}/{fname}",
-                                "local_path": fpath,
-                                "captured_at": time.strftime("%H:%M:%S"),
-                            })
+                    elif b64:
+                        raw = base64.b64decode(b64.split(",")[-1])
+                        fname = f"{plate}_{ch_idx}_{int(time.time())}.jpg"
+                        fpath = os.path.join(snap_dir, fname)
+                        with open(fpath, "wb") as f:
+                            f.write(raw)
+                        captured.append({
+                            "id": f"feed_{len(captured) + 1}_{plate}_{ch_name}",
+                            "vehicle_number": plate,
+                            "channel": ch_name,
+                            "image_url": f"/cache/snapshots/{clean_id}/{fname}",
+                            "local_path": fpath,
+                            "captured_at": time.strftime("%H:%M:%S"),
+                        })
 
         if captured:
-            return {"ok": True, "source": "snapshot_api", "items": captured}
+            from src.playwright_worker import build_cautio_composite_png
+            full_file = f"snapshot_view_api_{int(time.time())}.png"
+            full_path = os.path.join(snap_dir, full_file)
+            build_cautio_composite_png(None, captured, None, preferred_ch, full_path)
+            return {
+                "ok": True,
+                "source": "snapshot_api",
+                "composite": {
+                    "mode": "live",
+                    "image_url": f"/cache/snapshots/{clean_id}/{full_file}",
+                    "local_path": full_path,
+                    "captured_at": time.strftime("%H:%M:%S"),
+                    "loaded_count": len(captured),
+                    "total_opened": len(captured),
+                    "attempted_count": len(captured),
+                    "has_connecting": False,
+                    "channel": preferred_ch,
+                },
+                "items": captured,
+            }
 
         return live_res if isinstance(live_res, dict) else {"ok": False, "error": "Snapshot capture failed."}
 

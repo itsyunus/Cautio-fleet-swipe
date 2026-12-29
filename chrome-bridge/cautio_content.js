@@ -269,10 +269,64 @@ if (!window.__cautioContentInstalled) {
       }
       for (const el of node.querySelectorAll("*")) {
         if (el.shadowRoot) visit(el.shadowRoot);
+        if (el.tagName === "IFRAME") {
+          try {
+            if (el.contentDocument) visit(el.contentDocument);
+          } catch {}
+        }
       }
     };
     visit(root || document);
     return out;
+  }
+
+  function getViewportRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function") {
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    }
+    const r = el.getBoundingClientRect();
+    let dx = 0;
+    let dy = 0;
+    try {
+      let curDoc = el.ownerDocument;
+      while (curDoc && curDoc !== document && curDoc.defaultView?.frameElement) {
+        const fr = curDoc.defaultView.frameElement.getBoundingClientRect();
+        dx += fr.left;
+        dy += fr.top;
+        curDoc = curDoc.defaultView.frameElement.ownerDocument;
+      }
+    } catch {}
+    return {
+      left: r.left + dx,
+      top: r.top + dy,
+      right: r.right + dx,
+      bottom: r.bottom + dy,
+      width: r.width,
+      height: r.height,
+    };
+  }
+
+  function getPlayableMediaInRoot(root, sideEl = null) {
+    if (!root) return [];
+    const inSide = (el) => {
+      if (!sideEl) return false;
+      try { return sideEl.contains(el); } catch { return false; }
+    };
+    const vids = querySelectorAllDeep(root, "video").filter((v) => !inSide(v));
+    const canvases = querySelectorAllDeep(root, "canvas").filter((c) => {
+      if (inSide(c)) return false;
+      if (c.closest && c.closest(".gm-style")) return false;
+      const r = getViewportRect(c);
+      return c.width >= 120 && c.height >= 75 && r.width >= 100 && r.height >= 60;
+    });
+    const media = [...vids, ...canvases];
+    if (media.length > 0) return media;
+    return querySelectorAllDeep(root, 'img[src^="blob:"]').filter((img) => {
+      if (inSide(img)) return false;
+      if (img.closest && img.closest(".gm-style")) return false;
+      const r = getViewportRect(img);
+      return img.complete && img.naturalWidth >= 160 && img.naturalHeight >= 90 && r.width >= 100 && r.height >= 60;
+    });
   }
 
   function findClearVideosButton() {
@@ -281,11 +335,11 @@ if (!window.__cautioContentInstalled) {
   }
 
   function findVideoGridContainer() {
+    const sideEl = findVehicleStatusPanel();
     const clearBtn = findClearVideosButton();
     if (!clearBtn) {
-      const sideEl = findVehicleStatusPanel();
       const rightEl = findRightWorkspaceContainer(sideEl);
-      if (rightEl && querySelectorAllDeep(rightEl, "video").length > 0) {
+      if (rightEl && getPlayableMediaInRoot(rightEl, sideEl).length > 0) {
         return { clearBtn: null, vidPane: rightEl };
       }
       return { clearBtn: null, vidPane: null };
@@ -293,18 +347,22 @@ if (!window.__cautioContentInstalled) {
     let el = clearBtn.parentElement;
     for (let depth = 0; depth < 6 && el && el !== document.body; depth++) {
       const parent = el.parentElement;
-      if (querySelectorAllDeep(el, "video").length > 0) {
+      if (getPlayableMediaInRoot(el, sideEl).length > 0) {
         return { clearBtn, vidPane: el };
       }
       if (!parent || parent === document.body) break;
       const pTxt = parent.innerText || "";
       if (/Vehicle Status/i.test(pTxt) || parent.querySelector(".gm-style, canvas[aria-label*='Map' i]")) {
-        if (querySelectorAllDeep(el, "video").length === 0 && querySelectorAllDeep(parent, "video").length > 0) {
+        if (getPlayableMediaInRoot(el, sideEl).length === 0 && getPlayableMediaInRoot(parent, sideEl).length > 0) {
           return { clearBtn, vidPane: parent };
         }
-        return { clearBtn, vidPane: el };
+        break;
       }
       el = parent;
+    }
+    const rightEl = findRightWorkspaceContainer(sideEl);
+    if (rightEl && getPlayableMediaInRoot(rightEl, sideEl).length > 0) {
+      return { clearBtn, vidPane: rightEl };
     }
     return { clearBtn, vidPane: clearBtn.parentElement };
   }
@@ -537,6 +595,27 @@ if (!window.__cautioContentInstalled) {
     window.dispatchEvent(new Event("resize"));
   }
 
+  function extractCardPlate(cardText) {
+    const lines = String(cardText || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (const rawLine of lines) {
+      if (CAM_PILL_RE.test(rawLine)) continue;
+      if (/^(In-trip|Idle(?:\s+since)?|Idling|Stopped(?:\s+since)?|Offline(?:\s+since)?|Network\s+Unavailable)\b/i.test(rawLine)) continue;
+      if (/^\d+(?:\.\d+)?\s*km\/h/i.test(rawLine) || /^\d+\s*[smhd]\s*ago$/i.test(rawLine)) continue;
+      const cleaned = rawLine.replace(/\s+(In-trip|Idle\b|Stopped\b|Offline\b|Running\b).*$/i, "").trim();
+      if (!cleaned) continue;
+      if (/^[A-Z]{2}\s+\d{1,2}\s+[A-Z]{1,3}\s+\d{1,4}$/i.test(cleaned)) {
+        return cleaned.replace(/\s+/g, " ");
+      }
+      const firstTok = cleaned.split(/\s+/)[0];
+      if (firstTok && normalizePlate(firstTok).length >= 5) return firstTok;
+      if (normalizePlate(cleaned).length >= 4) return cleaned.slice(0, 24);
+    }
+    return ((cardText || "").split("\n").find(Boolean) || "").trim().split(/\s+/)[0] || "Vehicle";
+  }
+
   function collectActiveCards(sideEl) {
     if (!sideEl) return [];
     const pills = Array.from(sideEl.querySelectorAll("button, span")).filter((b) =>
@@ -574,7 +653,7 @@ if (!window.__cautioContentInstalled) {
       );
       if (!cardPills.length) continue;
 
-      const plate = ((t || "").split("\n").find(Boolean) || "").trim().split(/\s+/)[0] || "Vehicle";
+      const plate = extractCardPlate(t);
       cards.push({ card, plate, isRunning, pills: cardPills });
     }
 
@@ -585,36 +664,47 @@ if (!window.__cautioContentInstalled) {
 
   function isElVisible(el) {
     if (!el || !el.isConnected) return false;
-    const st = getComputedStyle(el);
+    const win = el.ownerDocument?.defaultView || window;
+    const st = win.getComputedStyle(el);
     if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.05) return false;
-    const r = el.getBoundingClientRect();
+    const r = getViewportRect(el);
     return r.width > 0 && r.height > 0;
   }
 
   function findSingleTileRoot(mediaEl, vidContainer) {
+    const sideEl = findVehicleStatusPanel();
+    const mRect = getViewportRect(mediaEl);
     let cur = mediaEl.parentElement;
     let chosen = mediaEl.parentElement;
     while (cur && cur !== vidContainer && cur !== document.body) {
       if (Array.from(cur.querySelectorAll('button, [role="button"]')).some((b) => /Clear(?:\s+All)?\s+Videos?/i.test(b.textContent || ""))) {
         break;
       }
-      const mediaCount = querySelectorAllDeep(cur, "video").length +
-        Array.from(cur.querySelectorAll("canvas")).filter((c) => !c.closest(".gm-style") && c.width >= 120 && c.height >= 75).length;
+      const mediaCount = getPlayableMediaInRoot(cur, sideEl).length;
       if (mediaCount > 1) break;
       const connCount = Array.from(cur.querySelectorAll("*"))
         .filter((el) => el.children.length === 0 && isElVisible(el) && /^(Connecting|Reconnecting|Loading stream)/i.test((el.textContent || "").trim())).length;
       if (connCount > 1) break;
-      const closeBtns = Array.from(cur.querySelectorAll("button")).filter((b) => !/Clear/i.test(b.textContent || "")).length;
+      const closeBtns = Array.from(cur.querySelectorAll('button, [role="button"]')).filter((b) => {
+        const txt = (b.textContent || "").trim();
+        const aria = (b.getAttribute?.("aria-label") || b.getAttribute?.("title") || "").trim();
+        return !/Clear/i.test(txt) && (txt === "✕" || txt === "×" || txt === "X" || /close|remove/i.test(aria));
+      }).length;
       if (closeBtns > 1) break;
       chosen = cur;
       const parent = cur.parentElement;
       if (parent) {
-        const pst = getComputedStyle(parent);
+        const win = parent.ownerDocument?.defaultView || window;
+        const pst = win.getComputedStyle(parent);
         if ((pst.display.includes("grid") || pst.display.includes("flex")) && parent.children.length >= 2) {
           const sibHasOverlay = Array.from(parent.children).some((ch) =>
-            ch !== cur && (/Connecting|Loading|Offline|ADAS|DMS|Passenger|Rear/i.test(ch.innerText || "") || ch.querySelector("video, canvas"))
+            ch !== cur && (/Connecting|Reconnecting|Buffering|Loading|Offline|ADAS|DMS|Passenger|Rear|Cabin|Front|Ch\s*\d+/i.test(ch.innerText || "") || ch.querySelector('video, canvas, [class*="animate-spin"], button'))
           );
           if (sibHasOverlay) break;
+        }
+        const pr = getViewportRect(parent);
+        if (mRect.width > 40 && mRect.height > 40 && pr.width > mRect.width * 1.75 && pr.height > mRect.height * 1.75) {
+          break;
         }
       }
       cur = cur.parentElement;
@@ -632,14 +722,22 @@ if (!window.__cautioContentInstalled) {
         return true;
       }
     }
-    // Check visible loading/buffering spinner rings overlaid on video (exclude top-right badge close button icons)
-    const tileRect = tile.getBoundingClientRect ? tile.getBoundingClientRect() : null;
-    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"], svg'));
+    // Only reject actual spinners/progressbars (never static UI control icons inside video overlays)
+    const tileRect = getViewportRect(tile);
+    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner" i], [class*="loading-spin"], [class~="loader" i], [role="progressbar"], [aria-label*="loading" i], svg'));
     for (const sp of spinners) {
-      if (sp.closest("button") || !isElVisible(sp)) continue;
-      const r = sp.getBoundingClientRect ? sp.getBoundingClientRect() : null;
-      if (!r || r.width < 18 || r.height < 18) continue;
-      if (tileRect && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
+      if (sp.closest('button, [role="button"], a') || !isElVisible(sp)) continue;
+      const cls = typeof sp.className === "string" ? sp.className : (sp.getAttribute?.("class") || "");
+      const ariaLbl = sp.getAttribute?.("aria-label") || "";
+      const isExplicitSpinner = /animate-spin|spinner|loading-spin|\bloader\b/i.test(cls) || /loading/i.test(ariaLbl) || sp.getAttribute?.("role") === "progressbar";
+      const win = sp.ownerDocument?.defaultView || window;
+      const animName = win.getComputedStyle(sp).animationName || "";
+      const hasSmilAnim = sp.tagName.toLowerCase() === "svg" && Boolean(sp.querySelector?.("animateTransform, animate"));
+      const isSpinningSvg = sp.tagName.toLowerCase() === "svg" && ((animName && animName !== "none") || hasSmilAnim);
+      if (!isExplicitSpinner && !isSpinningSvg) continue;
+      const r = getViewportRect(sp);
+      if (!r || r.width < 16 || r.height < 16) continue;
+      if (tileRect.width > 0 && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
       return true;
     }
     return false;
@@ -649,13 +747,22 @@ if (!window.__cautioContentInstalled) {
     if (!tile || !tile.isConnected) return false;
     const btns = Array.from(tile.querySelectorAll('button, [role="button"], span'))
       .filter((b) => !/Clear/i.test(b.textContent || ""));
-    const xBtn = btns.find((b) => {
+    const explicitX = btns.find((b) => {
       const txt = (b.textContent || "").trim();
       const aria = (b.getAttribute?.("aria-label") || b.getAttribute?.("title") || "").trim();
-      return txt === "✕" || txt === "×" || txt === "X" || /close|remove/i.test(aria) || (b.tagName === "BUTTON" && txt === "" && b.querySelector("svg"));
+      return txt === "✕" || txt === "×" || txt === "X" || /close|remove/i.test(aria);
     });
-    if (xBtn) {
-      try { xBtn.click(); return true; } catch {}
+    if (explicitX) {
+      try { explicitX.click(); return true; } catch {}
+    }
+    const tileRect = getViewportRect(tile);
+    const cornerIconBtn = btns.find((b) => {
+      if (b.tagName !== "BUTTON" || (b.textContent || "").trim() !== "" || !b.querySelector("svg")) return false;
+      const r = getViewportRect(b);
+      return tileRect.width > 0 && (r.top - tileRect.top < 48) && (tileRect.right - r.right < 56);
+    });
+    if (cornerIconBtn) {
+      try { cornerIconBtn.click(); return true; } catch {}
     }
     return false;
   }
@@ -663,14 +770,8 @@ if (!window.__cautioContentInstalled) {
   function getTileContainerAndElements(vidContainer) {
     if (!vidContainer) return { tiles: [], mediaEls: [], vids: [], connEls: [] };
     const sideEl = findVehicleStatusPanel();
-    const vids = querySelectorAllDeep(vidContainer, "video").filter((v) => !sideEl || !sideEl.contains(v));
-    const canvases = Array.from(vidContainer.querySelectorAll("canvas")).filter((c) => {
-      if (sideEl && sideEl.contains(c)) return false;
-      if (c.closest(".gm-style")) return false;
-      const r = c.getBoundingClientRect();
-      return c.width >= 120 && c.height >= 75 && r.width >= 100 && r.height >= 60;
-    });
-    const mediaEls = [...vids, ...canvases];
+    const mediaEls = getPlayableMediaInRoot(vidContainer, sideEl);
+    const vids = mediaEls.filter((m) => m.tagName === "VIDEO");
     const connEls = Array.from(vidContainer.querySelectorAll("*")).filter(
       (el) => el.children.length === 0 && isElVisible(el) && /Connecting/i.test(el.textContent || "")
     );
@@ -694,6 +795,14 @@ if (!window.__cautioContentInstalled) {
         const norm = normalizePlate(tok);
         if (norm && knownPlates.has(norm)) {
           return { plate: knownPlates.get(norm), channel };
+        }
+      }
+      const rawNorm = normalizePlate(raw);
+      if (rawNorm) {
+        for (const [norm, origPlate] of knownPlates.entries()) {
+          if (norm.length >= 5 && rawNorm.includes(norm)) {
+            return { plate: origPlate, channel };
+          }
         }
       }
     }
@@ -771,70 +880,172 @@ if (!window.__cautioContentInstalled) {
     }
   }
 
-  function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null, allowDarkFrame = false) {
-    const scope = vidContainer || document.body;
-    const { tiles, mediaEls } = getTileContainerAndElements(scope);
-    let activeNow = 0;
+  async function grabTrackFrameDataUrl(track, allowDarkFrame = false) {
+    if (typeof ImageCapture === "undefined" || !track || track.readyState !== "live" || !track.enabled) {
+      return "";
+    }
+    let bmp = null;
+    try {
+      const ic = new ImageCapture(track);
+      bmp = await Promise.race([
+        ic.grabFrame(),
+        sleep(1200).then(() => null),
+      ]);
+      if (!bmp || bmp.width <= 0 || bmp.height <= 0) return "";
+      const c = document.createElement("canvas");
+      c.width = bmp.width;
+      c.height = bmp.height;
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      if (!allowDarkFrame && !isCanvasNonBlank(c)) return "";
+      return c.toDataURL("image/jpeg", 0.90);
+    } catch {
+      return "";
+    } finally {
+      try { if (bmp && typeof bmp.close === "function") bmp.close(); } catch {}
+    }
+  }
+
+  function buildTileCropRect(media) {
+    let rectBox = getViewportRect(media);
+    if (
+      rectBox.width >= 80 &&
+      rectBox.height >= 50 &&
+      (rectBox.bottom <= 20 || rectBox.top >= window.innerHeight - 20)
+    ) {
+      try {
+        media.scrollIntoView({ block: "nearest", inline: "nearest" });
+        rectBox = getViewportRect(media);
+      } catch {}
+    }
+    if (rectBox.width < 80 || rectBox.height < 50) return null;
+    const x = Math.max(0, Math.round(rectBox.left));
+    const y = Math.max(0, Math.round(rectBox.top));
+    const right = Math.min(window.innerWidth, Math.round(rectBox.right));
+    const bottom = Math.min(window.innerHeight, Math.round(rectBox.bottom));
+    const w = right - x;
+    const h = bottom - y;
+    if (w < 60 || h < 40) return null;
+    return {
+      x,
+      y,
+      width: w,
+      height: h,
+      viewportW: window.innerWidth,
+      viewportH: window.innerHeight,
+    };
+  }
+
+  async function captureLiveTilesIntoMap(vidContainer, capturedMap, fallbackTargets = [], knownPlates = null, allowDarkFrame = false, allowCrop = true) {
+    const sideEl = findVehicleStatusPanel();
+    let scope = vidContainer || findRightWorkspaceContainer(sideEl) || document.body;
+    let { tiles, mediaEls, connEls } = getTileContainerAndElements(scope);
+    if (!mediaEls.length && scope !== document.body) {
+      const fallbackScope = findRightWorkspaceContainer(sideEl) || document.body;
+      const fb = getTileContainerAndElements(fallbackScope);
+      if (fb.mediaEls.length) {
+        scope = fallbackScope;
+        tiles = fb.tiles;
+        mediaEls = fb.mediaEls;
+        connEls = fb.connEls;
+      }
+    }
+
+    const stats = {
+      activeNow: 0,
+      mediaFound: mediaEls.length,
+      readyVideosFound: 0,
+      liveTracksFound: 0,
+      connectingBlocked: connEls.length,
+      blankFramesSkipped: 0,
+      taintedBlocked: 0,
+    };
 
     for (let idx = 0; idx < mediaEls.length; idx++) {
       const media = mediaEls[idx];
       if (!media || !isElVisible(media)) continue;
+
+      let hasVideoDims = true;
+      let liveTrack = null;
       if (media.tagName === "VIDEO") {
-        if (media.readyState < 2 || media.videoWidth <= 0 || media.videoHeight <= 0) continue;
+        if (media.paused && media.readyState >= 1) {
+          try {
+            media.muted = true;
+            media.play().catch(() => {});
+          } catch {}
+        }
+        hasVideoDims = media.readyState >= 2 && media.videoWidth > 0 && media.videoHeight > 0;
+        if (hasVideoDims) stats.readyVideosFound++;
+        const tracks = media.srcObject && typeof media.srcObject.getVideoTracks === "function"
+          ? media.srcObject.getVideoTracks()
+          : [];
+        liveTrack = tracks.find((t) => t && t.readyState === "live" && t.enabled) || null;
+        if (liveTrack) stats.liveTracksFound++;
+        if (!hasVideoDims && !liveTrack) continue;
       } else if (media.tagName === "CANVAS") {
         if (media.width < 120 || media.height < 75) continue;
+      } else if (media.tagName === "IMG") {
+        if (!media.complete || media.naturalWidth < 160 || media.naturalHeight < 90) continue;
       }
 
       const tile = findSingleTileRoot(media, scope) || tiles.find((t) => t.contains(media)) || media.parentElement;
-      if (hasVisibleStatusBlock(tile)) continue;
+      if (hasVisibleStatusBlock(tile)) {
+        stats.connectingBlocked++;
+        continue;
+      }
 
       const fallback = fallbackTargets[idx] || fallbackTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
       const info = readTileLabel(tile, fallback, knownPlates);
       const key = `${info.plate}__${info.channel}`;
-
-      const rectBox = media.getBoundingClientRect();
-      const tileRect = rectBox.width >= 80 && rectBox.height >= 50
-        ? {
-            x: Math.max(0, Math.round(rectBox.left)),
-            y: Math.max(0, Math.round(rectBox.top)),
-            width: Math.round(rectBox.width),
-            height: Math.round(rectBox.height),
-            viewportW: window.innerWidth,
-            viewportH: window.innerHeight,
-          }
-        : null;
+      const tileRect = buildTileCropRect(media);
 
       let dataUrl = "";
       let tainted = false;
-      try {
-        const c = document.createElement("canvas");
-        c.width = media.tagName === "VIDEO" ? media.videoWidth : media.width;
-        c.height = media.tagName === "VIDEO" ? media.videoHeight : media.height;
-        c.getContext("2d").drawImage(media, 0, 0, c.width, c.height);
-        if (!allowDarkFrame && !isCanvasNonBlank(c)) {
-          continue;
+      let blankCanvas = false;
+      if (media.tagName !== "VIDEO" || hasVideoDims) {
+        try {
+          const c = document.createElement("canvas");
+          c.width = media.tagName === "VIDEO" ? media.videoWidth : (media.tagName === "IMG" ? media.naturalWidth : media.width);
+          c.height = media.tagName === "VIDEO" ? media.videoHeight : (media.tagName === "IMG" ? media.naturalHeight : media.height);
+          c.getContext("2d").drawImage(media, 0, 0, c.width, c.height);
+          if (!allowDarkFrame && !isCanvasNonBlank(c)) {
+            blankCanvas = true;
+          } else {
+            dataUrl = c.toDataURL("image/jpeg", 0.90);
+          }
+        } catch {
+          tainted = true;
         }
-        dataUrl = c.toDataURL("image/jpeg", 0.90);
-      } catch {
-        tainted = true;
       }
 
-      if ((dataUrl && dataUrl.length > 500) || (tainted && tileRect)) {
-        activeNow++;
+      if (!dataUrl && liveTrack) {
+        dataUrl = await grabTrackFrameDataUrl(liveTrack, allowDarkFrame);
+      }
+
+      if (blankCanvas && !dataUrl) {
+        stats.blankFramesSkipped++;
+        if (!allowDarkFrame) continue;
+      }
+      if (tainted && !dataUrl) {
+        stats.taintedBlocked++;
+      }
+
+      const canUseCrop = allowCrop && !!tileRect && (tainted || (blankCanvas && allowDarkFrame));
+      if ((dataUrl && dataUrl.length > 500) || canUseCrop) {
+        stats.activeNow++;
         const prev = capturedMap.get(key);
         capturedMap.set(key, {
           key,
           plate: info.plate,
           channel: info.channel,
           dataUrl: dataUrl || "",
-          needsCrop: !dataUrl && !!tileRect,
+          needsCrop: !dataUrl && canUseCrop,
           rect: tileRect,
           tileEl: tile,
           ticksLive: (prev?.ticksLive || 0) + 1,
         });
       }
     }
-    return activeNow;
+    return stats;
   }
 
   async function clearOpenVideosWait() {
@@ -843,7 +1054,7 @@ if (!window.__cautioContentInstalled) {
     existingClear.click();
     for (let w = 0; w < 12; w++) {
       await sleep(220);
-      if (!findClearVideosButton() && document.querySelectorAll("video").length === 0) break;
+      if (!findClearVideosButton() && querySelectorAllDeep(document, "video").length === 0) break;
     }
     await sleep(220);
   }
@@ -1248,47 +1459,122 @@ if (!window.__cautioContentInstalled) {
     return { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
   }
 
-  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 18000, keepOpenOnExit = false) {
+  async function findAndClickCardPill(item, sideEl, scrollEl, freshCandidates) {
+    let btn = item.btn && item.btn.isConnected ? item.btn : null;
+    let card = item.card && item.card.isConnected ? item.card : null;
+    const wantedPlate = normalizePlate(item.plate);
+    const wantedCh = String(item.channel || "").trim().toUpperCase();
+
+    const pickFromList = (list) => {
+      const cardObj = (list || []).find((c) => normalizePlate(c.plate) === wantedPlate);
+      if (!cardObj || !cardObj.card?.isConnected) return null;
+      const pill = cardObj.pills.find((p) => p.isConnected && (p.textContent || "").trim().toUpperCase() === wantedCh);
+      return pill ? { card: cardObj.card, btn: pill } : null;
+    };
+
+    if (!btn || !card) {
+      const found = pickFromList(freshCandidates) || pickFromList(collectActiveCards(sideEl));
+      if (found) {
+        card = found.card;
+        btn = found.btn;
+      }
+    }
+
+    if ((!btn || !card) && scrollEl) {
+      const maxSc = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const step = Math.max(140, Math.round(scrollEl.clientHeight * 0.65));
+      for (let pos = 0; pos <= maxSc + step; pos += step) {
+        scrollEl.scrollTop = Math.min(pos, maxSc);
+        await sleep(120);
+        const found = pickFromList(collectActiveCards(sideEl));
+        if (found) {
+          card = found.card;
+          btn = found.btn;
+          break;
+        }
+        if (pos >= maxSc) break;
+      }
+    }
+
+    if (!btn || !card) return false;
+    try {
+      card.scrollIntoView({ block: "center", inline: "nearest" });
+      await sleep(40);
+      btn.click();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 18000, keepOpenOnExit = false, allowCrop = true) {
     await clearOpenVideosWait();
     restoreSnapshotLayout();
     const sideEl = findVehicleStatusPanel();
     const scrollEl = findVehicleScrollContainer(sideEl);
     const freshCandidates = await scanAllActiveCards(sideEl, scrollEl);
     const activeTargets = [];
+    const clickFailed = [];
 
     for (const item of batchList) {
-      let btn = item.btn && item.btn.isConnected ? item.btn : null;
-      let card = item.card && item.card.isConnected ? item.card : null;
-      if (!btn || !card) {
-        const cardObj = freshCandidates.find((c) => normalizePlate(c.plate) === normalizePlate(item.plate));
-        if (cardObj) {
-          card = cardObj.card;
-          btn = cardObj.pills.find((p) => (p.textContent || "").trim().toUpperCase() === item.channel) || null;
-        }
+      const clicked = await findAndClickCardPill(item, sideEl, scrollEl, freshCandidates);
+      if (clicked) {
+        activeTargets.push(item);
+      } else {
+        clickFailed.push({ plate: item.plate, channel: item.channel, isRunning: !!item.isRunning });
       }
-      if (btn && card) {
-        try {
-          card.scrollIntoView({ block: "nearest" });
-          btn.click();
-          activeTargets.push(item);
-        } catch {}
-        await sleep(90);
-      }
+      await sleep(90);
     }
-    if (!activeTargets.length) return { opened: [], missing: batchList };
+    if (!activeTargets.length) {
+      return {
+        opened: [],
+        missing: batchList,
+        diag: {
+          requested: batchList.length,
+          clicked: 0,
+          clearBtnFound: Boolean(findClearVideosButton()),
+          mediaFound: 0,
+          readyVideosFound: 0,
+          liveTracksFound: 0,
+          connectingBlocked: 0,
+          blankFramesSkipped: 0,
+        },
+      };
+    }
 
     if (scrollEl) scrollEl.scrollTop = 0;
     await sleep(500);
-    expandRightVideoPane();
+    let expandedPane = false;
+    if (findVideoGridContainer().vidPane) {
+      expandRightVideoPane();
+      expandedPane = true;
+    }
 
     const batchCaptured = new Map();
     const closedTiles = new Set();
+    let maxMediaFound = 0;
+    let maxReadyVideos = 0;
+    let maxLiveTracks = 0;
+    let lastConnectingBlocked = 0;
+    let totalBlankSkipped = 0;
+    let totalTaintedBlocked = 0;
     const startMs = Date.now();
+
     while (Date.now() - startMs < waitMs) {
       await sleep(500);
       const { vidPane } = findVideoGridContainer();
+      if (vidPane && !expandedPane) {
+        expandRightVideoPane();
+        expandedPane = true;
+      }
       const allowDark = Date.now() - startMs > 2800;
-      captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowDark);
+      const stepStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowDark, allowCrop);
+      maxMediaFound = Math.max(maxMediaFound, stepStats.mediaFound);
+      maxReadyVideos = Math.max(maxReadyVideos, stepStats.readyVideosFound);
+      maxLiveTracks = Math.max(maxLiveTracks, stepStats.liveTracksFound);
+      lastConnectingBlocked = stepStats.connectingBlocked;
+      totalBlankSkipped += stepStats.blankFramesSkipped;
+      totalTaintedBlocked += stepStats.taintedBlocked || 0;
 
       // Snapshot & immediately close any loaded camera (non-CORS) so remaining cameras in batch get full bandwidth
       for (const [k, entry] of batchCaptured.entries()) {
@@ -1307,10 +1593,16 @@ if (!window.__cautioContentInstalled) {
 
     // One final read with allowDark=true before returning
     const { vidPane } = findVideoGridContainer();
-    captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, true);
+    const finalStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, true, allowCrop);
+    maxMediaFound = Math.max(maxMediaFound, finalStats.mediaFound);
+    maxReadyVideos = Math.max(maxReadyVideos, finalStats.readyVideosFound);
+    maxLiveTracks = Math.max(maxLiveTracks, finalStats.liveTracksFound);
+    lastConnectingBlocked = finalStats.connectingBlocked;
+    totalBlankSkipped += finalStats.blankFramesSkipped;
+    totalTaintedBlocked += finalStats.taintedBlocked || 0;
 
     const opened = [];
-    const missing = [];
+    const missing = [...clickFailed];
     for (const t of activeTargets) {
       const k = `${t.plate}__${t.channel}`;
       if (batchCaptured.has(k)) {
@@ -1328,11 +1620,23 @@ if (!window.__cautioContentInstalled) {
       }
     }
 
+    const diag = {
+      requested: batchList.length,
+      clicked: activeTargets.length,
+      clearBtnFound: Boolean(findClearVideosButton()),
+      mediaFound: maxMediaFound,
+      readyVideosFound: maxReadyVideos,
+      liveTracksFound: maxLiveTracks,
+      connectingBlocked: lastConnectingBlocked,
+      blankFramesSkipped: totalBlankSkipped,
+      taintedBlocked: totalTaintedBlocked,
+    };
+
     if (!keepOpenOnExit) {
       await clearOpenVideosWait();
       restoreSnapshotLayout();
     }
-    return { opened, missing };
+    return { opened, missing, diag };
   }
 
   async function scanLiveSetup({ channel = "ADAS", maxVehicles = "all", mode = "live" }) {
@@ -1426,18 +1730,19 @@ if (!window.__cautioContentInstalled) {
     };
   }
 
-  async function openAndCaptureBatchCmd({ targets = [], waitMs = 8000 }) {
+  async function openAndCaptureBatchCmd({ targets = [], waitMs = 8000, allowCrop = false }) {
     const knownPlates = new Map();
     for (const t of targets) {
       const np = normalizePlate(t.plate);
       if (np) knownPlates.set(np, t.plate);
     }
     const outMap = new Map();
-    const res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true);
+    const res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true, allowCrop);
     const needsScreenshot = res.opened.some((o) => o.needsCrop);
     return {
       ok: true,
       needsScreenshot,
+      diag: res.diag || null,
       opened: res.opened.map((o) => ({
         plate: o.plate,
         channel: o.channel,

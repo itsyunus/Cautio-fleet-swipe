@@ -996,6 +996,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       body?.channel || "ADAS",
       body?.max_vehicles ?? "all",
       body?.mode || "live",
+      Array.isArray(body?.vehicles) ? body.vehicles : [],
     );
   }
 
@@ -1009,6 +1010,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       body?.channel || "ADAS",
       body?.max_vehicles ?? "all",
       body?.mode || "live",
+      Array.isArray(body?.vehicles) ? body.vehicles : [],
     );
   }
 

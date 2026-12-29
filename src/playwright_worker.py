@@ -925,10 +925,29 @@ class PlaywrightWorker:
 
                 const isElVisible = (el) => {
                     if (!el || !el.isConnected) return false;
-                    const st = getComputedStyle(el);
+                    const win = el.ownerDocument?.defaultView || window;
+                    const st = win.getComputedStyle(el);
                     if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
-                    const r = el.getBoundingClientRect();
+                    const r = getViewportRect(el);
                     return r.width > 1 && r.height > 1;
+                };
+
+                const getViewportRect = (el) => {
+                    if (!el || typeof el.getBoundingClientRect !== 'function') {
+                        return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+                    }
+                    const r = el.getBoundingClientRect();
+                    let dx = 0, dy = 0;
+                    try {
+                        let curDoc = el.ownerDocument;
+                        while (curDoc && curDoc !== document && curDoc.defaultView?.frameElement) {
+                            const fr = curDoc.defaultView.frameElement.getBoundingClientRect();
+                            dx += fr.left;
+                            dy += fr.top;
+                            curDoc = curDoc.defaultView.frameElement.ownerDocument;
+                        }
+                    } catch {}
+                    return { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
                 };
 
                 const querySelectorAllDeep = (root, selector) => {
@@ -941,10 +960,36 @@ class PlaywrightWorker:
                         }
                         for (const el of node.querySelectorAll('*')) {
                             if (el.shadowRoot) visit(el.shadowRoot);
+                            if (el.tagName === 'IFRAME') {
+                                try { if (el.contentDocument) visit(el.contentDocument); } catch {}
+                            }
                         }
                     };
                     visit(root || document);
                     return out;
+                };
+
+                const getPlayableMediaInRoot = (root, sideEl) => {
+                    if (!root) return [];
+                    const inSide = (el) => {
+                        if (!sideEl) return false;
+                        try { return sideEl.contains(el); } catch { return false; }
+                    };
+                    const vids = querySelectorAllDeep(root, 'video').filter(v => !inSide(v));
+                    const cans = querySelectorAllDeep(root, 'canvas').filter(c => {
+                        if (inSide(c)) return false;
+                        if (c.closest && c.closest('.gm-style')) return false;
+                        const r = getViewportRect(c);
+                        return c.width >= 120 && c.height >= 75 && r.width >= 100 && r.height >= 60;
+                    });
+                    const media = [...vids, ...cans];
+                    if (media.length > 0) return media;
+                    return querySelectorAllDeep(root, 'img[src^="blob:"]').filter(img => {
+                        if (inSide(img)) return false;
+                        if (img.closest && img.closest('.gm-style')) return false;
+                        const r = getViewportRect(img);
+                        return img.complete && img.naturalWidth >= 160 && img.naturalHeight >= 90 && r.width >= 100 && r.height >= 60;
+                    });
                 };
 
                 const findSideEl = () => {
@@ -1002,23 +1047,25 @@ class PlaywrightWorker:
                 };
 
                 const findVidPane = () => {
+                    const s = findSideEl();
                     const cb = findClearBtn();
                     if (!cb) {
-                        const s = findSideEl();
                         const r = findRightWorkspace(s);
-                        return (r && querySelectorAllDeep(r, 'video').length > 0) ? r : null;
+                        return (r && getPlayableMediaInRoot(r, s).length > 0) ? r : null;
                     }
                     let el = cb.parentElement;
                     for (let d = 0; d < 6 && el && el !== document.body; d++) {
-                        if (querySelectorAllDeep(el, 'video').length > 0) return el;
+                        if (getPlayableMediaInRoot(el, s).length > 0) return el;
                         const p = el.parentElement;
                         if (!p || p === document.body) break;
                         if (/Vehicle Status/i.test(p.innerText || '') || p.querySelector('.gm-style, canvas[aria-label*="Map" i]')) {
-                            if (querySelectorAllDeep(el, 'video').length === 0 && querySelectorAllDeep(p, 'video').length > 0) return p;
-                            return el;
+                            if (getPlayableMediaInRoot(el, s).length === 0 && getPlayableMediaInRoot(p, s).length > 0) return p;
+                            break;
                         }
                         el = p;
                     }
+                    const r = findRightWorkspace(s);
+                    if (r && getPlayableMediaInRoot(r, s).length > 0) return r;
                     return cb.parentElement;
                 };
 
@@ -1061,23 +1108,44 @@ class PlaywrightWorker:
                     clr.click();
                     for (let w = 0; w < 12; w++) {
                         await sleep(220);
-                        if (!findClearBtn() && document.querySelectorAll('video').length === 0) break;
+                        if (!findClearBtn() && querySelectorAllDeep(document, 'video').length === 0) break;
                     }
                     await sleep(220);
                 };
 
                 const findSingleTileRoot = (mediaEl, scope) => {
+                    const sEl = findSideEl();
                     let cur = mediaEl.parentElement, chosen = null;
-                    const mRect = mediaEl.getBoundingClientRect();
+                    const mRect = getViewportRect(mediaEl);
                     while (cur && cur !== scope && cur !== document.body) {
-                        const mc = cur.querySelectorAll('video, canvas').length;
+                        if (Array.from(cur.querySelectorAll('button, [role="button"]')).some(b => /Clear(?:\\s+All)?\\s+Videos?/i.test(b.textContent || ''))) break;
+                        const mc = getPlayableMediaInRoot(cur, sEl).length;
                         if (mc === 1) {
-                            const r = cur.getBoundingClientRect();
+                            const r = getViewportRect(cur);
                             if (r.width >= Math.max(80, mRect.width - 10) && r.height >= Math.max(50, mRect.height - 10) && r.width < window.innerWidth * 0.96) {
                                 chosen = cur;
                             }
                         } else if (mc > 1) break;
-                        cur = cur.parentElement;
+                        const closeBtns = Array.from(cur.querySelectorAll('button, [role="button"]')).filter(b => {
+                            const txt = (b.textContent || '').trim();
+                            const aria = (b.getAttribute?.('aria-label') || b.getAttribute?.('title') || '').trim();
+                            return !/Clear/i.test(txt) && (txt === '✕' || txt === '×' || txt === 'X' || /close|remove/i.test(aria));
+                        }).length;
+                        if (closeBtns > 1) break;
+                        const parent = cur.parentElement;
+                        if (parent) {
+                            const win = parent.ownerDocument?.defaultView || window;
+                            const pst = win.getComputedStyle(parent);
+                            if ((pst.display.includes('grid') || pst.display.includes('flex')) && parent.children.length >= 2) {
+                                const sibHasOverlay = Array.from(parent.children).some(ch =>
+                                    ch !== cur && (/Connecting|Reconnecting|Buffering|Loading|Offline|ADAS|DMS|Passenger|Rear|Cabin|Front|Ch\\s*\\d+/i.test(ch.innerText || '') || ch.querySelector('video, canvas, [class*="animate-spin"], button'))
+                                );
+                                if (sibHasOverlay) break;
+                            }
+                            const pr = getViewportRect(parent);
+                            if (mRect.width > 40 && mRect.height > 40 && pr.width > mRect.width * 1.75 && pr.height > mRect.height * 1.75) break;
+                        }
+                        cur = parent;
                     }
                     return chosen || mediaEl.parentElement;
                 };
@@ -1092,13 +1160,21 @@ class PlaywrightWorker:
                             return true;
                         }
                     }
-                    const tileRect = tile.getBoundingClientRect ? tile.getBoundingClientRect() : null;
-                    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner"], [role="progressbar"], svg'));
+                    const tileRect = getViewportRect(tile);
+                    const spinners = Array.from(tile.querySelectorAll('[class*="animate-spin"], [class*="spinner" i], [class*="loading-spin"], [class~="loader" i], [role="progressbar"], [aria-label*="loading" i], svg'));
                     for (const sp of spinners) {
-                        if (sp.closest('button') || !isElVisible(sp)) continue;
-                        const r = sp.getBoundingClientRect ? sp.getBoundingClientRect() : null;
-                        if (!r || r.width < 18 || r.height < 18) continue;
-                        if (tileRect && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
+                        if (sp.closest('button, [role="button"], a') || !isElVisible(sp)) continue;
+                        const cls = typeof sp.className === 'string' ? sp.className : (sp.getAttribute?.('class') || '');
+                        const ariaLbl = sp.getAttribute?.('aria-label') || '';
+                        const isExplicitSpinner = /animate-spin|spinner|loading-spin|\\bloader\\b/i.test(cls) || /loading/i.test(ariaLbl) || sp.getAttribute?.('role') === 'progressbar';
+                        const win = sp.ownerDocument?.defaultView || window;
+                        const animName = win.getComputedStyle(sp).animationName || '';
+                        const hasSmilAnim = sp.tagName.toLowerCase() === 'svg' && Boolean(sp.querySelector?.('animateTransform, animate'));
+                        const isSpinningSvg = sp.tagName.toLowerCase() === 'svg' && ((animName && animName !== 'none') || hasSmilAnim);
+                        if (!isExplicitSpinner && !isSpinningSvg) continue;
+                        const r = getViewportRect(sp);
+                        if (!r || r.width < 16 || r.height < 16) continue;
+                        if (tileRect.width > 0 && (r.top - tileRect.top < 40 && tileRect.right - r.right < 90)) continue;
                         return true;
                     }
                     return false;
@@ -1107,12 +1183,19 @@ class PlaywrightWorker:
                 const closeSingleTile = (tile) => {
                     if (!tile || !tile.isConnected) return false;
                     const btns = Array.from(tile.querySelectorAll('button, [role="button"], span')).filter(b => !/Clear/i.test(b.textContent || ''));
-                    const xBtn = btns.find(b => {
+                    const explicitX = btns.find(b => {
                         const txt = (b.textContent || '').trim();
                         const aria = (b.getAttribute?.('aria-label') || b.getAttribute?.('title') || '').trim();
-                        return txt === '✕' || txt === '×' || txt === 'X' || /close|remove/i.test(aria) || (b.tagName === 'BUTTON' && txt === '' && b.querySelector('svg'));
+                        return txt === '✕' || txt === '×' || txt === 'X' || /close|remove/i.test(aria);
                     });
-                    if (xBtn) { try { xBtn.click(); return true; } catch {} }
+                    if (explicitX) { try { explicitX.click(); return true; } catch {} }
+                    const tileRect = getViewportRect(tile);
+                    const cornerIconBtn = btns.find(b => {
+                        if (b.tagName !== 'BUTTON' || (b.textContent || '').trim() !== '' || !b.querySelector('svg')) return false;
+                        const r = getViewportRect(b);
+                        return tileRect.width > 0 && (r.top - tileRect.top < 48) && (tileRect.right - r.right < 56);
+                    });
+                    if (cornerIconBtn) { try { cornerIconBtn.click(); return true; } catch {} }
                     return false;
                 };
 
@@ -1131,6 +1214,22 @@ class PlaywrightWorker:
                         }
                         return false;
                     } catch { return true; }
+                };
+
+                const extractCardPlate = (cardText) => {
+                    const lines = String(cardText || '').split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);
+                    for (const rawLine of lines) {
+                        if (CAM_RE.test(rawLine)) continue;
+                        if (/^(In-trip|Idle(?:\\s+since)?|Idling|Stopped(?:\\s+since)?|Offline(?:\\s+since)?|Network\\s+Unavailable)\\b/i.test(rawLine)) continue;
+                        if (/^\\d+(?:\\.\\d+)?\\s*km\\/h/i.test(rawLine) || /^\\d+\\s*[smhd]\\s*ago$/i.test(rawLine)) continue;
+                        const cleaned = rawLine.replace(/\\s+(In-trip|Idle\\b|Stopped\\b|Offline\\b|Running\\b).*$/i, '').trim();
+                        if (!cleaned) continue;
+                        if (/^[A-Z]{2}\\s+\\d{1,2}\\s+[A-Z]{1,3}\\s+\\d{1,4}$/i.test(cleaned)) return cleaned.replace(/\\s+/g, ' ');
+                        const firstTok = cleaned.split(/\\s+/)[0];
+                        if (firstTok && normPlate(firstTok).length >= 5) return firstTok;
+                        if (normPlate(cleaned).length >= 4) return cleaned.slice(0, 24);
+                    }
+                    return ((cardText || '').split('\\n').find(Boolean) || '').trim().split(/\\s+/)[0] || 'Vehicle';
                 };
 
                 const collectVisibleActive = (sideEl) => {
@@ -1158,7 +1257,7 @@ class PlaywrightWorker:
                         if (/Offline since|Stopped since|Network Unavailable/i.test(t)) continue;
                         const cp = Array.from(card.querySelectorAll('button, span')).filter(b => CAM_RE.test((b.textContent || '').trim()));
                         if (!cp.length) continue;
-                        const plate = ((t || '').split('\\n').find(Boolean) || '').trim().split(/\\s+/)[0] || 'Vehicle';
+                        const plate = extractCardPlate(t);
                         out.push({ card, plate, isRunning, pills: cp });
                     }
                     return out;
@@ -1262,51 +1361,124 @@ class PlaywrightWorker:
                 const sideEl = findSideEl();
                 const sideCrop = computeSideCrop(sideEl);
 
+                const grabTrackFrameDataUrl = async (track, allowDark) => {
+                    if (typeof ImageCapture === 'undefined' || !track || track.readyState !== 'live' || !track.enabled) return '';
+                    let bmp = null;
+                    try {
+                        const ic = new ImageCapture(track);
+                        bmp = await Promise.race([ic.grabFrame(), sleep(1200).then(() => null)]);
+                        if (!bmp || bmp.width <= 0 || bmp.height <= 0) return '';
+                        const c = document.createElement('canvas');
+                        c.width = bmp.width;
+                        c.height = bmp.height;
+                        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+                        if (!allowDark && !isCanvasNonBlank(c)) return '';
+                        return c.toDataURL('image/jpeg', 0.90);
+                    } catch {
+                        return '';
+                    } finally {
+                        try { if (bmp && typeof bmp.close === 'function') bmp.close(); } catch {}
+                    }
+                };
+
                 window.__pwSnap = {
                     _ticks: new Map(),
                     _tilesByKey: new Map(),
                     _closedKeys: new Set(),
+                    _expanded: false,
+                    _diag: { clicked: 0, mediaFound: 0, readyVideosFound: 0, liveTracksFound: 0, connectingBlocked: 0, blankFramesSkipped: 0 },
+                    getDiag: () => ({ ...window.__pwSnap._diag }),
                     openBatch: async (batchList) => {
                         await clearVideos();
                         restoreSt();
                         window.__pwSnap._ticks.clear();
                         window.__pwSnap._tilesByKey.clear();
                         window.__pwSnap._closedKeys.clear();
+                        window.__pwSnap._expanded = false;
+                        window.__pwSnap._diag = { clicked: 0, mediaFound: 0, readyVideosFound: 0, liveTracksFound: 0, connectingBlocked: 0, blankFramesSkipped: 0 };
                         const sEl = findSideEl();
                         const scEl = findScrollEl(sEl);
                         const fresh = await scanAllActiveCards();
                         const opened = [];
                         for (const item of batchList) {
-                            const cardObj = fresh.find(c => normPlate(c.plate) === normPlate(item.plate));
-                            if (!cardObj) continue;
-                            const btn = cardObj.pills.find(p => (p.textContent || '').trim().toUpperCase() === item.channel);
-                            if (btn && cardObj.card) {
+                            const wantedPlate = normPlate(item.plate);
+                            const pickFrom = (list) => {
+                                const co = (list || []).find(c => normPlate(c.plate) === wantedPlate);
+                                if (!co || !co.card?.isConnected) return null;
+                                const b = co.pills.find(p => p.isConnected && (p.textContent || '').trim().toUpperCase() === item.channel);
+                                return b ? { cardObj: co, btn: b } : null;
+                            };
+                            let found = pickFrom(fresh) || pickFrom(collectVisibleActive(sEl));
+                            if (!found && scEl) {
+                                const maxSc = Math.max(0, scEl.scrollHeight - scEl.clientHeight);
+                                const step = Math.max(140, Math.round(scEl.clientHeight * 0.65));
+                                for (let pos = 0; pos <= maxSc + step; pos += step) {
+                                    scEl.scrollTop = Math.min(pos, maxSc);
+                                    await sleep(120);
+                                    found = pickFrom(collectVisibleActive(sEl));
+                                    if (found || pos >= maxSc) break;
+                                }
+                            }
+                            if (found) {
                                 try {
-                                    cardObj.card.scrollIntoView({ block: 'nearest' });
-                                    btn.click();
-                                    opened.push({ plate: cardObj.plate, channel: item.channel, isRunning: cardObj.isRunning });
+                                    found.cardObj.card.scrollIntoView({ block: 'center' });
+                                    await sleep(40);
+                                    found.btn.click();
+                                    opened.push({ plate: found.cardObj.plate, channel: item.channel, isRunning: found.cardObj.isRunning });
                                 } catch {}
                                 await sleep(90);
                             }
                         }
+                        window.__pwSnap._diag.clicked = opened.length;
                         if (scEl) scEl.scrollTop = 0;
                         await sleep(450);
-                        expandPane();
+                        if (findVidPane()) {
+                            expandPane();
+                            window.__pwSnap._expanded = true;
+                        }
                         return opened;
                     },
-                    pollStep: (activeTargets, allowDark) => {
-                        const scope = findVidPane() || document.body;
+                    pollStep: async (activeTargets, allowDark) => {
                         const sEl = findSideEl();
-                        const vids = querySelectorAllDeep(scope, 'video').filter(v => !sEl || !sEl.contains(v));
-                        const cans = Array.from(scope.querySelectorAll('canvas')).filter(c => (!sEl || !sEl.contains(c)) && !c.closest('.gm-style') && c.width >= 120 && c.height >= 75);
-                        const mediaEls = [...vids, ...cans];
+                        let scope = findVidPane() || findRightWorkspace(sEl) || document.body;
+                        if (findVidPane() && !window.__pwSnap._expanded) {
+                            expandPane();
+                            window.__pwSnap._expanded = true;
+                        }
+                        let mediaEls = getPlayableMediaInRoot(scope, sEl);
+                        if (!mediaEls.length && scope !== document.body) {
+                            const fbScope = findRightWorkspace(sEl) || document.body;
+                            const fbMedia = getPlayableMediaInRoot(fbScope, sEl);
+                            if (fbMedia.length) {
+                                scope = fbScope;
+                                mediaEls = fbMedia;
+                            }
+                        }
+                        window.__pwSnap._diag.mediaFound = Math.max(window.__pwSnap._diag.mediaFound, mediaEls.length);
                         const out = [];
+                        let readyCnt = 0, trackCnt = 0, blockedCnt = 0;
                         for (let idx = 0; idx < mediaEls.length; idx++) {
                             const media = mediaEls[idx];
                             if (!media || !isElVisible(media)) continue;
-                            if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth <= 0 || media.videoHeight <= 0)) continue;
+                            let hasVideoDims = true;
+                            let liveTrack = null;
+                            if (media.tagName === 'VIDEO') {
+                                if (media.paused && media.readyState >= 1) {
+                                    try { media.muted = true; media.play().catch(() => {}); } catch {}
+                                }
+                                hasVideoDims = media.readyState >= 2 && media.videoWidth > 0 && media.videoHeight > 0;
+                                if (hasVideoDims) readyCnt++;
+                                const tracks = media.srcObject && typeof media.srcObject.getVideoTracks === 'function' ? media.srcObject.getVideoTracks() : [];
+                                liveTrack = tracks.find(t => t && t.readyState === 'live' && t.enabled) || null;
+                                if (liveTrack) trackCnt++;
+                                if (!hasVideoDims && !liveTrack) continue;
+                            } else if (media.tagName === 'CANVAS' && (media.width < 120 || media.height < 75)) {
+                                continue;
+                            } else if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth < 160 || media.naturalHeight < 90)) {
+                                continue;
+                            }
                             const tile = findSingleTileRoot(media, scope);
-                            if (hasVisibleStatusBlock(tile)) continue;
+                            if (hasVisibleStatusBlock(tile)) { blockedCnt++; continue; }
 
                             const rawTxt = (tile?.innerText || '').replace(/\\s+/g, ' ').trim();
                             const fb = activeTargets[idx] || activeTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: preferred };
@@ -1319,6 +1491,12 @@ class PlaywrightWorker:
                                 if (nk && knownPlates.has(nk)) { plate = knownPlates.get(nk); break; }
                             }
                             if (!plate) {
+                                const rawNorm = normPlate(rawTxt);
+                                for (const [nk, origPlate] of knownPlates.entries()) {
+                                    if (nk.length >= 5 && rawNorm.includes(nk)) { plate = origPlate; break; }
+                                }
+                            }
+                            if (!plate) {
                                 const cands = toks.map(x => x.replace(/[^A-Za-z0-9-]/g, '')).filter(x => {
                                     const nk = normPlate(x);
                                     return nk.length >= 5 && nk.length <= 14 && !NON_PLATE_RE.test(nk);
@@ -1328,32 +1506,50 @@ class PlaywrightWorker:
                             const key = `${plate}__${ch}`;
                             window.__pwSnap._tilesByKey.set(key, tile);
 
-                            const rBox = media.getBoundingClientRect();
-                            const rect = (rBox.width >= 80 && rBox.height >= 50)
-                                ? { x: Math.max(0, Math.round(rBox.left)), y: Math.max(0, Math.round(rBox.top)), width: Math.round(rBox.width), height: Math.round(rBox.height) }
-                                : null;
+                            let rBox = getViewportRect(media);
+                            if (rBox.width >= 80 && rBox.height >= 50 && (rBox.bottom <= 20 || rBox.top >= window.innerHeight - 20)) {
+                                try { media.scrollIntoView({ block: 'nearest' }); rBox = getViewportRect(media); } catch {}
+                            }
+                            const rx = Math.max(0, Math.round(rBox.left));
+                            const ry = Math.max(0, Math.round(rBox.top));
+                            const rw = Math.min(window.innerWidth, Math.round(rBox.right)) - rx;
+                            const rh = Math.min(window.innerHeight, Math.round(rBox.bottom)) - ry;
+                            const rect = (rw >= 60 && rh >= 40) ? { x: rx, y: ry, width: rw, height: rh } : null;
 
                             let dataUrl = '';
                             let tainted = false;
-                            try {
-                                const c = document.createElement('canvas');
-                                c.width = media.tagName === 'VIDEO' ? media.videoWidth : media.width;
-                                c.height = media.tagName === 'VIDEO' ? media.videoHeight : media.height;
-                                c.getContext('2d').drawImage(media, 0, 0, c.width, c.height);
-                                if (!allowDark && !isCanvasNonBlank(c)) continue;
-                                dataUrl = c.toDataURL('image/jpeg', 0.90);
-                            } catch { tainted = true; }
-
-                            if ((dataUrl && dataUrl.length > 500) || (tainted && rect)) {
+                            let blankCanvas = false;
+                            if (media.tagName !== 'VIDEO' || hasVideoDims) {
+                                try {
+                                    const c = document.createElement('canvas');
+                                    c.width = media.tagName === 'VIDEO' ? media.videoWidth : (media.tagName === 'IMG' ? media.naturalWidth : media.width);
+                                    c.height = media.tagName === 'VIDEO' ? media.videoHeight : (media.tagName === 'IMG' ? media.naturalHeight : media.height);
+                                    c.getContext('2d').drawImage(media, 0, 0, c.width, c.height);
+                                    if (!allowDark && !isCanvasNonBlank(c)) blankCanvas = true;
+                                    else dataUrl = c.toDataURL('image/jpeg', 0.90);
+                                } catch { tainted = true; }
+                            }
+                            if (!dataUrl && liveTrack) {
+                                dataUrl = await grabTrackFrameDataUrl(liveTrack, allowDark);
+                            }
+                            if (blankCanvas && !dataUrl) {
+                                window.__pwSnap._diag.blankFramesSkipped++;
+                                if (!allowDark) continue;
+                            }
+                            const canUseCrop = !!rect && (tainted || (blankCanvas && allowDark));
+                            if ((dataUrl && dataUrl.length > 500) || canUseCrop) {
                                 const ticks = (window.__pwSnap._ticks.get(key) || 0) + 1;
                                 window.__pwSnap._ticks.set(key, ticks);
-                                out.push({ key, plate, channel: ch, dataUrl: dataUrl || '', needsCrop: !dataUrl && !!rect, rect, ticksLive: ticks });
+                                out.push({ key, plate, channel: ch, dataUrl: dataUrl || '', needsCrop: !dataUrl && canUseCrop, rect, ticksLive: ticks });
                                 if (ticks >= 2 && dataUrl && !window.__pwSnap._closedKeys.has(key)) {
                                     window.__pwSnap._closedKeys.add(key);
                                     closeSingleTile(tile);
                                 }
                             }
                         }
+                        window.__pwSnap._diag.readyVideosFound = Math.max(window.__pwSnap._diag.readyVideosFound, readyCnt);
+                        window.__pwSnap._diag.liveTracksFound = Math.max(window.__pwSnap._diag.liveTracksFound, trackCnt);
+                        window.__pwSnap._diag.connectingBlocked = blockedCnt;
                         return out;
                     },
                     closeTileByKey: (key) => {
@@ -1469,10 +1665,39 @@ class PlaywrightWorker:
                     ordered_frames.append(fr)
 
             if not ordered_frames:
+                diag = page.evaluate("""() => window.__pwSnap ? window.__pwSnap.getDiag() : {}""") or {}
+                clicked = int(diag.get("clicked") or 0)
+                media_found = int(diag.get("mediaFound") or 0)
+                ready_vids = int(diag.get("readyVideosFound") or 0)
+                live_tracks = int(diag.get("liveTracksFound") or 0)
+                conn_blocked = int(diag.get("connectingBlocked") or 0)
+                blank_skipped = int(diag.get("blankFramesSkipped") or 0)
+                if clicked == 0:
+                    err_msg = f"Could not open camera controls in Cautio Vehicle Status list (0/{total_targets} clicked)."
+                    reason = "no_live_frames"
+                elif media_found == 0 and conn_blocked > 0:
+                    err_msg = f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting."
+                    reason = "cameras_still_connecting"
+                elif media_found == 0:
+                    err_msg = f"No video/canvas player mounted for {total_targets} camera(s). Check playback in Cautio Live Tracking and retry."
+                    reason = "no_live_frames"
+                elif conn_blocked > 0 and ready_vids == 0 and live_tracks == 0:
+                    err_msg = f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting."
+                    reason = "cameras_still_connecting"
+                elif ready_vids == 0 and live_tracks == 0:
+                    err_msg = f"Opened {media_found} player(s) for {total_targets} camera(s), but video streams stalled before decoding."
+                    reason = "no_live_frames"
+                elif blank_skipped > 0:
+                    err_msg = f"Opened {media_found} player(s) for {total_targets} camera(s), but only blank frames were painted."
+                    reason = "no_live_frames"
+                else:
+                    err_msg = f"No live frames captured from {total_targets} camera(s). Check playback in Cautio Live Tracking and retry."
+                    reason = "no_live_frames"
                 return {
                     "ok": False,
-                    "reason": "cameras_still_connecting",
-                    "error": f"Blocked: 0/{total_targets} camera(s) came online — all streams stayed Connecting.",
+                    "reason": reason,
+                    "diag": diag,
+                    "error": err_msg,
                 }
 
             hi_crop = page.evaluate("""({ frames }) => {
