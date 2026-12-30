@@ -202,6 +202,33 @@ class SnapshotTests(unittest.TestCase):
         with Image.open(io.BytesIO(base64.b64decode(result["panelPng"].split(",")[1]))) as image:
             self.assert_offline_panel(image, 50)
 
+        # Both offline previews must keep a readable width and scroll to the last vehicle.
+        web = Path(__file__).parents[1] / "web"
+        app = (web / "app.js").read_text()
+        self.page.add_style_tag(path=str(web / "styles.css"))
+        self.page.add_script_tag(content="const withApiBase = s => s;\n" +
+                                 app[app.index("function showOfflinePreview"):app.index("function renderOfflineSnapshotBox")])
+        for container in ("offline-snap-wrap", "snapshot-composite-wrap"):
+            preview = self.page.evaluate("""async ([id, src]) => {
+                const panel = document.body.appendChild(document.createElement("div"));
+                panel.id = id === "offline-snap-wrap" ? "panel-offline" : "panel-snapshots";
+                const wrap = panel.appendChild(document.createElement("div"));
+                wrap.id = id;
+                const meta = wrap.appendChild(document.createElement("span"));
+                const img = wrap.appendChild(document.createElement("img"));
+                img.style.cssText = "display:block;width:100%;max-height:460px";
+                const snapshot = {image_url:src, offline_count:50};
+                showOfflinePreview(img, meta, snapshot);
+                await img.decode();
+                wrap.scrollTop = wrap.scrollHeight;
+                const bottom = wrap.scrollTop > 0 && wrap.scrollTop + wrap.clientHeight === wrap.scrollHeight;
+                img.removeAttribute("src");
+                showOfflinePreview(img, meta, snapshot);
+                await img.decode();
+                return [img.width, img.height, bottom, wrap.scrollTop, meta.textContent];
+            }""", [container, result["panelPng"]])
+            self.assertEqual(preview, [280, 5119, True, 0, "Vehicle Status · 50 offline"])
+
     def test_offline_list_rejects_missing_rows_and_restores_filter(self):
         self.install_bridge()
         self.virtual_offline_fleet(5, missing=1)

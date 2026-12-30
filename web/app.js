@@ -322,7 +322,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.22";
+const REQUIRED_BRIDGE_VERSION = "1.8.23";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -2279,6 +2279,19 @@ function renderOfflinePanel(data) {
   }
 }
 
+function showOfflinePreview(img, meta, snapshot) {
+  const src = withApiBase(snapshot.image_url);
+  if (img && img.getAttribute("src") !== src) {
+    img.parentElement.scrollTop = 0;
+    img.src = src;
+  }
+  if (meta) {
+    const count = snapshot.offline_count;
+    meta.textContent = ["Vehicle Status", count == null ? "" : `${count} offline`, snapshot.captured_at]
+      .filter(Boolean).join(" · ");
+  }
+}
+
 function renderOfflineSnapshotBox() {
   const wrap = $("offline-snap-wrap");
   const img = $("offline-snap-img");
@@ -2292,6 +2305,7 @@ function renderOfflineSnapshotBox() {
   if (state.offlineSnapshotLoading) {
     if (statusEl) statusEl.textContent = "⏳ Capturing Vehicle Status in the background...";
     wrap?.classList.add("hidden");
+    img?.removeAttribute("src");
     return;
   }
   if (state.offlineSnapshotError) {
@@ -2306,8 +2320,7 @@ function renderOfflineSnapshotBox() {
   if (state.offlineSnapshot?.image_url) {
     if (statusEl) statusEl.textContent = "";
     wrap?.classList.remove("hidden");
-    if (img) img.src = withApiBase(state.offlineSnapshot.image_url);
-    if (meta) meta.textContent = `Vehicle Status · ${state.offlineSnapshot.captured_at || ""}`;
+    showOfflinePreview(img, meta, state.offlineSnapshot);
   } else {
     if (statusEl) statusEl.textContent = state.settings.data_source === "demo"
       ? "Demo mode: click Capture Vehicle Status or send text update directly."
@@ -2721,15 +2734,14 @@ function renderSnapshotGrid() {
   if (compWrap && compImg) {
     if (canPostSnapshotView() && state.snapshotComposite?.image_url) {
       compWrap.classList.remove("hidden");
-      const isOffline = ["offline", "offline_list"].includes(state.snapshotComposite.mode);
-      compImg.style.maxHeight = isOffline ? "520px" : "none";
+      const c = state.snapshotComposite;
+      compImg.style.maxHeight = "none";
       compImg.style.height = "auto";
-      compImg.src = withApiBase(state.snapshotComposite.image_url);
-      if (compMeta) {
-        const c = state.snapshotComposite;
-        if (c.mode === "offline" || c.mode === "offline_list") {
-          compMeta.textContent = `OFFLINE VEHICLES · Vehicle Status · ${c.captured_at || ""}`;
-        } else {
+      if (c.mode === "offline" || c.mode === "offline_list") {
+        showOfflinePreview(compImg, compMeta, c);
+      } else {
+        compImg.src = withApiBase(c.image_url);
+        if (compMeta) {
           const total = c.attempted_count || c.total_opened;
           compMeta.textContent = `${c.channel || state.snapshotChannel} · ${c.loaded_count}/${total} cameras included · ${c.captured_at || ""}`;
         }
