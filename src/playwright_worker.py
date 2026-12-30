@@ -16,7 +16,7 @@ import threading
 import time
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from playwright.sync_api import sync_playwright, BrowserContext, Page
-from src.config import ConfigStore, USER_DATA_DIR, CACHE_DIR
+from src.config import BASE_DIR, ConfigStore, USER_DATA_DIR, CACHE_DIR
 from src.logger import log
 
 
@@ -711,89 +711,25 @@ class PlaywrightWorker:
         job["updated_at"] = time.time()
 
     def _capture_offline_side_panel(self, page: Page, clean_id: str, clean_mode: str, pill_counts: dict, snap_dir: str, ts: int) -> dict:
-        meta = page.evaluate("""async ({ cleanMode }) => {
-            const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-            const clr = Array.from(document.querySelectorAll('button')).find(b => /Clear(?:\\s+All)?\\s+Videos?/i.test((b.textContent || '').trim()));
-            if (clr) { clr.click(); await sleep(350); }
-            const findSideEl = () => {
-                const searchInp = document.querySelector('input[placeholder*="Search for a vehicle" i]');
-                if (searchInp) {
-                    let el = searchInp.parentElement, best = null;
-                    while (el && el !== document.body) {
-                        const r = el.getBoundingClientRect();
-                        const txt = el.innerText || '';
-                        if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /Vehicle Status/i.test(txt) && /All\\s*\\d+/i.test(txt)) best = el;
-                        else if (r.width > 580) break;
-                        el = el.parentElement;
-                    }
-                    if (best) return best;
-                }
-                const hdr = Array.from(document.querySelectorAll('h1,h2,h3,h4,div,span,p')).find(el => el.children.length === 0 && /^Vehicle Status$/i.test((el.textContent || '').trim()));
-                let el = hdr ? hdr.parentElement : null, best = null;
-                while (el && el !== document.body) {
-                    const r = el.getBoundingClientRect();
-                    const txt = el.innerText || '';
-                    if (r.width >= 200 && r.width <= 580 && r.height >= 220 && /All\\s*\\d+/i.test(txt) && /Running\\s*\\d+/i.test(txt)) best = el;
-                    else if (r.width > 580) break;
-                    el = el.parentElement;
-                }
-                return best || (hdr ? hdr.closest('div[class]')?.parentElement : null);
-            };
-            const sideEl = findSideEl();
-            if (cleanMode === 'offline_list' && sideEl) {
-                const offPill = Array.from(sideEl.querySelectorAll('button, span, div'))
-                    .find(el => el.children.length <= 2 && /^Offline\\s*\\d+$/i.test((el.innerText || '').replace(/\\s+/g, ' ').trim()));
-                if (offPill) {
-                    offPill.click();
-                    await sleep(450);
-                    for (let w = 0; w < 10; w++) {
-                        const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
-                        if (!sk) break;
-                        await sleep(250);
-                    }
-                }
-            }
-            if (sideEl) {
-                const sc = Array.from(sideEl.querySelectorAll('div')).find(d => d.scrollHeight > d.clientHeight + 24 && d.clientHeight >= 150);
-                if (sc) sc.scrollTop = 0;
-            }
-            window.scrollTo(0, 0);
-            await sleep(220);
-            const b = sideEl ? sideEl.getBoundingClientRect() : null;
-            if (!b || b.width < 100) return { crop: null };
-            const cards = sideEl ? Array.from(sideEl.querySelectorAll('div')).filter(d => {
-                const r = d.getBoundingClientRect();
-                const t = d.innerText || '';
-                return r.width >= 160 && r.height >= 55 && r.height <= 260 &&
-                    /Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable/i.test(t) &&
-                    (t.match(/(Offline since|Stopped since|In-trip|Idle since|Idling|Network Unavailable)/gi) || []).length === 1;
-            }) : [];
-            let maxBottom = 0;
-            for (const c of cards) {
-                const cr = c.getBoundingClientRect();
-                if (cr.top < 1400 && cr.bottom > maxBottom) maxBottom = Math.min(cr.bottom, b.bottom);
-            }
-            const x = Math.max(0, Math.round(b.left - 4));
-            const y = Math.max(0, Math.round(b.top - 4));
-            const right = Math.min(1676, Math.round(b.right + 4));
-            const tightBottom = maxBottom ? Math.min(b.bottom + 4, maxBottom + 14) : b.bottom + 4;
-            const bottom = Math.min(1396, Math.max(y + 180, Math.round(tightBottom)));
-            return { crop: { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y) } };
-        }""", {"cleanMode": clean_mode})
-        time.sleep(0.2)
+        # Use the same vehicle collector and PNG layout as the Desktop extension.
+        script = os.path.join(BASE_DIR, "chrome-bridge", "offline-snapshot.js")
+        try:
+            with open(script, encoding="utf-8") as src:
+                result = page.evaluate(f"({src.read()})", {"mode": clean_mode, "counts": pill_counts})
+            png = base64.b64decode(result["panelPng"].split(",", 1)[1], validate=True)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc).splitlines()[0] or "Offline list capture failed."}
         off_file = f"offline_status_{ts}.png"
         off_path = os.path.join(snap_dir, off_file)
-        crop = meta.get("crop")
-        if crop:
-            page.screenshot(path=off_path, clip=crop)
-        else:
-            page.screenshot(path=off_path, full_page=False)
+        with open(off_path, "wb") as dest:
+            dest.write(png)
         return {
             "ok": True,
             "source": "live_offline_status",
             "counts": pill_counts,
             "composite": {
                 "mode": clean_mode,
+                "offline_count": result["offline_count"],
                 "image_url": f"/cache/snapshots/{clean_id}/{off_file}",
                 "local_path": off_path,
                 "captured_at": time.strftime("%H:%M:%S"),

@@ -52,12 +52,24 @@ function bridge(setup, handle = () => null) {
 test("offline reports use the panel image without switching tabs or windows", async () => {
   const panelPng = "data:image/png;base64,dGVzdA==";
   for (const mode of ["offline", "offline_list"]) {
-    const { capture, calls } = bridge({ ok: true, mode, panelPng, counts: { offline: 3 } });
+    const { capture, calls } = bridge({ ok: true, mode, panelPng, offline_count: 3, counts: { offline: 3 } });
     const result = await capture(mode);
     assert.equal(result.ok, true, result.error);
     assert.equal(result.composite.image_url, panelPng);
     assert.equal(result.composite.counts.offline, 3);
+    assert.equal(result.composite.offline_count, 3);
     assert.deepEqual(calls, []);
+  }
+});
+
+test("offline capture rejects clipped or unverified images from stale tabs", async () => {
+  for (const count of [undefined, 4, 49]) {
+    const { capture } = bridge({ ok: true, mode: "offline_list", panelPng: "data:image/png;base64,dGVzdA==",
+      offline_count: count, counts: { offline: 50 } });
+    const result = await capture("offline_list");
+    assert.equal(result.ok, false);
+    assert.match(result.error, /full offline list/);
+    assert.equal(result.composite, undefined);
   }
 });
 

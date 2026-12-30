@@ -91,7 +91,23 @@ class SnapshotTests(unittest.TestCase):
                 }, {}, done));
             }}};
         }""", overlay)
-        self.page.add_script_tag(path=str(Path(__file__).parents[1] / "chrome-bridge/cautio_content.js"))
+        bridge = Path(__file__).parents[1] / "chrome-bridge"
+        self.page.add_script_tag(path=str(bridge / "offline-snapshot.js"))
+        self.page.add_script_tag(path=str(bridge / "cautio_content.js"))
+
+    def assert_offline_panel(self, image, count):
+        self.assertEqual(image.format, "PNG")
+        self.assertEqual(image.size, (280, 169 + 99 * count))
+        gray = image.convert("L")
+        titles = set()
+        for i in range(count):
+            y = 169 + i * 99
+            title = gray.crop((14, y + 6, 128, y + 31))
+            status = gray.crop((24, y + 32, 152, y + 56))
+            self.assertLess(title.getextrema()[0], 110, f"Missing plate on row {i + 1}")
+            self.assertLess(status.getextrema()[0], 140, f"Missing status on row {i + 1}")
+            titles.add(title.tobytes())
+        self.assertEqual(len(titles), count, "Repeated vehicle titles in offline export")
 
     def test_offline_image_uses_only_status_panel(self):
         self.install_bridge()
@@ -118,13 +134,92 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(result["mode"], "offline_list" if mode == "offline_list" else "offline")
                 if mode == "offline_list":
                     self.assertEqual(self.page.evaluate("window.lastFilter"), "All 1")
-                image = Image.open(io.BytesIO(base64.b64decode(result["panelPng"].split(",")[1])))
-                self.assertEqual(image.format, "PNG")
-                self.assertLess(image.width, 400)
-                colors = {color: count for count, color in image.convert("RGB").getcolors(100000)}
-                self.assertGreater(colors.get((0, 128, 128), 0), 20000)
-                self.assertGreater(colors.get((0, 0, 0), 0), 100)
-                self.assertNotIn((255, 0, 255), colors)
+                with Image.open(io.BytesIO(base64.b64decode(result["panelPng"].split(",")[1]))) as image:
+                    self.assert_offline_panel(image, 1)
+                    colors = image.convert("RGB").getcolors(image.width * image.height)
+                    self.assertNotIn((255, 0, 255), {color for _, color in colors})
+
+    def virtual_offline_fleet(self, count, missing=0):
+        # At most four rows exist in the DOM. Scrolling replaces those rows.
+        self.page.evaluate("""([count, missing]) => {
+            const panel = document.querySelector("aside");
+            panel.innerHTML = `
+              <h2>Vehicle Status</h2><span>Test Fleet</span>
+              <input placeholder="Search for a vehicle">
+              <div><button id="all">All ${count + 2}</button> Running 0 Idle 1
+                Stopped 1 <button id="offline">Offline ${count}</button> Low network 0</div>
+              <div id="list" style="overflow-y:auto;height:297px"><div style="position:relative"></div></div>`;
+            const list = panel.querySelector("#list");
+            const spacer = list.firstElementChild;
+            const offline = Array.from({length:count - missing}, (_,i) =>
+                ["TEST" + String(i + 1).padStart(4, "0"), "Offline since 2 hours"]);
+            const all = [["IDLE123", "Idle since 1 hour"], ["PARK123", "Stopped since 2 days"], ...offline];
+            let rows = all;
+            const render = () => {
+                const first = Math.floor(list.scrollTop / 99);
+                spacer.style.height = rows.length * 99 + "px";
+                spacer.innerHTML = rows.slice(first, first + 4).map(([plate, status], i) => `
+                  <div style="position:absolute;top:${(first+i)*99}px;width:260px;height:89px">
+                    <strong>${plate}</strong> <span>Test Fleet</span><div>${status}</div>
+                    <button disabled>ADAS</button><button disabled>DMS</button><button disabled>Passenger</button>
+                  </div>`).join("");
+            };
+            window.filters = [];
+            panel.onclick = event => {
+                filters.push(event.target.id);
+                rows = event.target.id === "offline" ? offline : all;
+                list.scrollTop = 0;
+                render();
+            };
+            list.onscroll = render;
+            render();
+        }""", [count, missing])
+
+    def test_offline_list_includes_all_50_virtualized_vehicles(self):
+        self.install_bridge()
+        self.virtual_offline_fleet(50)
+        self.page.evaluate("""() => {
+            window.labels = [];
+            const prototype = CanvasRenderingContext2D.prototype;
+            const draw = prototype.fillText;
+            prototype.fillText = function(text, ...args) {
+                labels.push(text);
+                return draw.call(this, text, ...args);
+            };
+        }""")
+        result = self.page.evaluate("send('CAUTIO_SCAN_LIVE_SETUP', {mode:'offline_list'})")
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["offline_count"], 50)
+        self.assertEqual(result["counts"]["all"], 52)
+        self.assertEqual(result["targets"], [])
+        self.assertEqual(self.page.evaluate("filters"), ["offline", "all"])
+        labels = self.page.evaluate("labels")
+        self.assertEqual([s for s in labels if s.startswith("TEST")], [f"TEST{i:04}" for i in range(1, 51)])
+        self.assertEqual(labels.count("Offline since 2 hours"), 50)
+        self.assertEqual(labels.count("Passenger"), 50)
+        self.assertNotIn("IDLE123", labels)
+        self.assertNotIn("PARK123", labels)
+        with Image.open(io.BytesIO(base64.b64decode(result["panelPng"].split(",")[1]))) as image:
+            self.assert_offline_panel(image, 50)
+
+    def test_offline_list_rejects_missing_rows_and_restores_filter(self):
+        self.install_bridge()
+        self.virtual_offline_fleet(5, missing=1)
+        result = self.page.evaluate("send('CAUTIO_SCAN_LIVE_SETUP', {mode:'offline_list'})")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("panelPng"))
+        self.assertIn("offline", result["error"].lower())
+        self.assertEqual(self.page.evaluate("filters.at(-1)"), "all")
+
+    def test_worker_offline_list_includes_rows_below_fold(self):
+        self.page.goto("https://ind-1.cautio.ai/fleet-live-monitoring/live-tracking")
+        self.virtual_offline_fleet(8)
+        counts = {"all": 10, "running": 0, "idle": 1, "stopped": 1, "offline": 8, "low_network": 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = PlaywrightWorker()._capture_offline_side_panel(self.page, "test", "offline_list", counts, tmp, 1)
+            self.assertTrue(result["ok"], result.get("error"))
+            with Image.open(result["composite"]["local_path"]) as image:
+                self.assert_offline_panel(image, 8)
 
     def bridge_batch(self, overlay=""):
         self.install_bridge(overlay)

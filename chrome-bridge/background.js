@@ -129,6 +129,10 @@ function sendTabMessage(tabId, msg) {
   });
 }
 
+function contentScriptFiles(file) {
+  return file === "cautio_content.js" ? ["offline-snapshot.js", file] : [file];
+}
+
 async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
   if (!tab || !tab.id) return { tab: null, ping: null };
   let curTab = await chrome.tabs.get(tab.id).catch(() => tab);
@@ -154,7 +158,7 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
       ping.wa_ver !== expectedVer &&
       chrome.scripting?.executeScript
     ) {
-      await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: [scriptFile] }).catch(() => {});
+      await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: contentScriptFiles(scriptFile) }).catch(() => {});
       await sleep(80);
       const upgraded = await sendTabMessage(curTab.id, pingMsg);
       if (upgraded && !upgraded._commError) ping = upgraded;
@@ -163,7 +167,7 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
   }
 
   if (chrome.scripting?.executeScript && scriptFile) {
-    await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: [scriptFile] }).catch(() => {});
+    await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: contentScriptFiles(scriptFile) }).catch(() => {});
     await sleep(250);
   }
 
@@ -173,7 +177,7 @@ async function wakeAndEnsureTabContent(tab, pingMsg, scriptFile) {
       return { tab: curTab, ping };
     }
     if (i === 3 && chrome.scripting?.executeScript && scriptFile) {
-      await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: [scriptFile] }).catch(() => {});
+      await chrome.scripting.executeScript({ target: { tabId: curTab.id }, files: contentScriptFiles(scriptFile) }).catch(() => {});
     }
     await sleep(350);
   }
@@ -756,7 +760,7 @@ async function reinjectOpenTabs() {
           .executeScript({
             target: { tabId: t.id },
             ...(g.world ? { world: g.world } : {}),
-            files: [g.file],
+            files: contentScriptFiles(g.file),
           })
           .catch(() => {});
       }
@@ -1416,10 +1420,10 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       return { ok: false, error: ready.error || "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
     }
 
-    updateJob({ progress: { phase: "scanning", message: "Scanning all active online vehicles in background...", captured_count: 0, scanned_count: 0, total_targets: 0 } });
+    updateJob({ progress: { phase: "scanning", message: mode === "live" ? "Scanning active vehicles…" : "Collecting offline vehicles…", captured_count: 0, scanned_count: 0, total_targets: 0 } });
     const setup = await sendTabMessage(tab.id, {
       type: "CAUTIO_SCAN_LIVE_SETUP",
-      payload: { channel, maxVehicles, mode },
+      payload: { channel, maxVehicles, mode, organisation },
     });
     if (!setup || setup._commError) {
       return { ok: false, error: "Reload your ind-1.cautio.ai tab once." };
@@ -1432,6 +1436,9 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       if (!imgUrl?.startsWith("data:image/png;base64,")) {
         return { ok: false, error: "Vehicle Status image unavailable. Refresh the Cautio tab and retry." };
       }
+      if (!Number.isInteger(setup.offline_count) || setup.offline_count !== setup.counts?.offline) {
+        return { ok: false, error: "Could not verify the full offline list. Refresh the Cautio tab and retry." };
+      }
       const capturedAt = new Date().toLocaleTimeString();
       return {
         ok: true,
@@ -1440,6 +1447,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
         composite: {
           mode: setup.mode,
           channel: "OFFLINE",
+          offline_count: setup.offline_count,
           loaded_count: 0,
           total_opened: 0,
           attempted_count: 0,

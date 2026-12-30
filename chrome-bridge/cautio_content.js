@@ -619,15 +619,6 @@ if (!window.__cautioContentInstalled) {
       } catch {}
     }
     window.__cautioSnapSavedStyles = [];
-    if (window.__cautioSnapLeftOfflineTab) {
-      window.__cautioSnapLeftOfflineTab = false;
-      try {
-        const sideEl = findVehicleStatusPanel();
-        const allPill = sideEl && Array.from(sideEl.querySelectorAll("button, span, div"))
-          .find((el) => el.children.length <= 2 && /^All\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
-        if (allPill) allPill.click();
-      } catch {}
-    }
     window.dispatchEvent(new Event("resize"));
   }
 
@@ -1147,7 +1138,7 @@ if (!window.__cautioContentInstalled) {
     return true;
   }
 
-  async function prepareSnapshotView({ channel = "ADAS", maxVehicles = 6, mode = "live" }) {
+  async function prepareSnapshotView({ channel = "ADAS", maxVehicles = 6, mode = "live", organisation = "" }) {
     if (!isCautioLoggedIn()) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab." };
     }
@@ -1213,48 +1204,8 @@ if (!window.__cautioContentInstalled) {
       const scrollEl = findVehicleScrollContainer(sideEl);
 
       if (isOfflineMode) {
-        await clearOpenVideosWait();
-        if (cleanMode === "offline_list" && sideEl) {
-          const offPill = Array.from(sideEl.querySelectorAll("button, span, div"))
-            .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
-          if (offPill) {
-            offPill.click();
-            window.__cautioSnapLeftOfflineTab = true;
-            await sleep(450);
-            for (let w = 0; w < 10; w++) {
-              const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
-              if (!sk || (sk.getBoundingClientRect().width < 36 && sk.getBoundingClientRect().height < 14)) break;
-              await sleep(250);
-            }
-          }
-        }
-        if (scrollEl) scrollEl.scrollTop = 0;
-        window.scrollTo(0, 0);
-        await sleep(220);
-
-        const sideBox = sideEl ? sideEl.getBoundingClientRect() : null;
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        let crop = null;
-        if (sideBox && sideBox.width > 100 && sideBox.height > 100) {
-          const contentBottom = findOfflineBottomAnchor(sideEl);
-          const x = Math.max(0, Math.round(sideBox.left - 4));
-          const y = Math.max(0, Math.round(sideBox.top - 4));
-          const right = Math.min(vw, Math.round(sideBox.right + 4));
-          const tightBottom = contentBottom ? Math.min(sideBox.bottom + 4, contentBottom + 14) : sideBox.bottom + 4;
-          const bottom = Math.min(vh, Math.max(y + 180, Math.round(tightBottom)));
-          crop = { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
-        }
-        return {
-          ok: true,
-          mode: cleanMode,
-          counts: pillCounts,
-          loaded_count: 0,
-          total_opened: 0,
-          channel: "OFFLINE",
-          crop,
-          frames: [],
-        };
+        const snapshot = await captureOfflineSnapshot({ mode: cleanMode, counts: pillCounts, organisation });
+        return { ...snapshot, loaded_count: 0, total_opened: 0, channel: "OFFLINE", frames: [] };
       }
 
       const rawLimit = String(maxVehicles ?? "all").trim().toLowerCase();
@@ -1818,7 +1769,7 @@ if (!window.__cautioContentInstalled) {
     return canvas.toDataURL("image/png");
   }
 
-  async function scanLiveSetup({ channel = "ADAS", maxVehicles = "all", mode = "live" }) {
+  async function scanLiveSetup({ channel = "ADAS", maxVehicles = "all", mode = "live", organisation = "" }) {
     if (!isCautioLoggedIn()) {
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab." };
     }
@@ -1865,37 +1816,13 @@ if (!window.__cautioContentInstalled) {
       }
     }
 
+    if (isOfflineMode) {
+      return captureOfflineSnapshot({ mode: cleanMode, counts: pillCounts, organisation });
+    }
     const sideEl = findVehicleStatusPanel();
     const scrollEl = findVehicleScrollContainer(sideEl);
     if (scrollEl) scrollEl.scrollTop = 0;
     window.scrollTo(0, 0);
-
-    if (isOfflineMode) {
-      if (cleanMode === "offline_list" && sideEl) {
-        const offPill = Array.from(sideEl.querySelectorAll("button, span, div"))
-          .find((el) => el.children.length <= 2 && /^Offline\s*\d+$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
-        if (offPill) {
-          offPill.click();
-          window.__cautioSnapLeftOfflineTab = true;
-          await sleep(450);
-          for (let w = 0; w < 10; w++) {
-            const sk = sideEl.querySelector('[class*="animate-pulse"], [class*="skeleton"], svg[class*="animate-spin"]');
-            if (!sk || (sk.getBoundingClientRect().width < 36 && sk.getBoundingClientRect().height < 14)) break;
-            await sleep(250);
-          }
-        }
-      }
-      if (scrollEl) scrollEl.scrollTop = 0;
-      await sleep(160);
-      try {
-        const current = inspectVehiclePanelState(10);
-        if (!current.ready) throw new Error("Cautio Vehicle Status is still loading. Retry capture.");
-        const panelPng = await renderStatusPanel(current.sideEl);
-        return { ok: true, mode: cleanMode, counts: current.counts, panelPng, targets: [] };
-      } finally {
-        restoreSnapshotLayout();
-      }
-    }
 
     const rawLimit = String(maxVehicles ?? "all").trim().toLowerCase();
     const limitNum = (rawLimit === "all" || rawLimit === "0" || rawLimit === "")
