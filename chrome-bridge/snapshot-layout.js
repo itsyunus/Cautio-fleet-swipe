@@ -1,30 +1,39 @@
 // Shared by the extension worker and Fleet Swipe's trim/restore controls.
 globalThis.SnapshotLayout = (() => {
-  // Live Tracking spreads the remaining players across the entire last row.
+  // Measurements from the desktop Live Tracking captures. Keep the original
+  // 16:9 image inside the player when a partial last row expands to fill it.
   function geometry(count, hasSidebar) {
-    const compact = count > 9;
-    const cols = compact ? 4 : count === 1 ? 1 : count === 2 || count === 4 ? 2 : 3;
-    const sideW = hasSidebar ? (compact ? 190 : 297) : 0;
-    const gridW = compact ? 1171 : cols === 1 ? 960 : cols === 2 ? 1434 : 1435;
-    const gap = compact ? 5 : 14;
-    const left = sideW + (compact ? 5 : 11);
+    // columns, panel width, row width, top inset, gutter, height limit, bar top, bar height
+    const [cols, panel, grid, top, gap, cap, barY, barH] =
+      count <= 6 ? [2, 218, 816, 58, 6, 282, 10, 27] :
+      count <= 8 ? [3, 222, 970, 66, 6, 282, 18, 27] :
+      count === 9 ? [3, 297, 1435, 81, 14, 540, 17, 36] :
+      count <= 11 ? [4, 223, 1266, 57, 6, 282, 9, 27] :
+      count === 12 ? [3, 198, 1066, 52, 5, 250, 9, 24] :
+      count <= 14 ? [4, 190, 1171, 42, 5, 250, 0, 23] :
+      count <= 16 ? [4, 199, 1265, 54, 5, 250, 11, 24] :
+      count <= 20 ? [4, 152, 864, 39, 4, 188, 7, 18] :
+      [5, 205, 1455, 48, 5, 250, 5, 24];
+    const compact = barH < 36;
+    const sideW = hasSidebar ? panel : 0;
+    const left = sideW + (compact ? gap : 11);
     const tiles = [];
-    let y = compact ? 42 : 81;
+    let y = top;
     for (let i = 0; i < count; i += cols) {
       const rowSize = Math.min(cols, count - i);
-      const pitch = (gridW + gap) / rowSize;
-      const h = compact
-        ? Math.min(250, Math.round((pitch - 10) * 9 / 16))
-        : Math.min(540, Math.round((pitch - gap) * 9 / 16));
-      // Fractional row gutters at the compact zoom accumulate one pixel every three rows.
-      if (compact && i && i % (3 * cols) === 0) y++;
+      const pitch = (grid + gap) / rowSize;
+      const inset = !compact ? 0 : gap === 4 ? 3 : 5;
+      const h = Math.min(cap, Math.round((pitch - gap - inset) * 9 / 16));
+      if (gap === 5 && i && i % (3 * cols) === 0) y++;
       for (let col = 0; col < rowSize; col++) {
         const x = Math.round(col * pitch);
         tiles.push({ x: left + x, y, w: Math.round((col + 1) * pitch) - x - gap, h });
       }
-      y += h + (compact ? 5 : 8);
+      y += h + (compact ? gap : 8);
     }
-    return { compact, sideW, tiles, width: left + gridW + (compact ? 8 : 7), height: y };
+    const right = !compact ? 7 : gap === 5 ? 8 : gap === 4 ? 4 : 5;
+    return { compact, sideW, tiles, width: left + grid + right,
+      height: y - (gap === 6 ? 1 : 0), barY, barH };
   }
 
   function rounded(ctx, x, y, w, h, radius) {
@@ -49,12 +58,12 @@ globalThis.SnapshotLayout = (() => {
 
   // Reflow the live card data at the compact zoom instead of shrinking a
   // viewport-sized screenshot. This also lets trim/restore update the pills.
-  function drawPanel(ctx, panel, counts, items, compact, height) {
+  function drawPanel(ctx, panel, counts, items, sideW, height, barY) {
     ctx.save();
-    const scale = compact ? 1 : 1.5;
-    if (!compact) ctx.translate(12, 15);
+    const scale = sideW === 297 ? 1.5 : (sideW + 9) / 199;
+    ctx.translate(Math.max(0, sideW - 190 * scale), barY);
     ctx.scale(scale, scale);
-    const bottom = Math.floor((height - 16) / scale);
+    const bottom = Math.floor((height - barY - 4) / scale);
     const ink = "#111";
     const line = "#e4e4e4";
     const gray = "#919191";
@@ -133,14 +142,19 @@ globalThis.SnapshotLayout = (() => {
       }
       for (const dy of [12, 16, 20]) box(ctx, 150, y + dy, 2, 2, 1, ink);
       const running = card.isRunning;
+      const inactive = /^(offline|network unavailable)/i.test(card.status);
+      const stopped = /^stopped/i.test(card.status);
+      const [bg, dot, fg] = inactive ? ["#f5f5f5", "#999", ink] :
+        stopped ? ["#fef3c7", "#ffad00", "#994400"] :
+        running ? ["#dafce6", "#00d874", "#006937"] : ["#def2fe", "#00aff4", "#00588c"];
       ctx.font = "500 8px Arial, sans-serif";
       const status = fit(card.status || (running ? "In-trip" : "Idle"), 125);
-      box(ctx, 10, y + 30, Math.ceil(ctx.measureText(status).width) + 25, 18, 9, running ? "#dafce6" : "#def2fe");
-      box(ctx, 16, y + 37, 4, 4, 2, running ? "#00d874" : "#00aff4");
-      text(status, 24, y + 39, 8, running ? "#006937" : "#00588c", 600);
+      box(ctx, 10, y + 30, Math.ceil(ctx.measureText(status).width) + 25, 18, 9, bg);
+      box(ctx, 16, y + 37, 4, 4, 2, dot);
+      text(status, 24, y + 39, 8, fg, 600);
       for (const p of pills) {
         box(ctx, p.x + 0.5, p.y + 0.5, p.w, 14, 7, p.active ? "#1d1d1d" : "#fff", p.active ? "#1d1d1d" : line);
-        text(p.name, p.x + p.w / 2, p.y + 7.5, 8, p.active ? "#fff" : ink, 600, "center");
+        text(p.name, p.x + p.w / 2, p.y + 7.5, 8, p.active ? "#fff" : inactive ? gray : ink, 600, "center");
       }
       y += cardH + 9;
     }
@@ -233,7 +247,7 @@ globalThis.SnapshotLayout = (() => {
 
   async function render(canvas, side, items, counts, channel, loadImage, panel) {
     const hasCards = !!panel?.cards?.length;
-    const { compact, sideW, tiles, width, height } = geometry(items.length, hasCards || !!side);
+    const { compact, sideW, tiles, width, height, barY, barH } = geometry(items.length, hasCards || !!side);
     canvas.width = width;
     const sideH = side ? Math.round(side.height * sideW / side.width) : 0;
     canvas.height = compact ? height : Math.max(height, sideH);
@@ -244,20 +258,20 @@ globalThis.SnapshotLayout = (() => {
     ctx.textBaseline = "middle";
     const c = counts || {};
     if (sideW) {
-      if (hasCards && (compact || !side)) drawPanel(ctx, panel, c, items, compact, canvas.height);
+      if (hasCards) drawPanel(ctx, panel, c, items, sideW, canvas.height, barY);
       else ctx.drawImage(side, 0, 0, sideW, sideH);
       ctx.fillStyle = "#e4e4e4";
       ctx.fillRect(sideW - 1, 0, 1, canvas.height - (compact ? 16 : 0));
     }
     const barX = sideW + (compact ? 3 : 4);
     const barW = width - barX - (compact ? 5 : 0);
-    box(ctx, barX, compact ? 0 : 17, barW, compact ? 23 : 36, compact ? 5 : 8, "#1d1d1d");
+    box(ctx, barX, barY, barW, barH, compact ? 5 : 8, "#1d1d1d");
     ctx.fillStyle = "#fff";
     ctx.textAlign = "center";
-    ctx.font = compact ? "600 9px Arial, sans-serif" : "500 14px Arial, sans-serif";
+    ctx.font = compact ? `600 ${Math.round(barH * 0.39)}px Arial, sans-serif` : "500 14px Arial, sans-serif";
     const title = sideW ? "Clear All Videos"
       : `Clear All Videos   ·   All: ${c.all ?? c.total ?? items.length}  Running: ${c.running ?? "?"}  Idle: ${c.idle ?? "?"}  Offline: ${c.offline ?? "?"}  (${channel || "LIVE"})`;
-    ctx.fillText(title, barX + barW / 2, compact ? 11.5 : 36);
+    ctx.fillText(title, barX + barW / 2, barY + barH / 2);
 
     for (const [i, item] of items.entries()) {
       const tile = tiles[i];
@@ -271,8 +285,13 @@ globalThis.SnapshotLayout = (() => {
         const fw = compact ? Math.min(w, 2 * Math.round(frame.width * scale / 2)) : Math.round(frame.width * scale);
         const fh = Math.round(frame.height * scale);
         ctx.drawImage(frame, x + Math.floor((w - fw) / 2), y + Math.floor((h - fh) / 2), fw, fh);
-        badges(ctx, item, tile, compact);
-        if (compact) controls(ctx, tile, item.playback);
+        // Controls and badges follow the same browser zoom as the sidebar.
+        const zoom = compact ? barH / 23 : 1;
+        ctx.translate(x, y);
+        ctx.scale(zoom, zoom);
+        const local = { x: 0, y: 0, w: w / zoom, h: h / zoom };
+        badges(ctx, item, local, compact);
+        if (compact) controls(ctx, local, item.playback);
       } finally {
         ctx.restore();
         frame.close?.();

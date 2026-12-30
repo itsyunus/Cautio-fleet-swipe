@@ -8,6 +8,7 @@ const background = readFileSync(new URL("../chrome-bridge/background.js", import
 function bridge(setup, handle = () => null) {
   const calls = [];
   const events = { addListener() {} };
+  let listener;
   const tab = {
     id: 5, autoDiscardable: true, windowId: 1, active: false, status: "complete",
     url: "https://ind-1.cautio.ai/fleet-live-monitoring/live-tracking?orgs=test:0",
@@ -17,7 +18,7 @@ function bridge(setup, handle = () => null) {
     // Leave the unrelated local-server polling loop pending.
     fetch: () => new Promise(() => {}), setTimeout, clearTimeout,
     chrome: {
-      runtime: { onMessage: events, onStartup: events, onInstalled: events },
+      runtime: { onMessage: { addListener(fn) { listener = fn; } }, onStartup: events, onInstalled: events },
       alarms: { onAlarm: events },
       tabs: {
         query: async () => [tab],
@@ -28,7 +29,9 @@ function bridge(setup, handle = () => null) {
           assert.equal(id, tab.id);
           if (msg.type === "CAUTIO_CHECK_STATUS") return reply({ connected: true });
           if (msg.type === "CAUTIO_SCAN_LIVE_SETUP") return reply(setup);
-          reply(handle(msg) || { ok: true });
+          const res = handle(msg);
+          if (res instanceof Promise) res.then(reply);
+          else reply(res || { ok: true });
         },
       },
       windows: {
@@ -42,7 +45,8 @@ function bridge(setup, handle = () => null) {
   runInNewContext(background, env);
   // The real OffscreenCanvas renderer is covered in test_snapshots.py.
   env.buildCautioCompositePng = async () => "data:image/png;base64,dGVzdA==";
-  return { calls, env, capture: (mode, vehicles = []) => env.executeSnapshotScanCore({ orgId: "test", mode, vehicles }) };
+  const send = (msg, id = tab.id) => new Promise(resolve => listener(msg, { tab: { id } }, resolve));
+  return { calls, env, send, capture: (mode, vehicles = []) => env.executeSnapshotScanCore({ orgId: "test", mode, vehicles }) };
 }
 
 test("offline reports use the panel image without switching tabs or windows", async () => {
@@ -154,5 +158,94 @@ test("composer recipients never inherit an unrelated name or link from the clien
     assert.equal(result.ok, true);
     assert.equal(staged.group_name, name);
     assert.equal(staged.group_link, link);
+  }
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("Stop & Use returns partial frames from a stalled first batch and ignores late frames", async () => {
+  let active, released, cancelled;
+  const { env, send } = bridge(live, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") {
+      active = msg.payload;
+      return new Promise(resolve => { released = resolve; });
+    }
+    if (msg.type === "CAUTIO_STOP_BATCH") cancelled = msg.batchId;
+  });
+  const { job_id } = env.startSnapshotJob("test");
+  await flush();
+  const partial = {
+    type: "CAUTIO_BATCH_FRAMES", jobId: job_id, batchId: active.batchId,
+    opened: [{ ...targets[1], dataUrl: jpeg }],
+  };
+  assert.equal((await send(partial, 99)).ok, false);
+  assert.equal((await send({ ...partial, batchId: "stale" })).ok, false);
+  assert.equal((await send(partial)).ok, true);
+  assert.equal(env.getSnapshotJobStatus(job_id).progress.captured_count, 1);
+  const stop = await send({ type: "LOCAL_API", path: "/api/client/snapshots/stop", method: "POST", body: { job_id, cancel: false } });
+  assert.equal(stop.ok, true);
+  await flush();
+  const result = env.getSnapshotJobStatus(job_id);
+  assert.equal(cancelled, active.batchId);
+  assert.equal(result.status, "done", result.error);
+  assert.equal(result.composite.loaded_count, 1);
+  assert.equal(result.composite.attempted_count, 7);
+  assert.equal(result.items[0].vehicle_number, targets[1].plate);
+  assert.equal((await send(partial)).ok, false);
+  released({ ok: true, opened: [{ ...targets[0], dataUrl: jpeg }] });
+  await flush();
+  assert.equal(env.getSnapshotJobStatus(job_id).items.length, 1);
+});
+
+test("Stop & Use preserves completed device stills without waiting for the next device request", async () => {
+  let commands = 0;
+  const { env } = bridge(live, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") return { ok: true, opened: [] };
+    if (msg.type === "CAUTIO_API_BATCH") {
+      if (++commands > 1) return new Promise(() => {});
+      return { ok: true, results: msg.calls.map(() => ({ ok: true, data: { image: jpeg } })) };
+    }
+  });
+  env.decodeImageBitmap = async () => ({ width: 640, height: 360, close() {} });
+  const { job_id } = env.startSnapshotJob("test", "ALL", "all", 9, "live", vehicles);
+  await flush();
+  assert.equal(commands, 2);
+  assert.equal(env.getSnapshotJobStatus(job_id).progress.captured_count, 4);
+  env.stopSnapshotJob(job_id, false);
+  await flush();
+  const result = env.getSnapshotJobStatus(job_id);
+  assert.equal(result.status, "done");
+  assert.equal(result.composite.loaded_count, 4);
+});
+
+test("cancel discards results and never turns a stalled job into a successful capture", async () => {
+  const { env } = bridge(live, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") return new Promise(() => {});
+  });
+  const { job_id } = env.startSnapshotJob("test");
+  await flush();
+  assert.equal(env.stopSnapshotJob(job_id, false).ok, false);
+  env.stopSnapshotJob(job_id, true);
+  await flush();
+  assert.equal(env.getSnapshotJobStatus(job_id).status, "cancelled");
+  assert.equal(env.getSnapshotJobStatus(job_id).composite, undefined);
+});
+
+test("all 1–50 camera layouts fit without overlap or missing last-row tiles", () => {
+  const { env } = bridge(live);
+  for (let n = 1; n <= 50; n++) {
+    const { tiles, width, height, sideW } = env.SnapshotLayout.geometry(n, true);
+    assert.equal(tiles.length, n);
+    for (const [i, tile] of tiles.entries()) {
+      assert.ok(tile.x > sideW && tile.x + tile.w <= width && tile.y + tile.h <= height);
+      if (i) {
+        const prev = tiles[i - 1];
+        assert.ok(prev.y === tile.y ? tile.x > prev.x + prev.w : tile.y > prev.y + prev.h);
+      }
+    }
+    const rightInset = width - tiles.at(-1).x - tiles.at(-1).w;
+    assert.ok(rightInset >= 4 && rightInset <= 8);
+    if (n === 3) assert.deepEqual([width, height, tiles[2].y, tiles[2].h], [1045, 576, 289, 282]);
+    if (n === 14) assert.deepEqual([width, height, tiles[12].y, tiles[12].h], [1374, 793, 538, 250]);
   }
 });

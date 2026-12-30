@@ -820,6 +820,10 @@ class CautioClient:
                     "local_path": fpath,
                     "captured_at": time.strftime("%H:%M:%S"),
                 })
+                if job:
+                    job["progress"] = {**job.get("progress", {}), "phase": "device_fallback",
+                                       "captured_count": len(captured),
+                                       "message": f"Captured {len(captured)} device snapshots…"}
 
         if job and job.get("cancelled"):
             return {"ok": False, "cancelled": True, "error": "Snapshot scan cancelled."}

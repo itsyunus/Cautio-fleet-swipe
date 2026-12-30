@@ -86,7 +86,9 @@ class SnapshotTests(unittest.TestCase):
         self.page.evaluate("""overlay => {
             window.overlay = overlay;
             chrome.runtime = {onMessage: {addListener: fn => {
-                window.send = (type, payload) => new Promise(done => fn({type, payload, calls: payload?.calls}, {}, done));
+                window.send = (type, payload) => new Promise(done => fn({
+                    type, payload, calls: payload?.calls, batchId: payload?.batchId
+                }, {}, done));
             }}};
         }""", overlay)
         self.page.add_script_tag(path=str(Path(__file__).parents[1] / "chrome-bridge/cautio_content.js"))
@@ -142,6 +144,47 @@ class SnapshotTests(unittest.TestCase):
     def test_bridge_hidden_live_tracks(self):
         opened = self.bridge_batch("<style>video {display:none}</style>")
         self.assertEqual(len(opened), 3)
+
+    def test_stop_button_during_first_batch(self):
+        self.install_bridge()
+        self.page.evaluate("""async () => {
+            const {targets} = await send("CAUTIO_SCAN_LIVE_SETUP", {channel:"ALL"});
+            const panel = document.querySelector('aside');
+            const open = panel.onclick;
+            panel.onclick = e => {
+                window.overlay = e.target.textContent === "DMS" ? '<div class="status">Connecting...</div>' : "";
+                open(e);
+            };
+            window.reported = [];
+            chrome.runtime.sendMessage = async msg => {
+                if (msg.type === "CAUTIO_BATCH_FRAMES") reported.push(...msg.opened.map(f => f.channel));
+                return {ok:true};
+            };
+            send("CAUTIO_OPEN_BATCH", {jobId:"case", batchId:"case:1", targets, waitMs:14000})
+                .then(result => window.finished = result);
+        }""")
+        self.page.wait_for_function("reported.length === 2", timeout=4000)
+        self.assertCountEqual(self.page.evaluate("reported"), ["ADAS", "REAR"])
+        app = (Path(__file__).parents[1] / "web/app.js").read_text()
+        self.page.add_script_tag(content="""
+            const $ = id => document.getElementById(id);
+            const state = {snapshotJobId:"case", snapshotProgress:{captured_count:1}};
+            const api = async (path, opts) => {
+                window.stopBody = JSON.parse(opts.body);
+                return send("CAUTIO_STOP_BATCH", {batchId:"case:1"});
+            };
+            const progressGrid = document.body.appendChild(document.createElement("div"));
+        """ + app[app.index("function renderSnapshotProgress"):app.index("function renderSnapshotGrid")])
+        self.page.evaluate("renderSnapshotProgress(progressGrid)")
+        stop = self.page.locator("#btn-snap-stop-use")
+        stop.hover()
+        self.page.mouse.down()
+        self.page.evaluate("state.snapshotProgress.captured_count = 2; renderSnapshotProgress(progressGrid)")
+        self.page.mouse.up()
+        self.page.wait_for_function("window.finished?.ok", timeout=2000)
+        self.assertEqual(self.page.evaluate("stopBody"), {"job_id": "case", "cancel": False})
+        self.assertTrue(stop.is_disabled())
+        self.assertEqual(self.page.evaluate("finished.opened.length"), 0)  # already acknowledged
 
     def test_bridge_loading_overlays(self):
         for overlay in (

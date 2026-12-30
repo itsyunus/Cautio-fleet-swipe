@@ -87,28 +87,47 @@ def _draw_player_controls(tile: Image.Image, playback: dict, font) -> None:
     tile.alpha_composite(footer, (0, height - footer.height))
 
 
+def _snapshot_profile(count: int):
+    """Columns, panel, grid width, top, gap, height limit, bar y and height."""
+    if count <= 6:
+        return 2, 218, 816, 58, 6, 282, 10, 27
+    if count <= 8:
+        return 3, 222, 970, 66, 6, 282, 18, 27
+    if count == 9:
+        return 3, 297, 1435, 81, 14, 540, 17, 36
+    if count <= 11:
+        return 4, 223, 1266, 57, 6, 282, 9, 27
+    if count == 12:
+        return 3, 198, 1066, 52, 5, 250, 9, 24
+    if count <= 14:
+        return 4, 190, 1171, 42, 5, 250, 0, 23
+    if count <= 16:
+        return 4, 199, 1265, 54, 5, 250, 11, 24
+    if count <= 20:
+        return 4, 152, 864, 39, 4, 188, 7, 18
+    return 5, 205, 1455, 48, 5, 250, 5, 24
+
+
 def _snapshot_grid(count: int, side_w: int) -> tuple[int, int, list[tuple]]:
     """Return the canvas size and the per-feed rectangles, in capture order."""
-    compact = count > 9
-    cols = 4 if compact else 1 if count == 1 else 2 if count in (2, 4) else 3
-    grid_w = 1171 if compact else {1: 960, 2: 1434, 3: 1435}[cols]
-    gap = 5 if compact else 14
-    left = side_w + (5 if compact else 11)
-    y = 42 if compact else 81
+    cols, _, grid_w, y, gap, cap, _, bar_h = _snapshot_profile(count)
+    compact = bar_h < 36
+    left = side_w + (gap if compact else 11)
     cells = []
     for first in range(0, count, cols):
-        # A partial row shares the same width as all the full rows.
         row_size = min(cols, count - first)
         pitch = (grid_w + gap) / row_size
-        height = min(250 if compact else 540, int((pitch - (10 if compact else gap)) * 9 / 16 + 0.5))
-        if compact and first and first % (3 * cols) == 0:
+        inset = 0 if not compact else 3 if gap == 4 else 5
+        height = min(cap, int((pitch - gap - inset) * 9 / 16 + 0.5))
+        if gap == 5 and first and first % (3 * cols) == 0:
             y += 1
         for col in range(row_size):
             x = int(col * pitch + 0.5)
             width = int((col + 1) * pitch + 0.5) - x - gap
             cells.append((left + x, y, width, height))
-        y += height + (5 if compact else 8)
-    return left + grid_w + (8 if compact else 7), y, cells
+        y += height + (gap if compact else 8)
+    right = 7 if not compact else 8 if gap == 5 else 4 if gap == 4 else 5
+    return left + grid_w + right, y - (1 if gap == 6 else 0), cells
 
 
 def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[dict], counts: dict | None, channel: str, out_path: str) -> str:
@@ -116,7 +135,8 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
     if not frame_items:
         return ""
     n = len(frame_items)
-    compact = n >= 10
+    _, panel_width, _, _, _, _, bar_y, bar_h = _snapshot_profile(n)
+    compact = bar_h < 36
 
     side_img = None
     side_w = 0
@@ -125,7 +145,7 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
         try:
             with Image.open(side_panel_path) as s_raw:
                 s_conv = s_raw.convert("RGBA")
-                side_w = 190 if compact else 297
+                side_w = panel_width
                 side_h = max(1, round((s_conv.height / max(1, s_conv.width)) * side_w))
                 side_img = s_conv.resize((side_w, side_h), Image.Resampling.LANCZOS)
         except Exception:
@@ -144,7 +164,7 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
     draw = ImageDraw.Draw(canvas)
     if side_img is not None:
         draw.line([(side_w - 1, 0), (side_w - 1, total_h - (17 if compact else 1))], fill="#e4e4e4")
-    bar_x, bar_y, bar_h, bar_right = (side_w + 3, 0, 23, total_w - 6) if compact else (side_w + 4, 17, 36, total_w - 1)
+    bar_x, bar_right = (side_w + 3, total_w - 6) if compact else (side_w + 4, total_w - 1)
     draw.rounded_rectangle([(bar_x, bar_y), (bar_right, bar_y + bar_h - 1)], radius=5 if compact else 8, fill="#1d1d1d")
     c = counts or {}
     bar_text = (
@@ -152,7 +172,7 @@ def build_cautio_composite_png(side_panel_path: str | None, frame_items: list[di
         if side_img is not None
         else f"Clear All Videos   ·   All: {c.get('all', n)}  Running: {c.get('running', '?')}  Idle: {c.get('idle', '?')}  Offline: {c.get('offline', '?')}  ({channel or 'LIVE'})"
     )
-    bar_font = _load_ui_font(9 if compact else 14)
+    bar_font = _load_ui_font(round(bar_h * 0.39))
     draw.text(((bar_x + bar_right) // 2, bar_y + bar_h // 2), bar_text, font=bar_font, anchor="mm", fill="white")
 
     pill_h, pill_pad, pill_y = (22, 5, 10) if compact else (32, 8, 16)
@@ -804,7 +824,6 @@ class PlaywrightWorker:
         while time.time() < deadline_t:
             if job and (job.get("cancelled") or job.get("stop_early")):
                 break
-            time.sleep(0.5)
             step_items = page.evaluate("""({ targets }) => {
                 if (!window.__pwSnap) return [];
                 return window.__pwSnap.pollStep(targets);
@@ -845,15 +864,18 @@ class PlaywrightWorker:
                     except Exception:
                         pass
 
-            if all(
-                f"{t['plate']}__{t['channel']}" in batch_done
-                and batch_done[f"{t['plate']}__{t['channel']}"]["ticksLive"] >= 2
-                for t in opened_targets
-            ):
+            if job and batch_done:
+                loaded = len(captured_map.keys() | batch_done.keys())
+                self._update_job(job, progress={
+                    **job.get("progress", {}), "captured_count": loaded,
+                    "message": f"Captured {loaded} live cameras…",
+                })
+            if len(batch_done) == len(opened_targets):
                 break
+            time.sleep(0.15)
 
         # Final pass if anything finished right at the deadline
-        if not (job and (job.get("cancelled") or job.get("stop_early"))):
+        if len(batch_done) < len(opened_targets) and not (job and (job.get("cancelled") or job.get("stop_early"))):
             final_items = page.evaluate("""({ targets }) => {
                 if (!window.__pwSnap) return [];
                 return window.__pwSnap.pollStep(targets);
@@ -1161,10 +1183,9 @@ class PlaywrightWorker:
                     if (!clr) return;
                     clr.click();
                     for (let w = 0; w < 12; w++) {
-                        await sleep(220);
                         if (!findClearBtn() && querySelectorAllDeep(document, 'video').length === 0) break;
+                        await sleep(100);
                     }
-                    await sleep(220);
                 };
 
                 const findSingleTileRoot = (mediaEl, scope) => {
@@ -1448,7 +1469,7 @@ class PlaywrightWorker:
                         window.__pwSnap._diag = { clicked: 0, mediaFound: 0, readyVideosFound: 0, liveTracksFound: 0, connectingBlocked: 0, blankFramesSkipped: 0 };
                         const sEl = findSideEl();
                         const scEl = findScrollEl(sEl);
-                        const fresh = await scanAllActiveCards();
+                        const fresh = collectVisibleActive(sEl);
                         const opened = [];
                         for (const item of batchList) {
                             // A channel selection can replace the card or its controls.
@@ -1475,16 +1496,14 @@ class PlaywrightWorker:
                             if (found) {
                                 try {
                                     found.cardObj.card.scrollIntoView({ block: 'center' });
-                                    await sleep(40);
                                     found.btn.click();
                                     opened.push({ plate: found.cardObj.plate, channel: item.channel, isRunning: found.cardObj.isRunning });
                                 } catch {}
-                                await sleep(90);
+                                await window.scheduler?.yield?.();
                             }
                         }
                         window.__pwSnap._diag.clicked = opened.length;
                         if (scEl) scEl.scrollTop = 0;
-                        await sleep(450);
                         if (findVidPane()) {
                             expandPane();
                             window.__pwSnap._expanded = true;

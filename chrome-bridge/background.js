@@ -1162,7 +1162,7 @@ function pruneOldSnapshotJobs() {
   }
 }
 
-async function resolveBatchFrames(opened) {
+function resolveBatchFrames(opened) {
   const out = [];
   for (const o of opened || []) {
     const dataUrl = o.dataUrl || "";
@@ -1235,11 +1235,12 @@ function matchSnapshotTargetDevice(vehicles, target) {
   return null;
 }
 
-async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehicles, diag, job) {
+async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehicles, diag, job, onFrame) {
   if (!missingTargets?.length) return [];
   let vehicles = Array.isArray(passedVehicles) && passedVehicles.length ? passedVehicles : [];
   if (!vehicles.length) {
     for (const entityType of [0, 1]) {
+      if (job?.cancelled || job?.stopEarly) return [];
       const [res] = await cautioBatch([
         {
           method: "GET",
@@ -1269,20 +1270,11 @@ async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehic
     path: `/v2/organisations/${cleanId}/devices/${devCh.devId}/snapshot`,
     params: { channel_id: devCh.chIdx, num_shots: 1, resolution: 2, quality: 1, purpose: "snapshot" },
   }));
-  const results = [];
-  for (let i = 0; i < apiCalls.length; i += 4) {
-    if (job?.cancelled || job?.stopEarly) break;
-    const chunk = apiCalls.slice(i, i + 4);
-    const response = await cautioBatch(chunk);
-    results.push(...chunk.map((_, idx) => response[idx]));
-  }
   const out = [];
-  for (let i = 0; i < matched.length; i++) {
-    if (job?.cancelled || job?.stopEarly) break;
-    const r = results[i];
+  async function decodeStill(r, i) {
     if (!r?.ok) {
       diag.deviceError = r?.status ? `Device snapshot request returned HTTP ${r.status}.` : "Device snapshot request failed.";
-      continue;
+      return;
     }
     const body = r.data || {};
     const payload = (body.data && typeof body.data === "object" && !Array.isArray(body.data)) ? body.data : body;
@@ -1302,12 +1294,22 @@ async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehic
     if (!valid) {
       diag.deviceError = dataUrl ? "Device returned an unreadable image." : "Device returned no image.";
     } else {
-      out.push({
+      const frame = {
         plate: matched[i].target.plate,
         channel: matched[i].target.channel,
         dataUrl,
-      });
+      };
+      if (job?.cancelled || job?.stopEarly) return;
+      out.push(frame);
+      onFrame?.(frame);
     }
+  }
+  for (let i = 0; i < apiCalls.length; i += 4) {
+    if (job?.cancelled || job?.stopEarly) break;
+    const chunk = apiCalls.slice(i, i + 4);
+    const response = await cautioBatch(chunk);
+    if (job?.cancelled || job?.stopEarly) break;
+    await Promise.all(chunk.map((_, j) => decodeStill(response[j], i + j)));
   }
   return out;
 }
@@ -1480,124 +1482,72 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     let batchNum = 0;
     let retryError = "";
 
-    // Phase 1: Open fresh active vehicles in batches of 4 silently in background tab (never switch tabs!)
-    while (pendingFresh.length > 0 && !job?.cancelled && !job?.stopEarly) {
-      batchNum++;
-      const batch = pendingFresh.splice(0, batchSize);
-      const checkedCount = totalTargets - pendingFresh.length;
-      updateJob({
-        progress: {
-          phase: "capturing",
-          batch_num: batchNum,
-          captured_count: capturedMap.size,
-          scanned_count: checkedCount,
-          total_targets: totalTargets,
-          message: `Batch ${batchNum}: Capturing ${batch.length} camera(s) in background (${capturedMap.size} captured, ${checkedCount}/${totalTargets})...`,
-        },
-      });
+    const interrupted = () => job?.cancelled || job?.stopEarly;
+    const waitFor = task => job ? Promise.race([task, job.interrupted]) : task;
+    const accept = frame => {
+      const key = frame.plate + "__" + frame.channel;
+      if (interrupted() || capturedMap.has(key)) return;
+      capturedMap.set(key, frame);
+      if (job) updateJob({ progress: {
+        ...job.progress, captured_count: capturedMap.size,
+        message: `Captured ${capturedMap.size} of ${totalTargets} cameras…`,
+      } });
+    };
 
-      const batchRes = await sendTabMessage(tab.id, {
+    async function captureBatch(batch, retry) {
+      const batchId = job && job.id + ":" + (++batchNum);
+      const current = new Set(batch.map(t => t.plate + "__" + t.channel));
+      const receive = opened => {
+        for (const frame of resolveBatchFrames(opened)) {
+          if (current.has(frame.plate + "__" + frame.channel)) accept(frame);
+        }
+      };
+      if (job) {
+        job.activeBatch = { tabId: tab.id, batchId, receive };
+        updateJob({ progress: {
+          phase: retry ? "retrying_last" : "capturing", batch_num: batchNum,
+          captured_count: capturedMap.size, scanned_count: totalTargets - pendingFresh.length,
+          total_targets: totalTargets,
+          message: `${retry ? "Retrying" : "Opening"} ${batch.length} cameras · ${capturedMap.size} of ${totalTargets} captured…`,
+        } });
+      }
+      const result = await waitFor(sendTabMessage(tab.id, {
         type: "CAUTIO_OPEN_BATCH",
-        payload: { targets: batch, waitMs: 14000, allowCrop: false },
-      });
-
-      if (batchRes && !batchRes._commError && batchRes.ok) {
-        mergeBatchDiag(diagSummary, batchRes.diag);
-        const resolved = await resolveBatchFrames(batchRes.opened || []);
-        for (const fr of resolved) {
-          const k = `${fr.plate}__${fr.channel}`;
-          if (!capturedMap.has(k)) capturedMap.set(k, fr);
-        }
-        await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
-
-        for (const orig of batch) {
-          const k = `${orig.plate}__${orig.channel}`;
-          if (!capturedMap.has(k)) {
-            retryLastQueue.push(orig);
-          }
-        }
+        payload: { jobId: job?.id, batchId, targets: batch, waitMs: retry ? 11000 : 14000, allowCrop: false },
+      }));
+      if (job) job.activeBatch = null;
+      if (interrupted()) return;
+      if (result?.ok) {
+        mergeBatchDiag(diagSummary, result.diag);
+        receive(result.opened);
       } else {
-        retryError = batchRes?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
-        await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
-        retryLastQueue.push(...batch);
+        retryError = result?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
       }
-
-      updateJob({
-        progress: {
-          phase: "capturing",
-          batch_num: batchNum,
-          captured_count: capturedMap.size,
-          scanned_count: totalTargets - pendingFresh.length,
-          total_targets: totalTargets,
-          message: `Captured ${capturedMap.size} live camera(s) (${totalTargets - pendingFresh.length}/${totalTargets} checked)...`,
-        },
-      });
+      if (!retry) {
+        retryLastQueue.push(...batch.filter(t => !capturedMap.has(t.plate + "__" + t.channel)));
+      }
+      await waitFor(sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }));
     }
 
-    // Retry missed cameras in smaller batches even if the first batch stalled.
-    if (retryLastQueue.length > 0) {
-      const bgRetryQueue = [...retryLastQueue];
-      retryLastQueue.length = 0;
-      while (bgRetryQueue.length > 0 && !job?.cancelled && !job?.stopEarly) {
-        batchNum++;
-        const batch = bgRetryQueue.splice(0, 2);
-        updateJob({
-          progress: {
-            phase: "retrying_last",
-            batch_num: batchNum,
-            captured_count: capturedMap.size,
-            scanned_count: totalTargets,
-            total_targets: totalTargets,
-            message: `Background Retry (${bgRetryQueue.length + batch.length} remaining): ${batch.map((b) => `${b.plate} ${b.channel}`).join(", ")}...`,
-          },
-        });
-
-        const batchRes = await sendTabMessage(tab.id, {
-          type: "CAUTIO_OPEN_BATCH",
-          payload: { targets: batch, waitMs: 11000, allowCrop: false },
-        });
-
-        if (batchRes && !batchRes._commError && batchRes.ok) {
-          mergeBatchDiag(diagSummary, batchRes.diag);
-          const resolved = await resolveBatchFrames(batchRes.opened || []);
-          for (const fr of resolved) {
-            const k = `${fr.plate}__${fr.channel}`;
-            if (!capturedMap.has(k)) capturedMap.set(k, fr);
-          }
-          if (batchRes.opened?.length && !resolved.length) {
-            retryError = "The live cameras opened, but Chrome could not capture the frames. Keep Cautio Live Tracking visible and retry.";
-          }
-        } else if (batchRes?._commError || batchRes?.error) {
-          retryError = batchRes?.error || "Chrome Bridge lost contact with Cautio Live Tracking. Refresh the Cautio tab and retry.";
-        }
-        await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
-      }
+    while (pendingFresh.length && !interrupted()) {
+      await captureBatch(pendingFresh.splice(0, batchSize), false);
+    }
+    while (retryLastQueue.length && !interrupted()) {
+      await captureBatch(retryLastQueue.splice(0, 2), true);
     }
 
-    // Phase 3: Silent Device Snapshot API fallback for any targets still missing (zero tab switching!)
-    const stillMissing = targets.filter((t) => !capturedMap.has(`${t.plate}__${t.channel}`));
-    if (stillMissing.length > 0 && !job?.cancelled && !job?.stopEarly) {
-      updateJob({
-        progress: {
-          phase: "device_fallback",
-          captured_count: capturedMap.size,
-          scanned_count: totalTargets,
-          total_targets: totalTargets,
-          message: `Requesting silent device snapshot for ${stillMissing.length} camera(s)...`,
-        },
-      });
-      const devFrames = await fetchDeviceFallbackSnapshots(cleanId, stillMissing, vehicles, diagSummary, job).catch(() => {
-        diagSummary.deviceError = "Device snapshot request failed.";
-        return [];
-      });
-      for (const fr of devFrames) {
-        const k = `${fr.plate}__${fr.channel}`;
-        if (!capturedMap.has(k)) capturedMap.set(k, fr);
-      }
+    const stillMissing = targets.filter(t => !capturedMap.has(t.plate + "__" + t.channel));
+    if (stillMissing.length && !interrupted()) {
+      updateJob({ progress: {
+        phase: "device_fallback", captured_count: capturedMap.size,
+        scanned_count: totalTargets, total_targets: totalTargets,
+        message: `Requesting device snapshots for ${stillMissing.length} cameras…`,
+      } });
+      await waitFor(fetchDeviceFallbackSnapshots(cleanId, stillMissing, vehicles, diagSummary, job, accept)
+        .catch(() => { diagSummary.deviceError = "Device snapshot request failed."; }));
     }
 
     if (job?.cancelled) {
-      await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
       return { ok: false, cancelled: true, error: "Snapshot scan cancelled." };
     }
 
@@ -1618,7 +1568,6 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     }
 
     if (!orderedFrames.length) {
-      await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
       const errMsg = buildSnapshotZeroError(totalTargets, diagSummary);
       const isConn = /Connecting/i.test(errMsg);
       return {
@@ -1629,10 +1578,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       };
     }
 
+    updateJob({ progress: { phase: "stitching", captured_count: orderedFrames.length, scanned_count: totalTargets - pendingFresh.length, total_targets: totalTargets, message: `Building snapshot from ${orderedFrames.length} cameras…` } });
     const layout = SnapshotLayout.geometry(orderedFrames.length, true);
     const panel = setup.cards?.length ? { cards: setup.cards, organisation } : null;
-    // Compact exports draw cards from the live data and can skip the panel bitmap.
-    const sidebar = layout.compact && panel ? null : await sendTabMessage(tab.id, {
+    // A structured panel can be rendered without waiting for the tab.
+    const sidebar = panel || job?.stopEarly ? null : await sendTabMessage(tab.id, {
       type: "CAUTIO_HIGHLIGHT_PILLS",
       payload: {
         frames: orderedFrames.map(({ plate, channel }) => ({ plate, channel })),
@@ -1651,7 +1601,6 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       captured_at: capturedAt,
     }));
 
-    updateJob({ progress: { phase: "stitching", captured_count: items.length, scanned_count: totalTargets, total_targets: totalTargets, message: `Stitching ${items.length} live camera(s) into Snapshot View...` } });
     const compositeUrl = await buildCautioCompositePng(sidePanelDataUrl, items, setup.counts, preferred, panel);
     if (!compositeUrl) {
       return { ok: false, error: "Could not assemble the captured feeds. Try capturing fewer vehicles." };
@@ -1660,6 +1609,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     return {
       ok: true,
       source: "chrome_capture",
+      stopped_early: !!job?.stopEarly,
       counts: setup.counts || null,
       side_panel_image: sidePanelDataUrl,
       side_panel_model: panel,
@@ -1682,7 +1632,9 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (tab?.id) {
       if (liveScan) await setCautioTabVisibilityOverride(tab.id, false).catch(() => {});
       if (restoreDiscardable) await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
-      await sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }).catch(() => {});
+      const cleanup = sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" });
+      if (job?.stopEarly || job?.cancelled) await Promise.race([cleanup, sleep(350)]);
+      else await cleanup;
     }
     doneKeepalive();
   }
@@ -1701,6 +1653,7 @@ function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTa
     progress: { phase: "starting", message: "Starting live camera scan...", captured_count: 0, scanned_count: 0, total_targets: 0 },
     result: null,
   };
+  job.interrupted = new Promise(resolve => { job.interrupt = resolve; });
   snapshotJobs.set(jobId, job);
 
   executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, organisation, job })
@@ -1745,9 +1698,20 @@ function getSnapshotJobStatus(jobId) {
 
 function stopSnapshotJob(jobId, cancel = false) {
   const job = snapshotJobs.get(jobId);
-  if (!job) return { ok: true };
-  if (cancel) job.cancelled = true;
-  else job.stopEarly = true;
+  if (!job) return { ok: false, error: "Snapshot scan job not found or expired." };
+  if (job.status !== "running") return { ok: true, status: job.status };
+  if (cancel) {
+    job.cancelled = true;
+  } else {
+    if (!job.progress.captured_count) return { ok: false, error: "No camera frames have arrived yet." };
+    job.stopEarly = true;
+    job.progress = { ...job.progress, phase: "stopping", message: "Finishing with captured cameras…" };
+  }
+  if (job.activeBatch) {
+    const { tabId, batchId } = job.activeBatch;
+    sendTabMessage(tabId, { type: "CAUTIO_STOP_BATCH", batchId });
+  }
+  job.interrupt();
   job.updatedAt = Date.now();
   return { ok: true, status: job.status };
 }
@@ -1762,11 +1726,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   localBackoffMs = 3000;
   runBridgeLoop();
 
+  if (msg.type === "CAUTIO_BATCH_FRAMES") {
+    const job = snapshotJobs.get(msg.jobId);
+    const active = job?.activeBatch;
+    const ok = !!active && active.tabId === sender?.tab?.id && active.batchId === msg.batchId
+      && !job.cancelled && !job.stopEarly && Array.isArray(msg.opened);
+    if (ok) active.receive(msg.opened);
+    sendResponse({ ok });
+    return false;
+  }
   if (msg.type === "LOCAL_API") {
     const doneKeepalive = beginSwKeepalive();
     const senderTabId = sender?.tab?.id || null;
     (async () => {
-      // Always prefer local headless Python backend when running so zero Chrome windows ever open
+      // A bridge-owned job must keep using the same worker, even if a local
+      // server comes online or stops responding during the scan.
+      if (msg.path?.startsWith("/api/client/snapshots/")) {
+        const url = new URL(msg.path, "https://local.cautio");
+        const jid = msg.body?.job_id || url.searchParams.get("job_id");
+        if (snapshotJobs.has(jid)) {
+          if (url.pathname === "/api/client/snapshots/status") return getSnapshotJobStatus(jid);
+          if (url.pathname === "/api/client/snapshots/stop") return stopSnapshotJob(jid, !!msg.body?.cancel);
+        }
+      }
       const backendRes = await proxyToLocalBackend(msg.path, msg.method, msg.body);
       if (backendRes && !backendRes._proxyUnreachable) {
         return backendRes;

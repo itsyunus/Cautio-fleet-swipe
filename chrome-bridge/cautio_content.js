@@ -4,6 +4,32 @@ if (!window.__cautioContentInstalled) {
   window.__cautioContentInstalled = true;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pendingBatches = new Map();
+
+  // Background tabs throttle timers to whole seconds. Wake on playback, DOM
+  // changes or a stop request, keeping a timer for canvas-only players.
+  function waitForPlayerChange(timeout, signal, clearing = false) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = setTimeout(done, timeout);
+      const events = ["loadeddata", "playing", "canplay"];
+      const observer = new MutationObserver(records => {
+        if (clearing || records.some(r => [...r.addedNodes].some(n =>
+          n.nodeType === 1 && (n.matches("video,canvas") || n.querySelector("video,canvas"))))) done();
+      });
+      function done() {
+        clearTimeout(timer);
+        observer.disconnect();
+        for (const event of events) document.removeEventListener(event, done, true);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      }
+      observer.observe(document.body, { childList: true, subtree: true });
+      for (const event of events) document.addEventListener(event, done, true);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
   const CAUTIO_API_BASE = "https://ind-1.api.cautio.ai";
   const CAM_PILL_RE = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\s*\d+|Cam\s*\d+)$/i;
   const NON_PLATE_WORDS_RE = /^(ADAS|DMS|PASSENGER|REAR|CABIN|FRONT|BACK|SIDE|LEFT|RIGHT|CARGO|INTERNAL|EXTERNAL|INTERIOR|EXTERIOR|DASHCAM|ONLINE|OFFLINE|CONNECTING|LOADING|VEHICLE|VEHICLES|CAMERA|CAMERAS|VIDEO|VIDEOS|STATUS|RETRY|LIVE|CLEAR|FAILED|UNABLE)$/i;
@@ -626,7 +652,7 @@ if (!window.__cautioContentInstalled) {
     return ((cardText || "").split("\n").find(Boolean) || "").trim().split(/\s+/)[0] || "Vehicle";
   }
 
-  function collectActiveCards(sideEl) {
+  function collectActiveCards(sideEl, includeInactive = false) {
     if (!sideEl) return [];
     const pills = Array.from(sideEl.querySelectorAll("button, span")).filter((b) =>
       CAM_PILL_RE.test((b.textContent || "").trim())
@@ -655,8 +681,7 @@ if (!window.__cautioContentInstalled) {
       const t = card.innerText || "";
       const isRunning = /In-trip/i.test(t);
       const isIdle = /Idle since|Idling/i.test(t);
-      if (!isRunning && !isIdle) continue;
-      if (/Offline since|Stopped since|Network Unavailable/i.test(t)) continue;
+      if (!includeInactive && ((!isRunning && !isIdle) || /Offline since|Stopped since|Network Unavailable/i.test(t))) continue;
 
       const cardPills = Array.from(card.querySelectorAll("button, span")).filter((b) =>
         CAM_PILL_RE.test((b.textContent || "").trim())
@@ -664,7 +689,7 @@ if (!window.__cautioContentInstalled) {
       if (!cardPills.length) continue;
 
       const plate = extractCardPlate(t);
-      const status = t.match(/(?:In-trip(?:\s+since)?|Idle since|Idling)(?:\s+\d+\s*(?:seconds?|minutes?|mins?|hours?|hrs?|days?|[smhd]))*/i)?.[0];
+      const status = t.match(/(?:In-trip(?:\s+since)?|Idle since|Idling|Offline since|Stopped since|Network Unavailable(?: since)?)(?:\s+\d+\s*(?:seconds?|minutes?|mins?|hours?|hrs?|days?|[smhd]))*/i)?.[0];
       cards.push({ card, plate, isRunning, status: status?.replace(/\s+/g, " "), pills: cardPills });
     }
 
@@ -1015,6 +1040,7 @@ if (!window.__cautioContentInstalled) {
         stats.unmatchedTiles++;
         continue;
       }
+      if (!allowCrop && capturedMap.get(key)?.dataUrl) continue;
       const tileRect = allowCrop ? buildTileCropRect(media) : null;
 
       let dataUrl = "";
@@ -1072,15 +1098,19 @@ if (!window.__cautioContentInstalled) {
     return stats;
   }
 
-  async function clearOpenVideosWait() {
+  async function clearOpenVideosWait(signal) {
     const existingClear = findClearVideosButton();
     if (!existingClear) return;
     existingClear.click();
-    for (let w = 0; w < 12; w++) {
-      await sleep(220);
-      if (!findClearVideosButton() && querySelectorAllDeep(document, "video").length === 0) break;
+    const until = Date.now() + 2600;
+    while (!signal?.aborted && Date.now() < until) {
+      if (!document.querySelector("video")) {
+        // Some dashboard versions leave Clear All Videos mounted on an empty grid.
+        const { vidPane } = findVideoGridContainer();
+        if (!vidPane || (!getPlayableMediaInRoot(vidPane).length && !/Connecting/i.test(vidPane.innerText))) break;
+      }
+      await waitForPlayerChange(160, signal, true);
     }
-    await sleep(220);
   }
 
   function findOfflineBottomAnchor(sideEl) {
@@ -1354,10 +1384,18 @@ if (!window.__cautioContentInstalled) {
         if (!map.has(c.plate)) map.set(c.plate, c);
       }
     };
-    if (curScroll) curScroll.scrollTop = 0;
-    await sleep(140);
+    if (curScroll?.scrollTop) {
+      curScroll.scrollTop = 0;
+      await sleep(120);
+    }
     grab();
-    if (curScroll) {
+    const counts = inspectVehiclePanelState().counts;
+    const expected = (counts.running || 0) + (counts.idle || 0);
+    if (expected && !map.size) {
+      await waitForPlayerChange(180, null, true);
+      grab();
+    }
+    if (curScroll && (!expected || map.size < expected)) {
       const maxScroll = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
       const step = Math.max(160, Math.round(curScroll.clientHeight * 0.65));
       for (let pos = step; pos <= maxScroll + step; pos += step) {
@@ -1366,8 +1404,10 @@ if (!window.__cautioContentInstalled) {
         grab();
         if (pos >= maxScroll) break;
       }
-      curScroll.scrollTop = 0;
-      await sleep(100);
+      if (curScroll.scrollTop) {
+        curScroll.scrollTop = 0;
+        await sleep(100);
+      }
     }
     return Array.from(map.values()).sort((a, b) => (a.isRunning === b.isRunning ? 0 : a.isRunning ? -1 : 1));
   }
@@ -1451,7 +1491,12 @@ if (!window.__cautioContentInstalled) {
       const np = normalizePlate(t.plate);
       if (np) knownPlates.set(np, t.plate);
     }
-    const cards = candidates.map(({ plate, isRunning, status, pills }) => ({
+    // Include visible offline cards for context, never as capture targets.
+    const rows = new Map(candidates.map(c => [c.plate, c]));
+    for (const card of collectActiveCards(sideEl, true)) {
+      if (!rows.has(card.plate) && card.status) rows.set(card.plate, card);
+    }
+    const cards = Array.from(rows.values()).map(({ plate, isRunning, status, pills }) => ({
       plate, isRunning, status,
       channels: [...new Set(pills.map(p => p.textContent.trim().toUpperCase()))],
     }));
@@ -1489,7 +1534,7 @@ if (!window.__cautioContentInstalled) {
     return { x, y, width: Math.max(100, right - x), height: Math.max(100, bottom - y), viewportW: vw, viewportH: vh, dpr: window.devicePixelRatio || 1 };
   }
 
-  async function findAndClickCardPill(item, sideEl, scrollEl, freshCandidates) {
+  async function findAndClickCardPill(item, sideEl, scrollEl, freshCandidates, signal) {
     let btn = item.btn && item.btn.isConnected ? item.btn : null;
     let card = item.card && item.card.isConnected ? item.card : null;
     const wantedPlate = normalizePlate(item.plate);
@@ -1519,6 +1564,7 @@ if (!window.__cautioContentInstalled) {
       for (let pos = 0; pos <= maxSc + step; pos += step) {
         scrollEl.scrollTop = Math.min(pos, maxSc);
         await sleep(120);
+        if (signal?.aborted) return false;
         const found = pickFromList(collectActiveCards(sideEl));
         if (found) {
           card = found.card;
@@ -1532,7 +1578,7 @@ if (!window.__cautioContentInstalled) {
     if (!btn || !card) return false;
     try {
       card.scrollIntoView({ block: "center", inline: "nearest" });
-      await sleep(40);
+      if (signal?.aborted) return false;
       if (!btn.isConnected) {
         const current = pickFromList(collectActiveCards(findVehicleStatusPanel()));
         if (!current) return false;
@@ -1545,23 +1591,27 @@ if (!window.__cautioContentInstalled) {
     }
   }
 
-  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 18000, keepOpenOnExit = false, allowCrop = true) {
-    await clearOpenVideosWait();
+  async function runBatchOpenWaitCapture(batchList, knownPlates, outMap, waitMs = 18000, keepOpenOnExit = false, allowCrop = true, signal = null, report = null) {
+    await clearOpenVideosWait(signal);
     restoreSnapshotLayout();
     const sideEl = findVehicleStatusPanel();
     const scrollEl = findVehicleScrollContainer(sideEl);
-    const freshCandidates = await scanAllActiveCards(sideEl, scrollEl);
+    // The initial scan already enumerated the fleet. Re-find only this batch;
+    // findAndClickCardPill scrolls for virtualized controls on demand.
+    const freshCandidates = collectActiveCards(sideEl);
     const activeTargets = [];
     const clickFailed = [];
 
     for (const item of batchList) {
-      const clicked = await findAndClickCardPill(item, sideEl, scrollEl, freshCandidates);
+      if (signal?.aborted) break;
+      const clicked = await findAndClickCardPill(item, sideEl, scrollEl, freshCandidates, signal);
       if (clicked) {
         activeTargets.push(item);
       } else {
         clickFailed.push({ plate: item.plate, channel: item.channel, isRunning: !!item.isRunning });
       }
-      await sleep(90);
+      // Give the page a task to commit its selection before the next click.
+      await window.scheduler?.yield?.();
     }
     if (!activeTargets.length) {
       return {
@@ -1581,7 +1631,6 @@ if (!window.__cautioContentInstalled) {
     }
 
     if (scrollEl) scrollEl.scrollTop = 0;
-    await sleep(500);
     let expandedPane = false;
     if (findVideoGridContainer().vidPane) {
       expandRightVideoPane();
@@ -1596,47 +1645,38 @@ if (!window.__cautioContentInstalled) {
     let lastConnectingBlocked = 0;
     let totalBlankSkipped = 0;
     let totalTaintedBlocked = 0;
-    const startMs = Date.now();
-
-    while (Date.now() - startMs < waitMs) {
-      await sleep(500);
+    const deadline = Date.now() + waitMs;
+    let unmatchedTiles = 0;
+    while (!signal?.aborted) {
       const { vidPane } = findVideoGridContainer();
       if (vidPane && !expandedPane) {
         expandRightVideoPane();
         expandedPane = true;
       }
-      const stepStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowCrop);
-      maxMediaFound = Math.max(maxMediaFound, stepStats.mediaFound);
-      maxReadyVideos = Math.max(maxReadyVideos, stepStats.readyVideosFound);
-      maxLiveTracks = Math.max(maxLiveTracks, stepStats.liveTracksFound);
-      lastConnectingBlocked = stepStats.connectingBlocked;
-      totalBlankSkipped += stepStats.blankFramesSkipped;
-      totalTaintedBlocked += stepStats.taintedBlocked || 0;
-
-      // Snapshot & immediately close any loaded camera (non-CORS) so remaining cameras in batch get full bandwidth
-      for (const [k, entry] of batchCaptured.entries()) {
-        if (entry.ticksLive >= 2 && entry.dataUrl && !entry.needsCrop && !closedTiles.has(k)) {
-          closedTiles.add(k);
-          if (entry.tileEl) closeSingleTile(entry.tileEl);
+      const before = batchCaptured.size;
+      const stats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowCrop);
+      maxMediaFound = Math.max(maxMediaFound, stats.mediaFound);
+      maxReadyVideos = Math.max(maxReadyVideos, stats.readyVideosFound);
+      maxLiveTracks = Math.max(maxLiveTracks, stats.liveTracksFound);
+      lastConnectingBlocked = stats.connectingBlocked;
+      unmatchedTiles = stats.unmatchedTiles;
+      totalBlankSkipped += stats.blankFramesSkipped;
+      totalTaintedBlocked += stats.taintedBlocked || 0;
+      if (signal?.aborted) break;
+      const ready = activeTargets.every(t => {
+        const frame = batchCaptured.get(t.plate + "__" + t.channel);
+        return frame && (frame.dataUrl || frame.ticksLive >= 2);
+      });
+      if (ready || Date.now() >= deadline) break;
+      if (report && batchCaptured.size > before) report([...batchCaptured.values()].slice(before));
+      for (const [key, frame] of batchCaptured) {
+        if (frame.dataUrl && frame.tileEl && !closedTiles.has(key)) {
+          closedTiles.add(key);
+          closeSingleTile(frame.tileEl);
         }
       }
-
-      const allReady = activeTargets.every((bt) => {
-        const entry = batchCaptured.get(`${bt.plate}__${bt.channel}`);
-        return entry && entry.ticksLive >= 2;
-      });
-      if (allReady) break;
+      await waitForPlayerChange(Math.min(250, deadline - Date.now()), signal);
     }
-
-    // Read any frames that arrived at the deadline.
-    const { vidPane } = findVideoGridContainer();
-    const finalStats = await captureLiveTilesIntoMap(vidPane || document.body, batchCaptured, activeTargets, knownPlates, allowCrop);
-    maxMediaFound = Math.max(maxMediaFound, finalStats.mediaFound);
-    maxReadyVideos = Math.max(maxReadyVideos, finalStats.readyVideosFound);
-    maxLiveTracks = Math.max(maxLiveTracks, finalStats.liveTracksFound);
-    lastConnectingBlocked = finalStats.connectingBlocked;
-    totalBlankSkipped += finalStats.blankFramesSkipped;
-    totalTaintedBlocked += finalStats.taintedBlocked || 0;
 
     const opened = [];
     const missing = [...clickFailed];
@@ -1665,7 +1705,7 @@ if (!window.__cautioContentInstalled) {
       readyVideosFound: maxReadyVideos,
       liveTracksFound: maxLiveTracks,
       connectingBlocked: lastConnectingBlocked,
-      unmatchedTiles: finalStats.unmatchedTiles,
+      unmatchedTiles,
       blankFramesSkipped: totalBlankSkipped,
       taintedBlocked: totalTaintedBlocked,
     };
@@ -1829,7 +1869,6 @@ if (!window.__cautioContentInstalled) {
     const scrollEl = findVehicleScrollContainer(sideEl);
     if (scrollEl) scrollEl.scrollTop = 0;
     window.scrollTo(0, 0);
-    await sleep(180);
 
     if (isOfflineMode) {
       if (cleanMode === "offline_list" && sideEl) {
@@ -1877,21 +1916,38 @@ if (!window.__cautioContentInstalled) {
     };
   }
 
-  async function openAndCaptureBatchCmd({ targets = [], waitMs = 8000, allowCrop = false }) {
+  async function openAndCaptureBatchCmd({ targets = [], waitMs = 8000, allowCrop = false, jobId, batchId }) {
     const knownPlates = new Map();
     for (const t of targets) {
       const np = normalizePlate(t.plate);
       if (np) knownPlates.set(np, t.plate);
     }
     const outMap = new Map();
-    const res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true, allowCrop);
+    const ctrl = new AbortController();
+    if (batchId) pendingBatches.set(batchId, ctrl);
+    // Forward partial results so Stop & Use can finish even if another
+    // camera in this same batch never connects. Keep unacknowledged frames.
+    const sent = new Set();
+    const report = frames => {
+      if (!jobId || !batchId || !chrome.runtime.sendMessage) return;
+      const opened = frames.map(({ plate, channel, playback, dataUrl }) => ({ plate, channel, playback, dataUrl }));
+      chrome.runtime.sendMessage({ type: "CAUTIO_BATCH_FRAMES", jobId, batchId, opened })
+        .then(reply => { if (reply?.ok) frames.forEach(frame => sent.add(frame)); })
+        .catch(() => {});
+    };
+    let res;
+    try {
+      res = await runBatchOpenWaitCapture(targets, knownPlates, outMap, waitMs, true, allowCrop, ctrl.signal, report);
+    } finally {
+      if (batchId) pendingBatches.delete(batchId);
+    }
     if (res.error) return { ok: false, error: res.error };
     const needsScreenshot = res.opened.some((o) => o.needsCrop);
     return {
       ok: true,
       needsScreenshot,
       diag: res.diag || null,
-      opened: res.opened.map((o) => ({
+      opened: res.opened.filter(o => !sent.has(o)).map((o) => ({
         plate: o.plate,
         channel: o.channel,
         dataUrl: o.dataUrl || "",
@@ -1931,6 +1987,11 @@ if (!window.__cautioContentInstalled) {
         .then(sendResponse)
         .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
       return true;
+    }
+    if (msg.type === "CAUTIO_STOP_BATCH") {
+      pendingBatches.get(msg.batchId)?.abort();
+      sendResponse({ok: true});
+      return false;
     }
     if (msg.type === "CAUTIO_OPEN_BATCH") {
       openAndCaptureBatchCmd(msg.payload || {})
