@@ -305,6 +305,12 @@ body:has(#view-admin:not(.hidden)) .toast-host { pointer-events:none }
 .my-client>div { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; flex:1; min-width:0; overflow-wrap:anywhere }
 .my-client strong { font-size:15px }
 .my-client .link-btn { font-size:13px; white-space:nowrap; padding:5px 4px }
+.my-client [data-remove] { color:var(--danger,#bd3029) }
+.my-client [data-remove]:hover { text-decoration:underline }
+.my-exceptions:not(:empty) { margin:8px 0 14px }
+.my-exceptions summary { cursor:pointer; font-size:14px; font-weight:600; padding-block:8px }
+.my-exceptions .input { max-width:min(100%,360px) }
+.my-exceptions details { max-height:30dvh; overflow:auto }
 .my-client .tag { flex:none; font-size:12px }
 .my-clients .person-hours { margin-top:14px; padding-bottom:0; border:0 }
 .my-rules { justify-content:space-between; gap:12px; padding:16px 0 0; border-top:1px solid var(--border) }
@@ -313,7 +319,10 @@ body:has(#view-admin:not(.hidden)) .toast-host { pointer-events:none }
   .my-tools .crm-search { max-width:none }
   .my-filters { width:100%; justify-content:space-between }
   .my-filters button { flex:auto; padding:6px; font-size:12px }
-  .my-client { gap:6px; padding-inline:0 }
+  .my-client { gap:6px; padding-inline:0; flex-wrap:wrap }
+  .my-client>div { flex-basis:110px }
+  .my-client [data-remove] { margin-left:auto }
+  .my-exceptions .input { flex:1 1 100%; max-width:100% }
   .my-client strong { font-size:14px }
   .my-list { scrollbar-gutter:auto }
   .my-actions .input { max-width:180px }

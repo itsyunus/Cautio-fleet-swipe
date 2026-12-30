@@ -1275,6 +1275,7 @@ async function requireProtectedAuth(onUnlocked, targetLabel = "") {
 
 function lockProtectedViews(showToast = true) {
   fleetAdmin.lock();
+  postingCache = null;
   state.auth.unlocked = false;
   state.auth.token = "";
   state.auth.pendingAction = null;
@@ -1673,6 +1674,7 @@ function resetHourView() {
 
 async function readShiftHours() {
   const seq = state.clientsSeq;
+  const source = boardSource();
   const [{ ok, data }, me] = await Promise.all([
     bridgeFetch("/api/dashboard/my-day"), bridgeFetch("/api/auth/me")
   ]);
@@ -1691,6 +1693,19 @@ async function readShiftHours() {
   if (!state.earlierHour && data.timeline.some(entry => entry.hour === state.slot && entry.state === "done")) {
     invalidateHour();
   }
+  const {keys,warning} = await readPostingRemovals(data.date);
+  if (warning) toast(warning,"warn");
+  if (keys?.size) {
+    await Promise.all(data.timeline.map(async entry=>{
+      if (!Array.isArray(entry.clients)) return;
+      const removed = await removedPostingNames(keys,entry.hour,entry.clients.map(c=>c.client));
+      entry.removedFromPosting = removed.size > 0;
+      entry.clients = entry.clients.filter(c=>!removed.has(c.client));
+    }));
+  }
+  if (seq !== state.clientsSeq || source !== boardSource()) {
+    throw new Error("The client list changed. Reopen working hours.");
+  }
   return data;
 }
 
@@ -1708,7 +1723,8 @@ function previousHourData(day, hour) {
     throw new Error("This working hour is no longer available.");
   }
   const clients = assignedRows(entry);
-  if (!clients.length || (!state.settings.dry_run && clients.some(c => !hasHourPermit(c.savePermit)))) {
+  if ((!clients.length && !(entry.removedFromPosting && state.earlierHour && state.slot === hour)) ||
+      (!state.settings.dry_run && clients.some(c => !hasHourPermit(c.savePermit)))) {
     throw new Error("CRM could not verify the assigned clients for this hour. Refresh your shift.");
   }
   return { hour, shiftDate: day.date, clients, filled: Object.fromEntries(clients.map(c => [c.client, c])), updatedToday: day.updatedOn || {} };
@@ -1737,11 +1753,19 @@ async function refreshClients({ silent = false, picker = null, day = null, hour 
       }
       if (stale()) return false;
       if (!Number.isInteger(raw.hour) || raw.hour < 0 || raw.hour > 23) throw new Error("CRM did not return a valid working hour.");
-      for (const item of raw.clients) {
-        if (item.client && item.savePermit) permits[`${raw.hour}|${item.client}`] = item.savePermit;
-      }
-      data = await api("/api/clients/enrich", { method: "POST", body: JSON.stringify(raw) });
+      const [enriched,removals] = await Promise.all([
+        api("/api/clients/enrich", { method:"POST",body:JSON.stringify(raw) }),
+        hour === null ? readPostingRemovals(raw.shiftDate) : {},
+      ]);
+      if (stale()) return false;
+      data = enriched;
       if (data.slot !== raw.hour || !Array.isArray(data.clients)) throw new Error("Working hour mismatch. Refresh the client list.");
+      if (removals.warning) toast(removals.warning,"warn");
+      const removed = await removedPostingNames(removals.keys,raw.hour,data.clients.map(c=>c.client));
+      data.clients = data.clients.filter(c=>!removed.has(c.client));
+      for (const item of raw.clients) {
+        if (item.client && item.savePermit && !removed.has(item.client)) permits[`${raw.hour}|${item.client}`] = item.savePermit;
+      }
     } else {
       data = await api("/api/clients");
     }
@@ -1788,6 +1812,18 @@ async function refreshClients({ silent = false, picker = null, day = null, hour 
     $("client-list").innerHTML = `<div class="panel muted text-sm">${escapeHtml(e.message)}<br/><br/><button id="btn-sidebar-reconnect" class="btn btn-primary btn-sm">Open Connections</button></div>`;
     $("btn-sidebar-reconnect").onclick = () => $("btn-connections").click();
   }
+}
+
+// Update an already open hour immediately, including removal of its final row.
+function applyPostingChange({source,date,hour,client,restore}) {
+  if (source !== boardSource() || source !== state.boardSource || state.slot !== hour || state.shiftDate !== date) return;
+  state.clientsSeq++;
+  if (restore) return refreshClients({silent:true});
+  state.clients = state.clients.filter(c=>c.client !== client);
+  delete state.crmSavePermits[`${hour}|${client}`];
+  state.optimisticSavedClients.delete(client);
+  if (state.activeClient === client && !hourChangeBlocked()) resetHourView();
+  renderClientList();
 }
 
 function bindHourPicker() {

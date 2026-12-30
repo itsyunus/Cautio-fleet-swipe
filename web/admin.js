@@ -184,6 +184,13 @@ function createFleetAdmin() {
     hourPicker:employees.hourPicker,
     refresh:()=>switchSection("mine"),
     openSchedule:()=>switchSection("employees","",data.person),
+    async changePosting(params) {
+      try { return await send(params); }
+      catch (err) {
+        if (err.status === 401 || err.status === 403) failed(err);
+        throw err;
+      }
+    },
     editHour:(hour,row)=>openEditor(row, null, data.sections.staff, String(hour)),
     handoff:(hour,client,valid)=>{
       openEditor(null, null, data.sections.redistribution, String(hour), client);

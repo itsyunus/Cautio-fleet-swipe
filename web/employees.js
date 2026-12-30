@@ -220,7 +220,53 @@ function adminPostingList(payload, historical = false) {
   return {hour, clients, date:payload.shiftDate || ""};
 }
 
-function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,openSchedule,editHour,handoff}) {
+// Only the authenticated Fleet endpoint handles these shift-specific exceptions.
+// The CRM, its save permits and the recurring schedule stay unchanged.
+let postingCache;
+function rememberPostingRemovals(source,date,keys) {
+  postingCache = {source,date,keys:new Set(keys)};
+  return postingCache.keys;
+}
+async function readPostingRemovals(date) {
+  const source = boardSource(), empId = String(state.connections.crm?.user?.empId ?? "").trim();
+  if (!canReadHours() || !date || !empId || !state.auth?.token) return {};
+  const previous = postingCache;
+  try {
+    const reply = await fetch("/api/auth", {
+      method:"POST", cache:"no-store", redirect:"error", signal:AbortSignal.timeout(10000),
+      headers:{"Content-Type":"application/json","X-Auth-Token":state.auth.token},
+      body:JSON.stringify({action:"posting_removals",empId,shiftDate:date}),
+    });
+    const result = await reply.json();
+    if (!reply.ok || !result.ok || !Array.isArray(result.keys)) throw Error("Unavailable");
+    if (source !== boardSource() || !state.auth.token) return {};
+    // A save can complete while a background refresh is still in flight.
+    if (previous !== postingCache && postingCache?.source === source && postingCache.date === date) {
+      return {keys:postingCache.keys,ready:true};
+    }
+    return {keys:rememberPostingRemovals(source,date,result.keys),ready:true};
+  } catch {
+    const cached = postingCache?.source === source && postingCache.date === date;
+    const warning = cached ? "Using the last known removals for this shift. Refresh to retry." :
+      "Could not check removals. Some removed clients may appear. Refresh to retry.";
+    return {keys:cached ? postingCache.keys : null,warning};
+  }
+}
+
+async function removedPostingNames(keys,hour,names) {
+  const removed = new Set();
+  if (!keys?.size) return removed;
+  const encoder = new TextEncoder();
+  await Promise.all([...new Set(names)].map(async name=>{
+    const bytes = encoder.encode(JSON.stringify([hour,String(name).trim()]));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+    const key = Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("");
+    if (keys.has(key)) removed.add(name);
+  }));
+  return removed;
+}
+
+function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,openSchedule,editHour,handoff,changePosting}) {
   let generation = 0, dispose;
   function clear() {
     generation++;
@@ -257,6 +303,8 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
     else root.replaceChildren(box);
     const valid = () => token === generation && box.isConnected && source === boardSource() && currentHour() === startHour;
     function unavailable(text) {
+      renderId++;
+      body.inert = false;
       one("[data-total]").textContent = "";
       message.textContent = text;
       body.replaceChildren();
@@ -285,18 +333,69 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
     };
 
     let selected, current, entries = new Map(), filter = "all", search = "", verified = false;
-    function render() {
+    let removals = {}, renderId = 0, saving = false;
+    const sameUser = me => me?.ok && id && String(me.data?.user?.empId) === id &&
+      (!account.sid || account.sid === me.data.user.sid);
+    async function change(client,restore) {
+      if (saving || !verified || !removals.ready || !valid()) return;
+      const hour = selected, date = current.date;
+      const active = !restore && state.boardSource === source && state.shiftDate === date &&
+        state.slot === hour && state.activeClient === client;
+      if (active && hourChangeBlocked()) {
+        message.textContent = "Finish the active client’s queued work before removing it.";
+        return;
+      }
+      const question = restore ? "Restore "+client+" to" : "Remove "+client+" from";
+      if (!confirm(question+" your Fleet Swipe list for "+hourLabel(hour)+" (shift "+date+")?"+
+          "\n\nOnly your list changes. This leaves CRM assignments and posted alerts untouched."+
+          (active ? "\nThis closes your active client and discards its unsaved review." : ""))) return;
+      saving = box.inert = true;
+      message.textContent = restore ? "Restoring client…" : "Removing client…";
+      try {
+        const [me,live] = await Promise.all([bridgeFetch("/api/auth/me"),bridgeFetch("/api/clients/current")]);
+        if (!valid()) return invalidate();
+        if (!sameUser(me) || !live?.ok || live.data?.reason || live.data?.shiftDate !== date ||
+            live.data.hour !== current.hour || (active && hourChangeBlocked())) {
+          throw Error("The account or working hour could not be verified. Refresh My clients and retry.");
+        }
+        if (!restore && hour === current.hour &&
+            !live.data.clients?.some(c=>c.client === client && !c.unclaimed && !c.isCustom)) {
+          throw Error("The assignment changed. Refresh My clients to check the latest list.");
+        }
+        const reply = await changePosting({op:restore?"restore-posting":"remove-posting",empId:id,shiftDate:date,hour,client});
+        if (!Array.isArray(reply?.keys)) throw Error("Could not verify this change. Refresh My clients.");
+        if (source !== boardSource()) return invalidate();
+        removals.keys = rememberPostingRemovals(source,date,reply.keys);
+        await applyPostingChange({source,date,hour,client,restore});
+        if (!valid()) return invalidate();
+        await render();
+        message.textContent = client+(restore ? " restored for " : " removed for ")+hourLabel(hour)+".";
+      } catch (err) {
+        if (valid()) message.textContent = err.message || "Could not save. Refresh My clients and retry.";
+      } finally {
+        saving = box.inert = false;
+      }
+    }
+    async function render() {
       if (!valid()) return invalidate();
+      const request = ++renderId;
       const entry = entries.get(selected);
       const now = selected === current.hour;
-      const rows = entry?.clients;
+      const canRemove = !compact && verified && removals.ready && staff?.create && changePosting;
+      const names = (entry?.clients || []).map(c=>c.name);
+      if (canRemove && removals.keys?.size) names.push(...data.options.clients);
+      body.inert = true;
+      const removed = await removedPostingNames(removals.keys,selected,names);
+      if (request !== renderId || !valid()) return;
+      body.inert = false;
+      const rows = entry?.clients?.filter(c=>!removed.has(c.name));
       const total = rows?.length;
       const pending = rows?.filter(c=>!c.done).length;
       one("[data-total]").textContent = total ?? "";
       const slot = hourLabel(selected);
       const labels = [name, now ? "Current hour" : "Shift hour", slot, current.date].filter(Boolean);
       one("[data-user]").textContent = labels.join(" · ");
-      message.textContent = entry?.notice || "";
+      message.textContent = [entry?.notice,removals.warning].filter(Boolean).join(" ");
       if (compact) {
         body.textContent = pending+" pending · "+(total-pending)+" done";
         return;
@@ -310,7 +409,7 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
           ["all","All",total],["pending","Pending",pending],["done","Done",total-pending],
         ].map(([key,label,n])=>`<button type="button" data-filter="${key}" aria-pressed="${key===filter}">${label} <b>${n}</b></button>`).join("") : ""}</div>
         ${rows ? `<label class="crm-search">${glyph("search")}<input type="search" placeholder="Find a client" aria-label="Find a client" autocomplete="off"></label>` : ""}
-        </div><div class="my-list"></div>
+        </div><div class="my-list"></div><div class="my-exceptions"></div>
         <div class="my-rules"><div><strong>Recurring schedule</strong>
           <small>Fixed clients repeat at this hour. CRM may assign additional clients.</small></div>
           <div class="my-actions">${canEdit ? '<button type="button" class="btn btn-sm" data-edit>Edit fixed clients</button>' : ""}
@@ -340,6 +439,32 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
         if (!valid()) return invalidate();
         editHour(selected,rules[0] || null);
       };
+      const exceptions = one(".my-exceptions");
+      if (canRemove && removed.size) {
+        const details = document.createElement("details");
+        details.innerHTML = "<summary>Removed this hour ("+removed.size+")</summary>";
+        for (const name of removed) {
+          const row = document.createElement("div");
+          row.className = "my-client";
+          row.innerHTML = '<div><strong>'+escapeHtml(name)+'</strong></div><button type="button" class="link-btn" data-restore>Restore</button>';
+          row.querySelector("button").onclick = () => change(name,true);
+          details.append(row);
+        }
+        exceptions.append(details);
+      }
+      if (canRemove && !rows && entry?.unpublished) {
+        const form = document.createElement("form");
+        form.className = "my-actions";
+        form.innerHTML = '<select class="input" aria-label="Client to leave out" required></select>'+
+          '<button type="submit" class="btn btn-sm" data-exclude>Remove for this hour</button>';
+        const select = form.querySelector("select");
+        select.append(new Option("Choose a client…",""));
+        for (const name of data.options.clients) {
+          if (!fixed.has(name) && !removed.has(name)) select.append(new Option(name,name));
+        }
+        form.onsubmit = e => { e.preventDefault(); if (select.value) change(select.value,false); };
+        exceptions.append(form);
+      }
       if (!rows) return;
       const list = one(".my-list");
       function showClients() {
@@ -348,11 +473,13 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
           (!needle || c.name.toLowerCase().includes(needle)) && (filter === "all" || (filter === "done") === c.done));
         list.innerHTML = clients.map(c=>{
           const move = canHandoff && !c.unclaimed && !c.done && data.options.clients.includes(c.name);
+          const remove = canRemove && !c.unclaimed && !fixed.has(c.name);
           return `<div class="my-client">
             <div><strong>${escapeHtml(c.name)}</strong>
             ${c.unclaimed ? "<small>Unclaimed</small>" : fixed.has(c.name) ? "<small>Fixed</small>" : ""}</div>
             <span class="tag ${c.done ? "tag-green" : "tag-amber"}">${c.done?"Done":"Pending"}</span>
             ${move ? `<button type="button" class="link-btn" data-move="${c.i}" aria-label="Hand off ${escapeAttr(c.name)}">Hand off</button>` : ""}
+            ${remove ? `<button type="button" class="link-btn" data-remove="${c.i}" aria-label="Remove ${escapeAttr(c.name)} for ${slot}">Remove</button>` : ""}
           </div>`;
         }).join("") || '<p class="muted text-sm">'+(rows.length ? "No matching clients." : "No clients in this posting list.")+'</p>';
       }
@@ -367,6 +494,8 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
         showClients();
       };
       list.onclick = e => {
+        const remove = e.target.closest("[data-remove]");
+        if (remove && canRemove) return change(rows[+remove.dataset.remove].name,false);
         const button = e.target.closest("[data-move]");
         if (!button || !canHandoff) return;
         if (!valid()) return invalidate();
@@ -382,18 +511,29 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
       render();
     }
     function showDay(day) {
-      if (!valid() || compact || !Array.isArray(day?.timeline) ||
-          (current.date && day.date !== current.date)) return;
-      for (const e of day.timeline) {
+      if (!valid() || compact) return;
+      const unknown = {unpublished:true,notice:"CRM has not provided a list for this hour. You can leave a client out if assigned."};
+      const timeline = !current.date || day?.date === current.date ? day?.timeline : null;
+      for (const e of Array.isArray(timeline) ? timeline : []) {
         if (!Number.isInteger(e.hour) || e.hour < 0 || e.hour > 23 || e.hour === current.hour || e.state === "current") continue;
         const list = adminPostingList(e,true);
-        const notice = e.isOnLeave ? "On leave." : e.isCustom ? "Other duty." :
-          !list || (e.state === "upcoming" && !list.clients.length) ? "CRM has not provided a client list for this hour." : "";
-        entries.set(e.hour,notice ? {notice} : list);
+        const notice = e.isOnLeave ? "On leave." : e.isCustom ? "Other duty." : "";
+        entries.set(e.hour, notice ? {notice} :
+          !list || (e.state === "upcoming" && !list.clients.length) ? unknown : list);
       }
-      if (entries.size < 2) return;
       picker.replaceChildren(new Option("Now · "+hourLabel(current.hour),current.hour));
       for (const h of entries.keys()) if (h !== current.hour) picker.append(new Option(hourLabel(h),h));
+      if (verified && removals.ready && staff?.create) {
+        const other = document.createElement("optgroup");
+        other.label = "Other hours this shift";
+        for (let h=0; h<24; h++) {
+          if (entries.has(h)) continue;
+          entries.set(h,unknown);
+          other.append(new Option(hourLabel(h),h));
+        }
+        if (other.children.length) picker.append(other);
+      }
+      if (entries.size < 2) return;
       picker.hidden = false;
       picker.onchange = () => { selected = Number(picker.value); filter = "all"; search = ""; render(); };
     }
@@ -406,26 +546,31 @@ function createAdminClientQueue({currentHour,hourLabel,hourPicker,glyph,refresh,
         if (canReadHours()) {
           const [me,result] = await Promise.all([bridgeFetch("/api/auth/me"),bridgeFetch("/api/clients/current")]);
           if (!valid()) return invalidate();
-          const user = me?.data?.user;
           if (me?.status === 0 || me?.status >= 500) throw Error("Unavailable");
-          if (!me?.ok || !id || String(user?.empId) !== id || (account.sid && account.sid !== user.sid)) {
+          if (!sameUser(me)) {
             return unavailable("Check the CRM account in Connections, then refresh My clients.");
           }
           if (result?.status === 401 || result?.status === 403 || result?.data?.reason === "expired") {
             return unavailable("Sign in to the CRM in Connections, then refresh My clients.");
           }
           if (result?.ok && !result.data?.reason) list = adminPostingList(result.data);
-          verified = matched;
         } else if (live) {
           const result = await api("/api/clients");
           if (result?.ok !== false && result?.source !== "demo") list = adminPostingList(result);
         }
         if (!valid()) return invalidate();
         if (!list) throw Error("Unavailable");
+        const day = canReadHours() && !compact ? bridgeFetch("/api/dashboard/my-day").catch(()=>null) : null;
+        removals = await readPostingRemovals(list.date);
+        if (!valid()) return invalidate();
+        verified = matched && canReadHours();
+        if (!compact && canReadHours() && !removals.warning && (!verified || !staff?.create || !list.date)) {
+          removals.warning = "Could not verify your roster, schedule or shift date. Refresh to enable removal.";
+        }
         showCurrent(list);
-        if (canReadHours() && !compact) {
-          const day = await bridgeFetch("/api/dashboard/my-day").catch(()=>null);
-          if (day?.ok) showDay(day.data);
+        if (day) {
+          const response = await day;
+          showDay(response?.ok ? response.data : null);
         }
       } catch {
         if (!valid()) return invalidate();
