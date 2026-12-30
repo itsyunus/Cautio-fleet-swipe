@@ -10,15 +10,15 @@ function createFleetAdmin() {
       ClosedBy:"Closed by", ClosedAt:"Closed at", Hour:"Hour (IST)" })[key] || key.replaceAll("_"," ");
   }
   const icons = {
-    employees:"clients", breaks:"coffee", staff:"clients", clients:"clock", followups:"camera", scores:"active",
+    mine:"clients", employees:"clients", breaks:"coffee", staff:"clients", clients:"clock", followups:"camera", scores:"active",
     updates:"layers", notes:"prompt", hidden:"off", shifts:"calendar", overrides:"tune",
     leaves:"calendar", calls:"signal", offline:"off", exclusions:"stop", issues:"bracket",
     allocations:"grid", vehicles:"truck", daily:"calendar", monthly:"signal", history:"rotate",
     issue_history:"rotate", redistribution:"arrow",
   };
   const help = {
-    staff:"Choose an employee to see all 24 hours. Edit an assignment to change clients or delete that recurring hour.",
-    clients:"Set the active hours for each client. Use Client assignments to change the employee.",
+    staff:"These are recurring rules. Open My clients for the posting list, including automatically assigned clients.",
+    clients:"Set the active hours for each client. Use Fixed hours to change ownership.",
     shifts:"Times are in IST. Only completed shifts can have their times corrected.",
     daily:"Correct daily totals from verified records. For a manual score adjustment use Performance scores.",
     monthly:"Pending clients are recalculated when total or completed clients change.",
@@ -35,8 +35,8 @@ function createFleetAdmin() {
     issue_history:"Changes to issues, vehicle locations and allocations saved through Fleet Swipe.",
     history:"Changes saved in this workbook through Fleet Swipe. The before and after columns preserve the original values.",
   };
-  let key = "", report = "employees", data, editing, pending, saving = false;
-  let revision = 0, timer, editingReport, requestedPerson;
+  let key = "", report = "mine", data, editing, pending, saving = false;
+  let revision = 0, timer, editingReport, requestedPerson, handoffValid;
   const passcodes = createAdminPasscodes({
     request:send,
     unlock(session) { key = session; load(); },
@@ -54,13 +54,15 @@ function createFleetAdmin() {
     if (key.startsWith("pin.") && state.auth.token) send({op:"passcode-lock"}).catch(() => {});
     key = search.value = keyInput.value = status.textContent = "";
     data = requestedPerson = null;
+    queue.clear();
     employees.clear();
     $("view-admin").scrollTop = 0;
-    report = "employees";
+    report = "mine";
     if (dialog.open) dialog.close();
     if (viewDialog.open) viewDialog.close();
     if (infoDialog.open) infoDialog.close();
     sectionSearch.value = sort = "";
+    sectionPicker.replaceChildren();
     filters = {};
     desc = false;
     selected.clear();
@@ -78,6 +80,7 @@ function createFleetAdmin() {
   }
   function clearEditor() {
     $("edit-actor").textContent = "";
+    handoffValid = null;
     saving = false;
     bulkRows = [];
     editingReport = report;
@@ -108,9 +111,12 @@ function createFleetAdmin() {
     if (dialog.open) dialog.scrollTop = dialog.scrollHeight;
   }
   const groups = {
-    "People & clients":["employees","staff","clients","redistribution","shifts","overrides","leaves","notes","hidden"],
-    "Daily operations":["breaks","followups","scores","updates","daily","monthly"],
-    "Issues & fleet":["issues","vehicles","allocations","calls","offline","exclusions"],
+    "Clients & hours":["employees","staff","clients","redistribution"],
+    "People & shifts":["breaks","shifts","overrides","leaves"],
+    "Client work":["updates","notes","followups","hidden"],
+    "Offline vehicles":["calls","offline","exclusions"],
+    "Fleet & issues":["issues","allocations","vehicles"],
+    "Performance":["daily","monthly","scores"],
     "History":["history","issue_history"],
   };
   const preferenceKey = "fleet-admin-views";
@@ -119,19 +125,38 @@ function createFleetAdmin() {
   let sort = "", desc = false, filters = {}, bulkRows = [];
   const selected = new Set();
   const sectionSearch = $("section-search");
+  const sectionPicker = document.createElement("select");
+  sectionPicker.className = "input crm-section-picker";
+  sectionPicker.setAttribute("aria-label","Admin section");
+  sectionPicker.onchange = () => switchSection(sectionPicker.value);
+  $("crm-sections").prepend(sectionPicker);
   const viewDialog = $("crm-view"), infoDialog = $("crm-info");
   const glyph = id => '<svg class="glyph" aria-hidden="true"><use href="#fs-' + id + '"/></svg>';
   const auditText = () => "Saved as Fleet owner in Fleet_Admin_Log. Google Sheets receives the edit from " +
     (data.writer || "the configured service account") + ".";
   function showNavigation() {
     const needle = sectionSearch.value.trim().toLowerCase();
-    const pins = preferences.pins || [];
-    $("admin-navigation").innerHTML = Object.entries({Pinned:pins,...groups}).map(([group,names]) => {
-      const links = names.filter(name=>data.menu[name] && (group === "Pinned" || !pins.includes(name)) &&
-        (group+" "+data.menu[name]).toLowerCase().includes(needle)).map(name=>
-        `<button type="button" data-report="${escapeAttr(name)}" aria-pressed="${name===report}">${glyph(icons[name] || "deck")}${escapeHtml(data.menu[name])}</button>`).join("");
-      return links ? '<div class="crm-group"><h4>'+group+'</h4>'+links+'</div>' : "";
-    }).join("") || '<p class="muted text-sm">No matching sections</p>';
+    const pins = (preferences.pins || []).filter(name=>name !== "mine" && data.menu[name]);
+    const nav = $("admin-navigation");
+    const matches = (name,group) => data.menu[name] &&
+      (group+" "+data.menu[name]+(name === "staff" ? " client assignments recurring" : "")).toLowerCase().includes(needle);
+    const link = name => `<button type="button" data-report="${escapeAttr(name)}" aria-pressed="${name===report}">${glyph(icons[name] || "deck")}${escapeHtml(data.menu[name])}</button>`;
+    sectionPicker.replaceChildren(new Option(data.menu.mine,"mine"));
+    const sections = Object.entries({Pinned:pins,...groups}).map(([group,names])=>{
+      const links = names.filter(name=>data.menu[name] && (group==="Pinned" || !pins.includes(name)));
+      if (!links.length) return "";
+      const options = document.createElement("optgroup");
+      options.label = group;
+      for (const name of links) options.append(new Option(data.menu[name],name));
+      sectionPicker.append(options);
+      const visible = links.filter(name=>matches(name,group));
+      if (!visible.length) return "";
+      const open = needle || group==="Pinned" || visible.includes(report) || (report==="mine" && group==="Clients & hours");
+      return `<details class="crm-group" ${open?"open":""}><summary>${group}</summary>${visible.map(link).join("")}</details>`;
+    });
+    sectionPicker.value = report;
+    nav.innerHTML = ((matches("mine","my assigned clients posting queue") ? link("mine") : "") +
+      sections.join("")) || '<p class="muted text-sm">No matching sections</p>';
   }
   sectionSearch.oninput = showNavigation;
   function switchSection(name, query = "", person = null) {
@@ -154,8 +179,19 @@ function createFleetAdmin() {
     related:name=>relatedRecords("employee",name),
     refresh:()=>load(0,"",data.person),
   });
+  const queue = createAdminClientQueue({
+    currentHour, hourLabel, glyph,
+    hourPicker:employees.hourPicker,
+    refresh:()=>switchSection("mine"),
+    openSchedule:()=>switchSection("employees","",data.person),
+    editHour:(hour,row)=>openEditor(row, null, data.sections.staff, String(hour)),
+    handoff:(hour,client,valid)=>{
+      openEditor(null, null, data.sections.redistribution, String(hour), client);
+      handoffValid = valid;
+    },
+  });
   sectionSearch.onkeydown = e => {
-    if (e.key === "Enter") switchSection($("admin-navigation").querySelector("button")?.dataset.report);
+    if (e.key === "Enter") switchSection($("admin-navigation").querySelector("[data-report]")?.dataset.report);
   };
   function showFilters() {
     const bar = $("crm-filters");
@@ -315,13 +351,19 @@ function createFleetAdmin() {
   function showRows() {
     showNavigation();
     selected.clear();
-    const profile = report === "employees";
-    $("admin-content").classList.toggle("hidden",profile);
-    $("employee-content").classList.toggle("hidden",!profile);
-    if (profile) employees.show(data);
-    else {
+    const people = report === "employees" || report === "mine";
+    $("admin-content").classList.toggle("hidden",people);
+    $("employee-content").classList.toggle("hidden",!people);
+    queue.clear();
+    if (report === "employees") {
+      employees.show(data);
+      if (data.person?.id && data.person.id === String(state.connections?.crm?.user?.empId ?? "")) {
+        queue.show(data, true);
+      }
+    } else {
       employees.clear();
-      showTable();
+      if (report === "mine") queue.show(data);
+      else showTable();
     }
     if (data.url?.startsWith("https://")) {
       $("admin-original").href = data.url;
@@ -345,7 +387,7 @@ function createFleetAdmin() {
     const select = $("crm-start");
     select.replaceChildren();
     for (const [k,v] of Object.entries(data.menu)) select.append(new Option(v,k));
-    select.value = preferences.start || "employees";
+    select.value = preferences.start || "mine";
     $("crm-compact").checked = !!preferences.compact;
     $("crm-pin").checked = !!preferences.pins?.includes(report);
     $("crm-columns").innerHTML = data.columns.map(k=>
@@ -396,7 +438,7 @@ function createFleetAdmin() {
     details(data.menu[section],lines);
   }
   async function load(page = 0, notice = "", person = requestedPerson) {
-    if (person) report = "employees";
+    if (requestedPerson || (person && report !== "mine")) report = "employees";
     else if (!data && Object.values(groups).flat().includes(preferences.start)) report = preferences.start;
     const token = ++revision;
     touch();
@@ -404,8 +446,14 @@ function createFleetAdmin() {
     login.querySelector("button").disabled = true;
     work.inert = true;
     try {
-      const result = await send({ op:"list", person, page, query:search.value, filters, sort, desc });
+      const mine = report === "mine";
+      const id = state.connections?.crm?.user?.empId;
+      const result = await send({ op:"list", report:mine ? "employees" : report, scheduleOnly:mine,
+        person:mine ? (id ? {id} : null) : person, page, query:search.value, filters, sort, desc });
       if (token !== revision) return;
+      if (mine) result.report = "mine";
+      result.menu = {mine:"My clients",...result.menu,staff:"Fixed hours",clients:"Client timings",redistribution:"Handoffs"};
+
       requestedPerson = null;
       const changed = data?.report !== result.report || data?.person?.id !== result.person?.id;
       if (changed) $("view-admin").scrollTop = 0;
@@ -413,7 +461,7 @@ function createFleetAdmin() {
       data.view = {sort,desc,filters:{...filters},query:search.value};
       showRows();
       status.textContent = notice;
-      if (changed && data.person && matchMedia("(max-width: 650px)").matches) {
+      if (changed && report === "employees" && data.person && matchMedia("(max-width: 650px)").matches) {
         $("employee-content").scrollIntoView({block:"start"});
       }
       if (notice && data.person) toast(notice,"ok",1600);
@@ -424,7 +472,7 @@ function createFleetAdmin() {
         ({sort,desc,filters} = data.view);
         search.value = data.view.query;
         showNavigation();
-        if (report !== "employees") showFilters();
+        if (report !== "employees" && report !== "mine") showFilters();
       } else if (preferences.start && err.status !== 403 && err.status !== 401) {
         delete preferences.start;
       }
@@ -585,7 +633,7 @@ function createFleetAdmin() {
     remove.classList.add("hidden");
     dialog.showModal();
   };
-  function openEditor(row,focusField,section = data,chosenHour) {
+  function openEditor(row,focusField,section = data,chosenHour,client) {
     clearEditor();
     editingReport = section.report;
     editing = row;
@@ -602,7 +650,11 @@ function createFleetAdmin() {
       let value = owner ? data.person.name : record[name] ?? "";
       if (!row && staff && name === "Hour") value = hour;
       if (!row && staff && name === "Employee" && !owner) value = filters.Employee || "";
-      makeInput(name,owner ? [data.person.name] : type,value);
+      const handoff = editingReport === "redistribution" && client;
+      if (handoff && name === "Hour") value = chosenHour;
+      if (handoff && name === "Client") value = client;
+      const choices = handoff && name === "To_Employee" ? data.options.employees.filter(n=>n!==data.person.name) : type;
+      makeInput(name,owner || (handoff && ["Hour","Client"].includes(name)) ? [value] : choices,value);
     }
     const assigned = (record["Fixed Clients"] || "").split(",").map(n=>n.trim()).filter(Boolean);
     if (editingReport === "staff" && assigned.length) {
@@ -702,6 +754,10 @@ function createFleetAdmin() {
   form.onsubmit = async event => {
     event.preventDefault();
     if (saving) return;
+    if (handoffValid && !handoffValid()) {
+      $("edit-error").textContent = "The account or hour changed. Cancel and refresh My clients before handing off.";
+      return;
+    }
     if (!pending) return review(false);
     saving = true;
     const token = revision;
@@ -713,7 +769,7 @@ function createFleetAdmin() {
       dialog.close();
       load(data.page,"Saved to change history.",data.person);
       const changedHour = update.Hour ?? editing?.data.Hour;
-      if (update.report === "staff" && Number(changedHour) === state.slot &&
+      if (["staff","redistribution"].includes(update.report) && Number(changedHour ?? update.changes?.Hour) === state.slot &&
           !state.earlierHour && !state.activeClient && !hourChangeBlocked()) {
         refreshClients({silent:true});
       }

@@ -263,6 +263,27 @@ test("directory requests only ID and name and cannot be used for writes",async()
   assert.equal(f.writes.length,0);
 });
 
+test("My clients loads the schedule and handoff schema without unrelated employee history",async()=>{
+  const f=team(), ranges=[];
+  const profile=await runAdmin(f.api,profileRequest());
+  const {sections}=await runAdmin(async(book,path)=>{
+    const result=await f.api(book,path);
+    if (result.valueRanges) {
+      ranges.push(...new URLSearchParams(path.split("?")[1]).getAll("ranges"));
+      result.valueRanges.forEach((range,i)=>{
+        if (ranges[i].endsWith("!A1:Z1")) range.values=range.values.slice(0,1);
+      });
+    }
+    return result;
+  },{...profileRequest(),scheduleOnly:true});
+  assert.deepEqual(ranges,["'Credentials'!A1:B","'Client_Timings'!A2:A","'Employee_Hours'!A:Z","'Redistribution_Log'!A1:Z1"]);
+  assert.deepEqual(Object.keys(sections),["staff","redistribution"]);
+  assert.deepEqual(sections.staff,profile.sections.staff);
+  assert.ok(sections.redistribution.create);
+  assert.deepEqual(sections.redistribution.rows,[]);
+  assert.equal(f.writes.length,0);
+});
+
 test("profile retains all matching rows, isolates other IDs and handles both sides of follow-ups",async()=>{
   const f=team(), calls=[];
   const row=f.sets.Breaks[1];
