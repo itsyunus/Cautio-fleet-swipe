@@ -1,5 +1,5 @@
 // Profile state lasts only while the owner is in Employees.
-function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related,refresh}) {
+function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related,refresh,currentHour,currentEmployeeId}) {
   const root = $("employee-content");
   const titles = {staff:"Clients",breaks:"Breaks",shifts:"Shifts",followups:"Follow-ups",scores:"Performance",redistribution:"Handoffs"};
   const addLabels = {staff:"Assignment",breaks:"Break",overrides:"Override",redistribution:"Handoff"};
@@ -38,8 +38,12 @@ function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related
     const p = data.person;
     if (!p) {
       directoryQuery = data.lookup ?? directoryQuery;
+      const id = String(currentEmployeeId() ?? "").trim();
+      const mine = data.people.findIndex(person=>person.id === id);
+      const shortcut = mine >= 0 && data.people.filter(person=>person.id === id).length === 1
+        ? `<button class="btn btn-sm" data-person="${mine}">My hours</button>` : "";
       root.innerHTML = `<div class="manager-panel people-directory">
-        <div class="person-bar"><h3>Employees <span class="badge" id="person-count"></span></h3>${reload}</div>
+        <div class="person-bar"><h3>Employees <span class="badge" id="person-count"></span></h3><div>${shortcut} ${reload}</div></div>
         <p class="muted text-sm">${esc(data.warning || "Choose an employee to manage clients, breaks, shifts, follow-ups and scores.")}</p>
         ${searchBox("Search by name or employee ID")}<div id="person-list"></div></div>`;
       $("person-search").value = directoryQuery;
@@ -89,6 +93,32 @@ function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related
       ${row.otherId ? '<small class="other-id">Different ID · '+esc(row.data.EmpID || row.data.EmpId)+'</small>' : ""}</span>
       <span>${glyph(readOnly ? "chevron" : "edit")}${readOnly ? "View" : "Edit"}</span></button>`;
   }
+  function hourPicker(section) {
+    if (!section.create || section.error) return "";
+    const now = currentHour();
+    // Search and pagination affect the records below, never slot ownership.
+    const slots = Array.from({length:24},()=>[]);
+    for (const row of section.rows) {
+      const hour = row.data.Hour.trim();
+      if (hour && slots[+hour]) slots[+hour].push(row);
+    }
+    const buttons = slots.map((rows,h) => {
+      const time = String(h).padStart(2,"0") + ":00";
+      const row = rows[0];
+      const count = row?.data["Fixed Clients"].split(",").filter(s=>s.trim()).length || 0;
+      const duplicate = rows.length > 1;
+      const action = duplicate ? "Multiple assignments, edit the individual records below" :
+        row ? "Edit " + count + (count === 1 ? " client" : " clients") : "Add assignment";
+      const detail = duplicate ? "Multiple" : !row ? "+" : count || (row.data["Custom Text"] ? "Task" : "0");
+      return `<button type="button" class="person-hour${row ? " assigned" : ""}"
+        ${duplicate ? "disabled" : row ? 'data-key="staff" data-record="'+row.index+'"' : 'data-add="staff" data-hour="'+h+'"'}
+        ${now===h ? 'aria-current="time"' : ""} aria-label="${time} IST · ${action}" title="${time} IST · ${action}">
+        <strong>${time}</strong><span>${detail}</span></button>`;
+    }).join("");
+    return `<div class="person-hours"><div><strong>Recurring hours</strong><span>Now · ${String(now).padStart(2,"0")}:00 IST</span></div>
+      <div class="person-hour-grid" role="group" aria-label="Recurring client assignments by hour in IST">${buttons}</div>
+      <small>Numbers show client counts. Select + to add an hour.</small></div>`;
+  }
   function card(key,filtered) {
     const k = key === "shifts" && overrides ? "overrides" : key;
     const rows = filtered[k], section = data.sections[k];
@@ -96,7 +126,7 @@ function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related
     const page = pages[k] = Math.max(0,Math.min(count-1,pages[k] || 0));
     const records = rows.slice(page*perPage,(page+1)*perPage).map(row=>record(k,row)).join("");
     const add = key === "shifts" ? "overrides" : k;
-    let controls = "";
+    let controls = k === "staff" ? hourPicker(section) : "";
     if (key === "shifts") controls = `<button class="person-toggle" data-action="shifts" aria-pressed="${overrides}">${overrides ? "Show shift log" : "Show overrides ("+filtered.overrides.length+")"}</button>`;
     if (key === "followups") controls = `<button class="person-toggle" data-action="pending" aria-pressed="${pendingOnly}">Pending only</button>`;
     if (key === "scores") controls = '<small>Adjustments apply in Fleet Swipe only.</small>';
@@ -147,7 +177,7 @@ function createEmployeePage({glyph,icons,openEditor,inspectRecord,select,related
       if (!Object.keys(section.fields).length) return inspectRecord(row,key);
       return openEditor(row,null,section);
     }
-    if (add) return openEditor(null,null,data.sections[add]);
+    if (add) return openEditor(null,null,data.sections[add],button.dataset.hour);
     if (jump) {
       if (jump === "shifts" && overrides) { overrides = false; render(); }
       if (jump === "followups" && !pendingOnly) { pendingOnly = true; pages.followups = 0; render(); }

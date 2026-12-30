@@ -318,3 +318,61 @@ test("employee edits use original row versions and audited writers for every sec
   await assert.rejects(edit("staff",{"Fixed Clients":""}),/record changed/);
   assert.equal(f.writes.length,6);
 });
+
+test("one employee's midnight assignment can be deleted from the profile with an audit record",async()=>{
+  const f = team();
+  f.sets.Employee_Hours.push(["Test","00","North","Review alerts"],["Pat","0","South",""]);
+  const {sections} = await runAdmin(f.api,profileRequest({id:"T1"}));
+  const row = sections.staff.rows.find(r=>r.data.Hour==="00");
+  const request = {report:"staff",op:"remove",index:row.index,version:row.version,
+    Employee:"Test",Hour:"00",confirm:"REMOVE_HOUR",reason:"Schedule change"};
+  for (const changes of [{confirm:"REMOVE"},{confirm:""},{Employee:"Pat"},{Hour:"10"},{reason:""},{index:5}]) {
+    await assert.rejects(runAdmin(f.api,{...request,...changes}),/Confirm|reason|record changed/);
+  }
+  assert.equal(f.writes.length,0);
+  await runAdmin(f.api,request);
+  const [del,archive] = f.writes[0];
+  assert.equal(f.writes[0].length,2);
+  assert.deepEqual(del.deleteDimension.range,{
+    sheetId:Object.keys(f.sets).indexOf("Employee_Hours"),dimension:"ROWS",startIndex:3,endIndex:4,
+  });
+  const log = archive.appendCells.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+  assert.deepEqual(log.slice(2,6),["staff","remove","Test · 00:00 IST","Schedule change"]);
+  assert.deepEqual(JSON.parse(log[6]),row.data);
+  f.sets.Employee_Hours[3][2] = "South";
+  await assert.rejects(runAdmin(f.api,request),/record changed/);
+  assert.equal(f.writes.length,1);
+});
+
+test("all hours accept client edits, retaining the slot and custom task when the last client is removed",async()=>{
+  const f = fixture("Employee_Hours","Employee|Hour|Fixed Clients|Custom Text",
+    Array.from({length:24},(_,h)=>["Test",String(h).padStart(2,"0"),"North","Task"]),
+    {Credentials:[["Test"]],Client_Timings:[["North"],["South"]]});
+  for (let h=0;h<24;h++) {
+    const {rows} = await runAdmin(f.api,{op:"list",report:"staff",filters:{Hour:String(h)}});
+    assert.equal(rows.length,1);
+    const {index,version} = rows[0];
+    const clients = h%2 ? "North, South" : "";
+    await runAdmin(f.api,{op:"edit",report:"staff",index,version,changes:{"Fixed Clients":clients},reason:"Client change"});
+    const changes = f.writes.at(-1);
+    const updates = changes.filter(r=>r.updateCells);
+    assert.equal(updates.length,1);
+    assert.deepEqual(updates[0].updateCells.start,{sheetId:0,rowIndex:h+1,columnIndex:2});
+    const after = JSON.parse(changes.at(-1).appendCells.rows[0].values[7].userEnteredValue.stringValue);
+    assert.equal(after["Fixed Clients"],clients);
+    assert.equal(after["Custom Text"],"Task");
+    assert.equal(changes.some(r=>r.deleteDimension),false);
+  }
+});
+
+test("adding a late assignment and deleting an hour are confined to Employee_Hours",async()=>{
+  const f=fixture("Employee_Hours","Employee|Hour|Fixed Clients|Custom Text",[["Test","0","North",""]],
+    {Credentials:[["Test"]],Client_Timings:[["North"]]});
+  const {save}=await f.select("staff");
+  await save({"Fixed Clients":"North"},{op:"add",Employee:"Test",Hour:"23"});
+  const added = f.writes[0][0].appendCells.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+  assert.deepEqual(added,["Test","23","North",""]);
+  await assert.rejects(save({"Fixed Clients":"North"},{op:"add",Employee:"Test",Hour:"24"}),/hour/i);
+  const other = await (breakTable()).select("breaks");
+  await assert.rejects(other.save({},{op:"remove",confirm:"REMOVE_HOUR"}),/Confirm/);
+});

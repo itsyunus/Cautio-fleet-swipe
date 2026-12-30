@@ -249,6 +249,27 @@ button.manager-person:hover { color:var(--accent); background:var(--accent-dim) 
 .crm-client-list:empty { display:none }
 .crm-client-list button { background:var(--accent-dim); color:var(--accent); padding:6px 10px; border-radius:18px; font-size:13px; overflow-wrap:anywhere }
 .crm-client-list button:hover { background:var(--red-dim); color:var(--red) }
+.assignment-manual summary { cursor:pointer; color:var(--secondary); font-size:13px }
+.assignment-manual[open] summary { margin-bottom:8px }
+#crm-filters button[aria-pressed=true] { background:var(--accent); color:var(--on-accent) }
+.person-hours { padding-block:4px 14px; border-bottom:1px solid var(--border) }
+.person-hours>div:first-child { display:flex; justify-content:space-between; gap:8px; font-size:13px; flex-wrap:wrap }
+.person-hours>div:first-child span { color:var(--accent); font-weight:600 }
+.person-hours small { color:var(--secondary); font-size:12px }
+.person-hour-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; margin:10px 0 6px }
+.person-hour {
+  min-width:0; min-height:46px; display:grid; place-content:center; gap:2px;
+  border:1px solid var(--border); background:var(--glass); color:var(--secondary);
+  border-radius:10px; font-size:12px; font-variant-numeric:tabular-nums;
+}
+.person-hour span { font-size:11px }
+.person-hour.assigned { color:var(--accent); background:var(--accent-dim); border-color:transparent }
+.person-hour[aria-current=time] { color:var(--on-accent); background:var(--accent); border-color:var(--accent) }
+.person-hour:hover:not(:disabled),.person-hour:focus-visible { box-shadow:0 0 0 2px var(--accent) }
+@media (max-width:420px) {
+  .person-hour-grid { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  #admin-dialog .work-dialog-actions { flex-wrap:wrap }
+}
 @media(max-width:650px) {
   #person-summary button { font-size:11px; padding-inline:0 }
   #person-summary strong { font-size:18px }

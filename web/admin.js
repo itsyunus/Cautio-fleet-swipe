@@ -17,7 +17,7 @@ function createFleetAdmin() {
     issue_history:"rotate", redistribution:"arrow",
   };
   const help = {
-    staff:"Fixed client assignments apply to a recurring hour in IST. Edit an employee’s clients or add an hour.",
+    staff:"Choose an employee to see all 24 hours. Edit an assignment to change clients or delete that recurring hour.",
     clients:"Set the active hours for each client. Use Client assignments to change the employee.",
     shifts:"Times are in IST. Only completed shifts can have their times corrected.",
     daily:"Correct daily totals from verified records. For a manual score adjustment use Performance scores.",
@@ -143,8 +143,13 @@ function createFleetAdmin() {
     desc = false;
     load(0,"",person);
   }
+  const currentHour = () => Number(new Intl.DateTimeFormat("en-GB", {
+    timeZone:"Asia/Kolkata",hour:"2-digit",hourCycle:"h23",
+  }).format(new Date()));
+  const hourLabel = h => String(h).trim().padStart(2,"0") + ":00 IST";
   const employees = createEmployeePage({
-    glyph, icons, openEditor, inspectRecord,
+    glyph, icons, openEditor, inspectRecord, currentHour,
+    currentEmployeeId:() => state.connections?.crm?.user?.empId,
     select:person=>switchSection("employees","",person),
     related:name=>relatedRecords("employee",name),
     refresh:()=>load(0,"",data.person),
@@ -155,12 +160,30 @@ function createFleetAdmin() {
   function showFilters() {
     const bar = $("crm-filters");
     bar.replaceChildren();
-    for (const [k,list] of Object.entries(data.facets || {})) {
+    const facets = {...data.facets};
+    if (report === "staff") {
+      const now = String(currentHour());
+      facets.Hour = Array.from({length:24},(_,h)=>String(h));
+      const current = document.createElement("button");
+      current.type = "button";
+      current.className = "btn btn-sm";
+      current.textContent = "Current hour · " + hourLabel(now);
+      current.setAttribute("aria-pressed",String(filters.Hour === now));
+      current.onclick = () => {
+        if (filters.Hour === now) delete filters.Hour;
+        else filters.Hour = now;
+        load();
+      };
+      bar.append(current);
+    }
+    for (const [k,list] of Object.entries(facets)) {
       const control = document.createElement("select");
       control.className = "input input-sm";
       control.setAttribute("aria-label","Filter by "+labelFor(k));
       control.append(new Option(labelFor(k),""));
-      for (const v of new Set([...list,filters[k]].filter(Boolean))) control.append(new Option(v,v));
+      for (const v of new Set([...list,filters[k]].filter(Boolean))) {
+        control.append(new Option(report === "staff" && k === "Hour" ? hourLabel(v) : v,v));
+      }
       control.value = filters[k] || "";
       control.classList.toggle("applied",!!control.value);
       control.onchange = () => {
@@ -437,7 +460,9 @@ function createFleetAdmin() {
     if (values) {
       if (type === "followup" && value.startsWith("Closed")) value = "Closed";
       input.append(new Option("Select…",""));
-      for (const item of new Set([...values,value].filter(Boolean))) input.append(new Option(item,item));
+      for (const item of new Set([...values,value].filter(Boolean))) {
+        input.append(new Option(editingReport === "staff" && name === "Hour" ? hourLabel(item) : item,item));
+      }
     } else if (type === "time" || type === "end") {
       input.type = "time"; input.step = 1; value = toTime(value);
     } else if (["score","number","hour"].includes(type)) {
@@ -488,10 +513,16 @@ function createFleetAdmin() {
     if (type === "clients") {
       const chips = document.createElement("div");
       chips.className = "crm-client-list";
+      const add = document.createElement("select");
+      add.className = "input";
+      add.setAttribute("aria-label","Add client to list");
       const clients = () => input.value.split(",").map(v=>v.trim()).filter(Boolean);
       function renderClients() {
         chips.replaceChildren();
-        clients().forEach((client,i)=>{
+        const names = clients();
+        add.replaceChildren(new Option("Add a client…",""));
+        for (const c of data.options.clients) if (!names.includes(c)) add.append(new Option(c,c));
+        names.forEach((client,i)=>{
           const chip = document.createElement("button");
           chip.type = "button";
           chip.textContent = client + " ×";
@@ -506,23 +537,31 @@ function createFleetAdmin() {
       }
       input.oninput = renderClients;
       renderClients();
-      const add = document.createElement("select");
-      add.className = "input";
-      add.setAttribute("aria-label","Add client to list");
-      add.append(new Option("Add a client…",""));
-      for (const c of data.options.clients) add.append(new Option(c,c));
       add.onchange = () => {
         input.value = [...new Set([...clients(),add.value].filter(Boolean))].join(", ");
         add.value = "";
         renderClients();
         resetReview();
       };
-      fields.append(chips,add);
+      const manual = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Edit as a comma-separated list";
+      manual.className = "assignment-manual";
+      manual.append(summary,label);
+      fields.append(add,chips,manual);
     }
   }
   function resetReview() {
     pending = null;
     $("edit-actor").textContent = auditText();
+    if (editingReport === "staff") {
+      const transfer = fields.querySelector('[name="New employee"]');
+      remove.classList.toggle("hidden", !editing || !!transfer);
+      if (!editing && !bulkRows.length) {
+        const hour = form.elements.namedItem("Hour")?.value;
+        $("edit-title").textContent = hour ? "Add hour · " + hourLabel(hour) : "Add assignment";
+      }
+    }
     save.textContent = "Review changes";
     save.classList.remove("btn-danger");
     warning.textContent = "Changes are live, even when the swipe deck is in dry run.";
@@ -546,18 +585,24 @@ function createFleetAdmin() {
     remove.classList.add("hidden");
     dialog.showModal();
   };
-  function openEditor(row,focusField,section = data) {
+  function openEditor(row,focusField,section = data,chosenHour) {
     clearEditor();
     editingReport = section.report;
     editing = row;
     const record = row?.data || {};
+    const staff = editingReport === "staff";
+    const hour = staff ? (record.Hour ?? chosenHour ?? filters.Hour ?? "") : "";
     $("edit-title").textContent = row ? data.menu[editingReport] : section.create?.[0] || "Add assignment";
+    if (staff && row) $("edit-title").textContent = "Edit hour · " + hourLabel(hour);
     $("edit-summary").textContent = row ? Object.entries(record).map(([k,v]) => labelFor(k) + " · " + (v || "—")).join("\n") : help[editingReport] || "Create a record in " + data.menu[editingReport] + ".";
     const schema = row ? section.fields : section.create?.[1] || {Employee:"employee",Hour:"slot",...section.fields};
     for (const [name,type] of Object.entries(schema)) {
       const owner = !row && data.person && ["Name","Employee","From_Employee"].includes(name);
       if (editingReport === "shifts" && !record.End_Time && name !== "Notes") continue;
-      makeInput(name,owner ? [data.person.name] : type,owner ? data.person.name : record[name] ?? "");
+      let value = owner ? data.person.name : record[name] ?? "";
+      if (!row && staff && name === "Hour") value = hour;
+      if (!row && staff && name === "Employee" && !owner) value = filters.Employee || "";
+      makeInput(name,owner ? [data.person.name] : type,value);
     }
     const assigned = (record["Fixed Clients"] || "").split(",").map(n=>n.trim()).filter(Boolean);
     if (editingReport === "staff" && assigned.length) {
@@ -574,11 +619,13 @@ function createFleetAdmin() {
       };
       fields.append(transfer);
     }
-    remove.classList.toggle("hidden", editingReport !== "breaks" || !row);
+    remove.textContent = staff ? "Delete hour" : "Remove break";
+    remove.classList.toggle("hidden", !row || (!staff && editingReport !== "breaks"));
     resetReview();
     dialog.showModal();
     dialog.scrollTop = 0;
-    if (focusField) form.elements.namedItem(focusField)?.focus();
+    if (focusField === "Fixed Clients") fields.querySelector('select[aria-label="Add client to list"]')?.focus();
+    else if (focusField) form.elements.namedItem(focusField)?.focus();
   }
   function review(deleting) {
     if (!reason.reportValidity()) return;
@@ -609,6 +656,15 @@ function createFleetAdmin() {
       }
       lines.unshift("Update " + body.selection.length + " records");
       if (changes["Resolved Y/N"]) lines.push(changes["Resolved Y/N"] === "Y" ? "Resolution times will be set to the current time." : "Resolution times will be cleared.");
+    } else if (deleting && editingReport === "staff") {
+      const r = editing.data;
+      body.confirm = "REMOVE_HOUR";
+      body.Employee = r.Employee;
+      body.Hour = r.Hour;
+      lines.push("Delete the recurring " + hourLabel(r.Hour) + " assignment for " + r.Employee + "?",
+        "Clients · " + (r["Fixed Clients"] || "None"),
+        "Custom task · " + (r["Custom Text"] || "None"),
+        "Only this employee’s hour will be deleted. The original assignment stays in change history.");
     } else if (fields.querySelector('[name="New employee"]')) {
       body.op = "transfer";
       body.client = form.elements["Client"].value;
@@ -634,8 +690,9 @@ function createFleetAdmin() {
       }
     }
     pending = body;
+    if (deleting && editingReport === "staff") remove.classList.add("hidden");
     warning.textContent = lines.join("\n") + "\nThis will update live records.";
-    save.textContent = deleting ? "Confirm removal" : "Save changes";
+    save.textContent = deleting ? (editingReport === "staff" ? "Confirm delete hour" : "Confirm removal") : "Save changes";
     save.classList.toggle("btn-danger",deleting);
     dialog.scrollTop = dialog.scrollHeight;
     warning.scrollTop = 0;
@@ -650,10 +707,16 @@ function createFleetAdmin() {
     const token = revision;
     for (const el of form.elements) el.disabled = true;
     try {
-      await send(pending);
+      const update = pending;
+      await send(update);
       if (token !== revision) return;
       dialog.close();
       load(data.page,"Saved to change history.",data.person);
+      const changedHour = update.Hour ?? editing?.data.Hour;
+      if (update.report === "staff" && Number(changedHour) === state.slot &&
+          !state.earlierHour && !state.activeClient && !hourChangeBlocked()) {
+        refreshClients({silent:true});
+      }
     } catch (err) {
       if (token !== revision) return;
       saving = false;
