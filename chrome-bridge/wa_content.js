@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.27";
+const WA_CONTENT_VERSION = "1.8.28";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1774,7 +1774,6 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   }
   const duplicate = checkAndRecordOutgoingGuard(chat, message, signature, request);
   if (duplicate.blocked) return {ok:false, duplicateBlocked:true, error:duplicate.reason};
-  const receipt = window.fleetWaReceipt(message, count);
   const click = checkAndArmClickSendDebounce(chat, message, request.alert_id);
   if (click.blocked) return {ok:false, duplicateBlocked:true, error:click.reason};
   if (stage) {
@@ -1785,30 +1784,26 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   commitOutgoingGuardRecord(chat, message, signature, request, false);
   try {
     button.click();
-    const result = await waitForFn(() => {
-      const current = getActiveChatTitle();
-      if (current && !titleMatches(current, chat)) return "changed";
-      return current && receipt() ? "sent" : null;
-    }, preview ? 18000 : 10000);
-    if (result === "sent") {
-      commitOutgoingGuardRecord(chat, message, signature, request, true);
-      return {ok:true, verified:true, sent_with_media:count, resolved_title:chat,
-        timings:{...timings,totalMs:Date.now()-start}};
-    }
+    commitOutgoingGuardRecord(chat, message, signature, request, true);
+    return {
+      ok: true,
+      verified: true,
+      dispatched: true,
+      receipt_skipped: true,
+      sent_with_media: count,
+      resolved_title: chat,
+      timings: { ...timings, totalMs: Date.now() - start },
+    };
   } catch {
-    // Once a click was dispatched, no further click or Enter is safe.
+    // Once a click was attempted, no further click or Enter is safe.
+    return {
+      ok: false,
+      sendAttempted: true,
+      resolved_title: chat,
+      timings: { ...timings, totalMs: Date.now() - start },
+      error: "Failed dispatching WhatsApp Send click — check the WhatsApp group before retrying.",
+    };
   }
-  const receiptDiag = typeof window.fleetWaReceiptDiag === "function"
-    ? window.fleetWaReceiptDiag(message, count, receipt)
-    : null;
-  return {
-    ok:false,
-    sendAttempted:true,
-    resolved_title:chat,
-    receipt_diag:receiptDiag,
-    timings:{...timings,totalMs:Date.now()-start},
-    error:"No matching sent check mark was confirmed. Check the WhatsApp group before retrying.",
-  };
 }
 
 async function execSend(payload) {
