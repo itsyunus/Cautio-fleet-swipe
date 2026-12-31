@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.25";
+const WA_CONTENT_VERSION = "1.8.26";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -495,11 +495,14 @@ async function clearContentEditableStrict(el) {
 
 function draftMatches(el, text) {
   // WhatsApp's editor renders line breaks as blocks and some emoji as images.
-  const plain = value => String(value || "").replace(/[\u200b-\u200f\ufeff]/g,"").replace(/\s+/g," ").trim();
+  const plain = value => String(value || "").replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,"").replace(/\s+/g," ").trim();
   const copy = el.cloneNode(true);
   copy.querySelectorAll("img[alt]").forEach(img => img.replaceWith(img.alt));
   copy.querySelectorAll("br").forEach(br => br.replaceWith(" "));
-  copy.querySelectorAll("p,div").forEach(block => block.append(" "));
+  copy.querySelectorAll("p,div,li").forEach(block => {
+    block.before(" ");
+    block.append(" ");
+  });
   return plain(el.value ?? copy.textContent) === plain(text);
 }
 
