@@ -285,7 +285,186 @@ body.site-locked #btn-auth-submit { width:100%; min-height:46px }
 #home-gallery { padding-inline:15px; background:var(--pane); border-color:var(--glass-edge); color:var(--on-selected) }
 #home-gallery:hover { background:var(--surface) }
 .auth-otp-input { padding-left:calc(12px + .38em); border-radius:17px }
-.toast { border:1px solid #ffffff38; border-radius:18px; box-shadow:var(--floating-shadow) }
+
+/* Monochromatic Apple Liquid Glass interactive notifications */
+.toast-host {
+  position:fixed; bottom:22px; right:22px;
+  display:flex; flex-direction:column; align-items:flex-end; gap:10px;
+  z-index:2000; width:min(392px, calc(100vw - 28px)); max-width:none;
+  pointer-events:none;
+}
+.toast.toast-glass-item {
+  --lx:50%; --ly:18%; --sheen-opacity:.36; --pull:0;
+  --t-bg-a:rgba(255,255,255,.78);
+  --t-bg-b:rgba(241,243,246,.54);
+  --t-bg-c:rgba(222,226,233,.46);
+  --t-edge:rgba(255,255,255,.86);
+  --t-inner-top:rgba(255,255,255,.96);
+  --t-inner-bot:rgba(17,24,39,.07);
+  --t-rim:rgba(17,24,39,.09);
+  --t-shadow-a:rgba(17,24,39,.20);
+  --t-shadow-b:rgba(17,24,39,.09);
+  --t-fg:#14161b;
+  --t-sub:#555b68;
+  --t-badge-bg:rgba(255,255,255,.72);
+  --t-badge-fg:#17191f;
+  --t-badge-ring:rgba(17,24,39,.10);
+  --t-track:rgba(17,24,39,.16);
+  --t-close-hover:rgba(17,24,39,.08);
+  position:relative; width:100%; padding:0; margin:0;
+  background:none; border:0; box-shadow:none; color:var(--t-fg);
+  border-radius:24px; overflow:visible; pointer-events:auto;
+  cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none;
+  opacity:0; transform:translate3d(0,14px,0) scale(.95);
+  transition:opacity 280ms cubic-bezier(.22,.85,.32,1), transform 360ms cubic-bezier(.18,.92,.28,1.08);
+  outline:none;
+}
+:root[data-theme=dark] .toast.toast-glass-item {
+  --t-bg-a:rgba(66,70,78,.62);
+  --t-bg-b:rgba(38,40,47,.58);
+  --t-bg-c:rgba(24,26,31,.66);
+  --t-edge:rgba(255,255,255,.20);
+  --t-inner-top:rgba(255,255,255,.32);
+  --t-inner-bot:rgba(0,0,0,.38);
+  --t-rim:rgba(0,0,0,.38);
+  --t-shadow-a:rgba(0,0,0,.52);
+  --t-shadow-b:rgba(0,0,0,.30);
+  --t-fg:#f4f5f7;
+  --t-sub:#afb5c2;
+  --t-badge-bg:rgba(255,255,255,.12);
+  --t-badge-fg:#f4f5f7;
+  --t-badge-ring:rgba(255,255,255,.18);
+  --t-track:rgba(255,255,255,.28);
+  --t-close-hover:rgba(255,255,255,.12);
+}
+.toast.toast-glass-item.is-visible {
+  opacity:1; transform:translate3d(0,0,0) scale(1);
+}
+.toast.toast-glass-item.is-dragging { cursor:grabbing }
+.toast.toast-glass-item:focus-visible .toast-bubble {
+  box-shadow:
+    inset 0 1px 0.5px var(--t-inner-top),
+    inset 0 -1px 1.5px var(--t-inner-bot),
+    0 0 0 2px var(--t-fg),
+    0 20px 46px -14px var(--t-shadow-a);
+}
+.toast.toast-glass-item.warn {
+  --t-badge-bg:rgba(218,221,227,.78);
+  --t-badge-ring:rgba(17,24,39,.18);
+}
+:root[data-theme=dark] .toast.toast-glass-item.warn {
+  --t-badge-bg:rgba(255,255,255,.18);
+  --t-badge-ring:rgba(255,255,255,.28);
+}
+.toast.toast-glass-item.err {
+  --t-badge-bg:#1a1d24;
+  --t-badge-fg:#f7f8fa;
+  --t-badge-ring:rgba(255,255,255,.28);
+}
+:root[data-theme=dark] .toast.toast-glass-item.err {
+  --t-badge-bg:#f2f3f5;
+  --t-badge-fg:#14161b;
+  --t-badge-ring:rgba(255,255,255,.45);
+}
+.toast-bubble {
+  position:absolute; inset:0; border-radius:24px; overflow:hidden;
+  background:linear-gradient(158deg,var(--t-bg-a),var(--t-bg-b) 48%,var(--t-bg-c));
+  border:1px solid var(--t-edge);
+  -webkit-backdrop-filter:blur(28px) saturate(165%) contrast(1.03);
+  backdrop-filter:blur(28px) saturate(165%) contrast(1.03);
+  box-shadow:
+    inset 0 1px 0.5px var(--t-inner-top),
+    inset 0 -1px 1.5px var(--t-inner-bot),
+    inset 1px 0 0 color-mix(in srgb,var(--t-edge) 70%,transparent),
+    0 18px 42px -14px var(--t-shadow-a),
+    0 5px 14px -4px var(--t-shadow-b),
+    0 0 0 0.5px var(--t-rim);
+  will-change:transform,border-radius;
+}
+/* Specular cursor-tracking liquid caustic highlight */
+.toast-bubble::before {
+  content:""; position:absolute; inset:-24%; pointer-events:none;
+  opacity:var(--sheen-opacity);
+  background:
+    radial-gradient(circle 140px at var(--lx) var(--ly), rgba(255,255,255,.78), rgba(255,255,255,.16) 44%, transparent 72%),
+    linear-gradient(180deg, rgba(255,255,255,.32), transparent 38%);
+  mix-blend-mode:soft-light;
+  transition:opacity 200ms ease;
+}
+:root[data-theme=dark] .toast-bubble::before {
+  background:
+    radial-gradient(circle 140px at var(--lx) var(--ly), rgba(255,255,255,.28), rgba(255,255,255,.06) 44%, transparent 72%),
+    linear-gradient(180deg, rgba(255,255,255,.14), transparent 40%);
+  mix-blend-mode:screen;
+}
+/* Delicate frosted top rim reflection */
+.toast-bubble::after {
+  content:""; position:absolute; left:18px; right:18px; top:0; height:1px; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.92) 32%, rgba(255,255,255,.92) 68%, transparent);
+  opacity:calc(.55 + var(--pull) * .45);
+}
+:root[data-theme=dark] .toast-bubble::after {
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.42) 32%, rgba(255,255,255,.42) 68%, transparent);
+}
+.toast-progress {
+  position:absolute; left:18px; right:18px; bottom:0; height:2px;
+  border-radius:99px; background:var(--t-track);
+  transform-origin:left center; transform:scaleX(1); pointer-events:none;
+  opacity:.72;
+}
+.toast.toast-glass-item.is-paused .toast-progress { opacity:.4 }
+.toast-content {
+  position:relative; z-index:1;
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto;
+  align-items:center; gap:12px; padding:13px 14px 13px 13px;
+  will-change:transform;
+}
+.toast-badge {
+  width:30px; height:30px; border-radius:50%;
+  display:grid; place-items:center; flex:none;
+  background:var(--t-badge-bg); color:var(--t-badge-fg);
+  border:1px solid var(--t-badge-ring);
+  box-shadow:inset 0 1px 0.5px rgba(255,255,255,.65), 0 2px 6px rgba(17,24,39,.08);
+}
+:root[data-theme=dark] .toast-badge {
+  box-shadow:inset 0 1px 0.5px rgba(255,255,255,.22), 0 2px 8px rgba(0,0,0,.28);
+}
+.toast-body { display:grid; gap:2px; min-width:0 }
+.toast-label {
+  font-size:11px; font-weight:650; letter-spacing:.04em; text-transform:uppercase;
+  color:var(--t-sub); line-height:1.15;
+}
+.toast-msg {
+  font-size:13.5px; font-weight:500; line-height:1.38; letter-spacing:-.01em;
+  color:var(--t-fg); overflow-wrap:anywhere;
+}
+.toast-close {
+  width:26px; height:26px; border-radius:50%; border:0; padding:0;
+  display:grid; place-items:center; cursor:pointer;
+  background:transparent; color:var(--t-sub);
+  opacity:.52; transition:opacity 160ms ease, background-color 160ms ease, color 160ms ease;
+}
+.toast.toast-glass-item:is(.is-hovered,:focus-within) .toast-close { opacity:.92 }
+.toast-close:hover { background:var(--t-close-hover); color:var(--t-fg); opacity:1 }
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  .toast-bubble { background:#f3f4f6; border-color:#d4d8df }
+  :root[data-theme=dark] .toast-bubble { background:#23262d; border-color:#454a54 }
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
+  .toast-bubble {
+    background:#f4f5f7; border-color:#8b919d;
+    -webkit-backdrop-filter:none; backdrop-filter:none;
+  }
+  :root[data-theme=dark] .toast-bubble { background:#1e2127; border-color:#989fab }
+}
+@media(prefers-reduced-motion:reduce) {
+  .toast.toast-glass-item { transition:opacity 180ms ease; transform:none }
+  .toast.toast-glass-item.is-visible { transform:none }
+  .toast-bubble,.toast-content,.toast-progress { will-change:auto }
+}
+@media(max-width:620px) {
+  .toast-host { bottom:14px; right:14px; left:14px; width:auto }
+}
 
 @media(max-width:1160px) {
   :root { --inset:10px }

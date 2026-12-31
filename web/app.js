@@ -861,6 +861,9 @@ async function flushWhatsAppQueue(items) {
 }
 
 function toast(msg, type = "ok", durationMs = null) {
+  if (typeof window.showLiquidToast === "function") {
+    return window.showLiquidToast(msg, type, durationMs);
+  }
   const el = document.createElement("div");
   el.className = `toast ${type === "err" ? "err" : type === "warn" ? "warn" : ""}`;
   el.textContent = msg;
