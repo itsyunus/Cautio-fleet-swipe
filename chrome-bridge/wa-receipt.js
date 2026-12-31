@@ -2,8 +2,9 @@
 // clock or old outgoing bubble is never a receipt. Shared with the Python worker.
 (() => {
   const CHECK_ICON_RE =
-    /^(?:wds-ic-)?(?:msg-|status-|status-v3-|ic-)?(?:dblcheck|check)(?:[-_](?:ack|filled|outline|small|v\d+))?$/i;
-  const CHECK_LABEL_RE = /^(?:sent|delivered|read|seen|played)$/i;
+    /^(?:wds-ic-)?(?:msg-|status-|status-v3-|ic-)?(?:dbl[-_]?check|double[-_]?check|check[-_]?double|check)(?:[-_](?:ack|filled|outline|small|sent|delivered|read|v\d+))?$/i;
+  const CHECK_LABEL_RE =
+    /^(?:(?:message\s+)?(?:sent|delivered|read|seen|played)(?:\s+(?:to|by)\s+.+)?|(?:single|double)\s+check(?:\s+mark)?)$/i;
   const PENDING_ICON_RE =
     /(?:msg|status|ic)[-_](?:time|clock|error|alert)|wds-ic-(?:time|clock|error|alert)/i;
   const PENDING_LABEL_RE = /^(?:pending|sending|failed|error|retry|not sent|message not sent)$/i;
@@ -130,11 +131,16 @@
     const before = new Set(rows());
     const seen = new Set([...before].map(messageId).filter(Boolean));
     const expected = normalize(message);
-    return () => {
+    const checkFn = () => {
       if (!expected && !mediaCount) return false;
-      const fresh = rows().filter(row => {
+      const allRows = rows();
+      const tail = new Set(allRows.slice(-Math.max(1, mediaCount || 1)));
+      const fresh = allRows.filter(row => {
+        if (before.has(row)) return false;
         const id = messageId(row);
-        return id && !seen.has(id) && !before.has(row) && !hasPendingOrError(row) && hasCheckMark(row);
+        if (id && seen.has(id)) return false;
+        if (!id && !tail.has(row)) return false;
+        return !hasPendingOrError(row) && hasCheckMark(row);
       });
       let mediaTotal = 0;
       const matches = fresh.filter(row => {
@@ -145,6 +151,42 @@
       });
       const enough = mediaCount ? mediaTotal >= Math.max(1, mediaCount) : matches.length >= 1;
       return enough && matches.some(row => matchesText(row, expected));
+    };
+    checkFn._state = { before, seen, expected, mediaCount };
+    return checkFn;
+  };
+
+  globalThis.fleetWaReceiptDiag = (message, mediaCount, receiptFn) => {
+    const st = receiptFn?._state;
+    const allRows = rows();
+    const before = st?.before || new Set();
+    const seen = st?.seen || new Set();
+    const expected = st?.expected ?? normalize(message);
+    const fresh = allRows.filter(row => {
+      if (before.has(row)) return false;
+      const id = messageId(row);
+      return !(id && seen.has(id));
+    });
+    const last = fresh[fresh.length - 1] || allRows[allRows.length - 1] || null;
+    const sample = (nodes, attr) =>
+      Array.from(new Set(Array.from(nodes).map(n => (attr ? n.getAttribute(attr) : n.textContent || "").trim()).filter(Boolean))).slice(0, 8);
+    return {
+      totalOutRows: allRows.length,
+      freshRows: fresh.length,
+      expectedMediaCount: mediaCount || 0,
+      lastRow: last
+        ? {
+            hasId: !!messageId(last),
+            hasPending: hasPendingOrError(last),
+            hasCheck: hasCheckMark(last),
+            mediaCount: countRowMedia(last),
+            textMatched: matchesText(last, expected),
+            icons: sample(last.querySelectorAll("[data-icon]"), "data-icon"),
+            testids: sample(last.querySelectorAll("[data-testid]"), "data-testid"),
+            labels: sample(last.querySelectorAll("[aria-label]"), "aria-label"),
+            svgTitles: sample(last.querySelectorAll("svg title"), null),
+          }
+        : null,
     };
   };
 })();

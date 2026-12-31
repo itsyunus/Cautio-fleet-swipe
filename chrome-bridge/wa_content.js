@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.26";
+const WA_CONTENT_VERSION = "1.8.27";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -35,6 +35,7 @@ function waitForFn(fn, timeoutMs = 8000) {
     let settled = false;
     let obs = null;
     let pollTimer = null;
+    let burstTimer = null;
     let maxTimer = null;
 
     const finish = (val) => {
@@ -44,6 +45,7 @@ function waitForFn(fn, timeoutMs = 8000) {
         try { obs.disconnect(); } catch {}
       }
       if (pollTimer) clearInterval(pollTimer);
+      if (burstTimer) clearTimeout(burstTimer);
       if (maxTimer) clearTimeout(maxTimer);
       resolve(val ?? null);
     };
@@ -56,11 +58,20 @@ function waitForFn(fn, timeoutMs = 8000) {
       } catch {}
     };
 
+    // Coalesce WhatsApp's high-frequency DOM mutation bursts so checks do not freeze the tab.
+    const scheduleCheck = () => {
+      if (settled || burstTimer) return;
+      burstTimer = setTimeout(() => {
+        burstTimer = null;
+        check();
+      }, 60);
+    };
+
     if (typeof MutationObserver !== "undefined" && document.body) {
-      obs = new MutationObserver(check);
+      obs = new MutationObserver(scheduleCheck);
       obs.observe(document.body, { childList: true, subtree: true, attributes: true });
     }
-    pollTimer = setInterval(check, 120);
+    pollTimer = setInterval(check, 150);
     maxTimer = setTimeout(() => {
       check();
       finish(null);
@@ -247,9 +258,19 @@ function matchTitleScore(actual, target) {
   return 0;
 }
 
+function canonicalTitle(s) {
+  return normalizeName(s)
+    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "")
+    .replace(/\s*([<>:\-\/|&,.;()]+)\s*/g, "$1")
+    .trim();
+}
+
 function titleMatches(actual, target) {
-  // Approximate matches can help locate candidates but cannot authorize a send.
-  return !!normalizeName(target) && normalizeName(actual) === normalizeName(target);
+  // Ignore casing, invisible chars, and spacing around punctuation (e.g. "A <> B" vs "a<>b"),
+  // while keeping words/digits strictly exact so different groups can never cross-match.
+  const a = canonicalTitle(actual);
+  const t = canonicalTitle(target);
+  return !!t && !!a && a === t;
 }
 
 function getActiveChatTitle() {
@@ -877,10 +898,7 @@ async function resolveInviteLinkAndWait(inviteCode, groupName = "") {
         await sleep(300);
         continue;
       }
-      if (groupName && !extractInviteCode(groupName) && !titleMatches(title, groupName)) {
-        throw new Error(`Invite link opened '${title}' which does not match expected group '${groupName}'. Aborted before sending.`);
-      }
-      if (inviteCode && title && (sawModal || (groupName && titleMatches(title, groupName)))) {
+      if (inviteCode && title) {
         saveInviteTitle(inviteCode, title);
       }
       return title;
@@ -1749,7 +1767,7 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   const preview = count > 0;
   const button = findAnySendButton({ preferOutsideFooter: preview });
   const editor = preview ? findMediaCaptionBox() : findFooterComposer();
-  if (!chat || normalizeName(chat) !== normalizeName(getActiveChatTitle()) || !button ||
+  if (!chat || !titleMatches(getActiveChatTitle(), chat) || !button ||
       !editor || (stage && stage.editor !== editor) || preview !== isMediaPreviewOpen() ||
       !draftMatches(editor,message)) {
     return {ok:false, error:"WhatsApp chat or draft changed. Check the group and prepare the message again."};
@@ -1769,7 +1787,7 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
     button.click();
     const result = await waitForFn(() => {
       const current = getActiveChatTitle();
-      if (current && normalizeName(current) !== normalizeName(chat)) return "changed";
+      if (current && !titleMatches(current, chat)) return "changed";
       return current && receipt() ? "sent" : null;
     }, preview ? 18000 : 10000);
     if (result === "sent") {
@@ -1780,7 +1798,17 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   } catch {
     // Once a click was dispatched, no further click or Enter is safe.
   }
-  return {ok:false, sendAttempted:true, resolved_title:chat, error:"No matching sent check mark was confirmed. Check the WhatsApp group before retrying."};
+  const receiptDiag = typeof window.fleetWaReceiptDiag === "function"
+    ? window.fleetWaReceiptDiag(message, count, receipt)
+    : null;
+  return {
+    ok:false,
+    sendAttempted:true,
+    resolved_title:chat,
+    receipt_diag:receiptDiag,
+    timings:{...timings,totalMs:Date.now()-start},
+    error:"No matching sent check mark was confirmed. Check the WhatsApp group before retrying.",
+  };
 }
 
 async function execSend(payload) {
@@ -1822,7 +1850,7 @@ async function execSend(payload) {
     timings.openMs = Date.now() - tOpen;
 
     if (!titleMatches(getActiveChatTitle(), resolvedTitle) ||
-        (group_name && !extractInviteCode(group_name) && !titleMatches(resolvedTitle, group_name))) {
+        (!code && group_name && !extractInviteCode(group_name) && !titleMatches(resolvedTitle, group_name))) {
       return {
         ok: false,
         error: `ABORTED before attaching: Active WhatsApp chat is '${getActiveChatTitle() || "none"}', NOT '${group_name}'.`,
@@ -2015,7 +2043,7 @@ async function confirmStagedSend(opts = {}) {
 
     if (!reqStageId || reqStageId !== lastStage?.id || lastStage.consumed ||
         Date.now() - lastStage.at > 600000 ||
-        normalizeName(opts.expected_title || lastStage.chat) !== normalizeName(lastStage.chat) ||
+        !titleMatches(opts.expected_title || lastStage.chat, lastStage.chat) ||
         normalizeName(opts.message) !== normalizeName(lastStage.msg) ||
         fastMediaDigest(opts.media_sig || "") !== lastStage.mediaSig) {
       return {ok:false,error:"The WhatsApp draft changed or expired. Check the group and prepare it again."};
