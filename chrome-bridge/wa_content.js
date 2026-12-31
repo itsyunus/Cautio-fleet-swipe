@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.24";
+const WA_CONTENT_VERSION = "1.8.25";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1151,53 +1151,264 @@ function findAttachButton() {
   return null;
 }
 
-function findAnySendButton({ preferOutsideFooter = false } = {}) {
-  const candidates = [];
-  const add = (el) => {
-    if (!el || !isVisible(el)) return;
-    const btn = el.closest('button, [role="button"]') || el;
-    if (!isVisible(btn) || btn.matches(":disabled,[aria-disabled=true]") ||
-        btn.closest('#side,.message-out,.message-in,[aria-hidden=true]')) return;
-    // A preview must never fall back to sending a draft in the chat footer.
-    if (!!btn.closest("#main footer") === preferOutsideFooter) return;
-    if (!candidates.includes(btn)) candidates.push(btn);
-  };
+const SEND_CONTROL_LABEL_RE =
+  /^send(?:\s+(?:\(?\d+\)?(?:\s+(?:item|items|file|files|photo|photos|image|images|video|videos|media|attachment|attachments|document|documents|selected))?|now|message|media|photo|photos|image|images|video|videos|file|files|attachment|attachments|item|items))?$/i;
+const SEND_ICON_NAME_RE = /(?:^|[-_])send(?:$|[-_]|filled)/i;
+const SEND_TESTID_RE =
+  /^(?:(?:compose|media|preview|caption)[-_](?:btn[-_]?)?)?send(?:[-_](?:btn|button|media|message|filled))?$/i;
+const NON_SEND_HINT_RE =
+  /resend|sender|sending|voice|audio|mic|ptt|sticker|doc(?:ument)?|location|contact|poll|view[-_]?once|cancel|close|delete|discard|edit|crop|rotate|forward|reply|feedback|log|schedule|later|reaction|emoji|gif|avatar|profile|dropdown|chevron|status|\bhd\b/i;
 
-  const selectors = [
-    'button[aria-label="Send" i]',
-    '[role="button"][aria-label="Send" i]',
-    'div[aria-label="Send" i]',
-    'span[aria-label="Send" i]',
-    '[data-icon="send"]',
-    '[data-icon="wds-ic-send-filled"]',
-    '[data-icon="wds-ic-send"]',
-    '[data-icon="send-filled"]',
-  ];
-  for (const sel of selectors) {
-    document.querySelectorAll(sel).forEach(add);
+const SEND_CANDIDATE_SELECTOR = [
+  'button[aria-label*="send" i]',
+  '[role="button"][aria-label*="send" i]',
+  'div[aria-label*="send" i]',
+  'span[aria-label*="send" i]',
+  'button[title*="send" i]',
+  '[role="button"][title*="send" i]',
+  'div[title*="send" i]',
+  'span[title*="send" i]',
+  '[data-icon*="send" i]',
+  '[data-testid*="send" i]',
+  'svg[aria-label*="send" i]',
+].join(", ");
+
+function isSendControlLabel(val) {
+  const s = String(val || "").replace(/\s+/g, " ").trim();
+  return !!s && SEND_CONTROL_LABEL_RE.test(s);
+}
+
+function isSendIconName(val) {
+  const s = String(val || "").trim();
+  return !!s && SEND_ICON_NAME_RE.test(s) && !NON_SEND_HINT_RE.test(s);
+}
+
+function isSendTestId(val) {
+  const s = String(val || "").trim();
+  return !!s && SEND_TESTID_RE.test(s) && !NON_SEND_HINT_RE.test(s);
+}
+
+function isSendSvgTitle(val) {
+  const s = String(val || "").replace(/\s+/g, " ").trim();
+  return isSendControlLabel(s) || isSendIconName(s);
+}
+
+function hasContradictingSendLabel(el) {
+  for (const attr of ["aria-label", "title"]) {
+    const val = String(el?.getAttribute?.(attr) || "").replace(/\s+/g, " ").trim();
+    if (val && !isSendControlLabel(val) && NON_SEND_HINT_RE.test(val)) {
+      return true;
+    }
   }
-  document.querySelectorAll("svg title").forEach((t) => {
-    if (/^send$/i.test((t.textContent || "").trim())) add(t.closest("svg"));
+  return false;
+}
+
+function isMatchingSendNode(el) {
+  if (!el || !el.getAttribute) return false;
+  if (hasContradictingSendLabel(el)) return false;
+  if (isSendControlLabel(el.getAttribute("aria-label"))) return true;
+  if (isSendControlLabel(el.getAttribute("title"))) return true;
+  if (isSendIconName(el.getAttribute("data-icon"))) return true;
+  if (isSendTestId(el.getAttribute("data-testid"))) return true;
+  return false;
+}
+
+function isButtonLike(el) {
+  return Boolean(el?.matches?.('button, [role="button"]'));
+}
+
+function isSendControlDisabled(el) {
+  if (!el) return true;
+  if (el.disabled === true || el.hasAttribute?.("disabled")) return true;
+  return (el.getAttribute?.("aria-disabled") || "").toLowerCase() === "true";
+}
+
+function isElementInHiddenSubtree(el) {
+  let cur = el;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    if (cur.hasAttribute?.("hidden") || cur.hasAttribute?.("inert")) return true;
+    if (cur.getAttribute?.("aria-hidden") === "true") {
+      // Allow decorative aria-hidden icon/svg nodes when their owning container is visible.
+      if (cur !== el || isButtonLike(el)) return true;
+      if (!el.hasAttribute?.("data-icon") && el.tagName?.toLowerCase() !== "svg") return true;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const cs = window.getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return true;
+        if (cs.opacity !== "" && parseFloat(cs.opacity) === 0) return true;
+      } catch {}
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function isSendElementVisible(el) {
+  return isVisible(el) && !isElementInHiddenSubtree(el);
+}
+
+function isCaptionEditableElement(el) {
+  if (!el) return false;
+  if (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA") return true;
+  const ce = el.getAttribute?.("contenteditable");
+  return ce === "true" || ce === "";
+}
+
+function hasSeparateVisibleFooterComposer(mainFooter, capBox) {
+  if (!mainFooter) return false;
+  const composers = mainFooter.querySelectorAll('div[contenteditable="true"], [role="textbox"]');
+  return Array.from(composers).some((el) => el !== capBox && isSendElementVisible(el));
+}
+
+function resolveSendButtonNode(el, scopeRoot) {
+  if (!el) return null;
+  const btn = el.closest('button, [role="button"]');
+  if (btn) {
+    return !scopeRoot || scopeRoot.contains(btn) ? btn : null;
+  }
+  return el;
+}
+
+function collectSendControlsInScope(
+  scopeRoot,
+  { activeDialog = null, excludedFooter = null, excludedMain = null } = {}
+) {
+  if (!scopeRoot) return [];
+  const rawMatches = [];
+  if (scopeRoot.matches?.(SEND_CANDIDATE_SELECTOR) && isMatchingSendNode(scopeRoot)) {
+    rawMatches.push(scopeRoot);
+  }
+  scopeRoot.querySelectorAll(SEND_CANDIDATE_SELECTOR).forEach((el) => {
+    if (isMatchingSendNode(el)) rawMatches.push(el);
+  });
+  scopeRoot.querySelectorAll("svg title").forEach((t) => {
+    if (!isSendSvgTitle(t.textContent)) return;
+    const svg = t.closest("svg");
+    if (svg) rawMatches.push(svg);
   });
 
-  return candidates.length === 1 ? candidates[0] : null;
+  const matched = [];
+  const seen = new Set();
+  for (const el of rawMatches) {
+    const btn = resolveSendButtonNode(el, scopeRoot);
+    if (!btn || seen.has(btn)) continue;
+    seen.add(btn);
+    if (btn.closest("#side, .message-out, .message-in")) continue;
+    if (excludedFooter && excludedFooter.contains(btn)) continue;
+    if (excludedMain && excludedMain.contains(btn)) continue;
+    const btnDialog = btn.closest('[role="dialog"], [aria-modal="true"]');
+    if (btnDialog && btnDialog !== activeDialog) continue;
+    if (hasContradictingSendLabel(btn)) continue;
+    if (!isSendElementVisible(btn)) continue;
+    matched.push(btn);
+  }
+
+  // Collapse button + icon/svg/wrapper duplicates so one control is never counted twice.
+  const deduped = matched.filter((el) => {
+    const elBtn = isButtonLike(el);
+    return !matched.some((other) => {
+      if (other === el) return false;
+      const otherBtn = isButtonLike(other);
+      if (el.contains(other) && !elBtn && otherBtn) return true;
+      if (other.contains(el) && otherBtn) return true;
+      if (other.contains(el) && !elBtn && !otherBtn) return true;
+      return false;
+    });
+  });
+
+  return deduped.filter((el) => !isSendControlDisabled(el));
+}
+
+function findScopedSendButtonFromAnchor(anchor, { allowSeparateFooter = false } = {}) {
+  if (!anchor) return null;
+  const activeDialog = anchor.closest('[role="dialog"], [aria-modal="true"]');
+  const mainFooter = document.querySelector("#main footer");
+  const mainEl = document.querySelector("#main");
+  const anchorInFooter = !!(mainFooter && mainFooter.contains(anchor));
+  const anchorInMain = !!(mainEl && mainEl.contains(anchor));
+  const excludedFooter =
+    !anchorInFooter && !allowSeparateFooter && hasSeparateVisibleFooterComposer(mainFooter, anchor)
+      ? mainFooter
+      : null;
+  const excludedMain = !anchorInMain && !allowSeparateFooter ? mainEl : null;
+
+  const opts = { activeDialog, excludedFooter, excludedMain };
+  let node = anchor.parentElement;
+  if (node === document.body) {
+    const found = collectSendControlsInScope(document.body, opts);
+    return found.length === 1 ? found[0] : null;
+  }
+  while (node && node !== document.body && node !== document.documentElement) {
+    const found = collectSendControlsInScope(node, opts);
+    if (found.length === 1) return found[0];
+    if (found.length > 1) return null;
+    if (activeDialog && node === activeDialog) break;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function findMediaPreviewAnchor() {
+  const capBox = findMediaCaptionBox();
+  if (capBox) return capBox;
+
+  const tool = Array.from(
+    document.querySelectorAll('[aria-label*="Add file" i], [data-icon*="hd" i], [aria-label*="HD" i]')
+  ).find((el) => !el.closest("#side, .message-out, .message-in") && isSendElementVisible(el));
+  if (tool) return tool;
+
+  const largeBlobImg = Array.from(document.querySelectorAll('img[src^="blob:"]')).find((img) => {
+    if (img.closest("#side, .message-out, .message-in") || !isSendElementVisible(img)) return false;
+    const r = img.getBoundingClientRect();
+    return r.width > 90 && r.height > 60;
+  });
+  return largeBlobImg || null;
+}
+
+function findAnySendButton({ preferOutsideFooter = false } = {}) {
+  if (preferOutsideFooter) {
+    const anchor = findMediaPreviewAnchor();
+    if (!anchor) return null;
+    return findScopedSendButtonFromAnchor(anchor);
+  }
+
+  const mainFooter = document.querySelector("#main footer");
+  if (mainFooter) {
+    const footerFound = collectSendControlsInScope(mainFooter, {
+      activeDialog: mainFooter.closest('[role="dialog"], [aria-modal="true"]'),
+    });
+    if (footerFound.length === 1) return footerFound[0];
+    if (footerFound.length > 1) return null;
+  }
+
+  const mainEl = document.querySelector("#main");
+  if (mainEl) {
+    const mainFound = collectSendControlsInScope(mainEl, {
+      activeDialog: mainEl.closest('[role="dialog"], [aria-modal="true"]'),
+    });
+    if (mainFound.length === 1) return mainFound[0];
+  }
+  return null;
 }
 
 function findMediaCaptionBox() {
   const specific = Array.from(
     document.querySelectorAll(
-      '[aria-label*="caption" i], [aria-placeholder*="caption" i], [data-placeholder*="caption" i]'
+      '[aria-label*="caption" i], [aria-placeholder*="caption" i], [data-placeholder*="caption" i], [placeholder*="caption" i]'
     )
-  ).filter((el) => isVisible(el) && !el.closest("#side"));
+  ).filter((el) => !el.closest("#side") && isSendElementVisible(el));
   if (specific.length) {
-    const editable = specific.find((el) => el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+    const editable = specific.find(isCaptionEditableElement);
     if (editable) return editable;
-    const nested = specific[0].querySelector('div[contenteditable="true"], [role="textbox"]');
-    if (nested && isVisible(nested)) return nested;
+    for (const el of specific) {
+      const nested = el.querySelector('div[contenteditable="true"], [role="textbox"]');
+      if (nested && isSendElementVisible(nested)) return nested;
+    }
   }
 
   const editables = Array.from(document.querySelectorAll('div[contenteditable="true"], [role="textbox"]')).filter(
-    (el) => isVisible(el) && !el.closest("#side") && !el.closest("#main footer")
+    (el) => !el.closest("#side") && !el.closest("#main footer") && isSendElementVisible(el)
   );
   return editables[editables.length - 1] || null;
 }
