@@ -10,6 +10,7 @@ import concurrent.futures
 import glob
 import io
 import math
+import mimetypes
 import os
 import queue
 import threading
@@ -1814,6 +1815,9 @@ class PlaywrightWorker:
         if not status.get("connected"):
             return {"ok": False, "error": f"WhatsApp Web not connected (state: {status.get('state')}). Open WhatsApp & scan QR first."}
 
+        if not group_name or not text.strip():
+            return {"ok": False, "error": "A group and a message are required."}
+
         # Search for group in sidebar search box
         search_box = page.locator('div[contenteditable="true"][data-tab="3"], div[role="textbox"][aria-label*="Search"]').first
         search_box.click()
@@ -1822,44 +1826,63 @@ class PlaywrightWorker:
         search_box.fill(group_name)
         time.sleep(1.2)
 
-        # Click matching chat row
-        chat_row = page.locator(f'span[title="{group_name}"]').first
-        if chat_row.count() == 0:
-            chat_row = page.locator(f'#pane-side span[title*="{group_name}"]').first
-        if chat_row.count() == 0:
-            return {"ok": False, "error": f"WhatsApp group '{group_name}' not found in chat list."}
-        chat_row.click()
-        time.sleep(0.8)
+        # A partial name can silently select a different customer.
+        rows = page.locator('#pane-side span[title]')
+        matches = [row for row in rows.all() if row.get_attribute("title") == group_name and row.is_visible()]
+        if len(matches) != 1:
+            return {"ok": False, "error": "Could not identify a single matching WhatsApp group."}
+        matches[0].click()
+        title = """name => [...document.querySelectorAll('#main header span[title]')]
+            .some(el => el.getBoundingClientRect().width && el.title === name)"""
+        page.wait_for_function(title, arg=group_name, timeout=5000)
+        paths = image_paths or []
+        if paths:
+            if not all(p.startswith("data:") or os.path.isfile(p) for p in paths):
+                return {"ok": False, "error": "Attachment missing. Nothing was sent."}
+            # Playwright wants all paths or all in-memory files, never a mix.
+            uploads = paths
+            if any(p.startswith("data:") for p in paths):
+                uploads = []
+                for i, p in enumerate(paths):
+                    if p.startswith("data:"):
+                        header, _, payload = p.partition(",")
+                        mime = header[5:].split(";")[0]
+                        data = base64.b64decode(payload, validate=True)
+                    else:
+                        mime = mimetypes.guess_type(p)[0] or "image/jpeg"
+                        with open(p, "rb") as file:
+                            data = file.read()
+                    uploads.append({"name": f"fleet-{i}{mimetypes.guess_extension(mime) or '.jpg'}",
+                                    "mimeType": mime, "buffer": data})
+            page.locator('button[title="Attach"], span[data-icon="plus"], span[data-icon="clip"]').first.click()
+            page.locator('input[type="file"][accept*="image"]').first.set_input_files(uploads)
+            editor = page.locator('div[contenteditable="true"][aria-label*="caption" i], div[contenteditable="true"][aria-placeholder*="caption" i]')
+            button = page.locator('button[aria-label="Send" i]:visible, [role="button"][aria-label="Send" i]:visible')
+        else:
+            editor = page.locator('#main footer div[contenteditable="true"][role="textbox"]')
+            button = page.locator('#main footer [data-icon*="send"], #main footer [aria-label="Send" i]').first
 
-        valid_imgs = [p for p in (image_paths or []) if p and os.path.exists(p)]
-        if valid_imgs:
-            # Attach images via hidden file input under + / Attach button
-            attach_btn = page.locator('button[title="Attach"], span[data-icon="plus"], span[data-icon="clip"]').first
-            attach_btn.click()
-            time.sleep(0.5)
-            file_input = page.locator('input[type="file"][accept*="image"]').first
-            file_input.set_input_files(valid_imgs)
-            time.sleep(1.2)
-
-            caption_box = page.locator('div[contenteditable="true"][aria-label*="caption"], div[contenteditable="true"][data-tab="10"]').last
-            if caption_box.count() > 0 and text:
-                caption_box.click()
-                page.keyboard.insert_text(text)
-                time.sleep(0.4)
-
-            send_btn = page.locator('span[data-icon="send"], div[aria-label="Send"]').last
-            send_btn.click()
-            time.sleep(1.2)
-            return {"ok": True, "sent_with_media": len(valid_imgs)}
-
-        # Text-only message
-        msg_box = page.locator('footer div[contenteditable="true"][role="textbox"]').first
-        msg_box.click()
+        editor.wait_for(state="visible", timeout=6000)
+        if editor.inner_text().strip():
+            return {"ok": False, "error": "An existing WhatsApp draft needs review."}
+        editor.click()
         page.keyboard.insert_text(text)
-        time.sleep(0.3)
-        page.keyboard.press("Enter")
-        time.sleep(0.8)
-        return {"ok": True, "sent_with_media": 0}
+        button.wait_for(state="visible", timeout=5000)
+        if not page.evaluate(title, group_name) or " ".join(editor.inner_text().split()) != " ".join(text.split()):
+            return {"ok": False, "error": "WhatsApp chat or draft changed. Nothing was sent."}
+        with open(os.path.join(BASE_DIR, "chrome-bridge", "wa-receipt.js"), encoding="utf-8") as f:
+            page.evaluate(f.read())
+        receipt = page.evaluate_handle("([text,n]) => fleetWaReceipt(text,n)", [text,len(paths)])
+        try:
+            button.click(timeout=4000)
+            page.wait_for_function("check => check()", arg=receipt, timeout=15000)
+            if page.evaluate(title, group_name):
+                return {"ok": True, "verified": True, "sent_with_media": len(paths), "resolved_title": group_name}
+        except Exception:
+            pass
+        finally:
+            receipt.dispose()
+        return {"ok": False, "sendAttempted": True, "error": "No sent check mark confirmed. Check the WhatsApp group before retrying."}
 
 
 worker = PlaywrightWorker()

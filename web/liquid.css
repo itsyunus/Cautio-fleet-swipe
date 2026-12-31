@@ -334,6 +334,20 @@ body.site-locked #btn-auth-submit { width:100%; min-height:46px }
 }
 
 /* Owner access */
+.wa-delivery {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px;
+  color:var(--green); background:var(--success-bg); border-radius:16px; margin-bottom:12px;
+  font-size:14px; font-weight:550;
+}
+.wa-delivery.needs-review { background:var(--amber-bg); color:var(--amber) }
+#wa-resolution { width:min(94vw,540px) }
+#wa-resolution .work-dialog-actions { flex-wrap:wrap }
+#wa-resolution [hidden] { display:none }
+#wa-resolution-message {
+  padding:12px 14px; background:var(--wash); border-radius:14px; white-space:pre-wrap;
+  max-height:28vh; overflow:auto; overflow-wrap:anywhere;
+}
+
 #passcode-settings { width:min(418px,94vw) }
 #passcode-settings .work-dialog-head { padding-block:12px }
 #passcode-form { gap:14px }

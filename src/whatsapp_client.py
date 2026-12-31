@@ -20,12 +20,21 @@ from src.logger import log
 
 
 def _resolve_local_paths(image_urls: list[str] | None) -> list[str]:
+    """Keep validated inline snapshots in memory alongside cached media paths."""
     paths = []
     cache_root = os.path.dirname(CACHE_DIR)
     for u in image_urls or []:
         if not u:
             continue
-        if u.startswith("/api/image?url="):
+        if u.startswith("data:"):
+            header, _, payload = u.partition(",")
+            if re.fullmatch(r"data:image/(?:png|jpeg|webp);base64", header) and payload:
+                try:
+                    base64.b64decode(payload, validate=True)
+                except ValueError:
+                    continue
+                paths.append(u)
+        elif u.startswith("/api/image?url="):
             raw_url = urllib.parse.unquote(u.split("url=", 1)[1])
             _, local_p = cache_remote_image(raw_url, subdir="alerts")
             if local_p and os.path.exists(local_p):
@@ -65,7 +74,7 @@ def _media_sig_digest(val: str) -> str:
 class WhatsAppClient:
     """High-level WhatsApp Web dispatcher."""
 
-    _ALERT_TTL_SEC = 15 * 60
+    _ALERT_TTL_SEC = 2 * 60 * 60
     _FP_TTL_SEC = 3 * 60
     _MEDIA_TTL_SEC = 2 * 60
     _REQ_TTL_SEC = 10 * 60
@@ -74,6 +83,8 @@ class WhatsAppClient:
         self._send_lock = threading.Lock()
         self._inflight_requests: set[str] = set()
         self._sent_ledger: dict[str, float] = {}
+        self._unverified: dict[str, tuple[str, float]] = {}
+        self._sending = False
 
     @staticmethod
     def _target_aliases(group_name: str, group_link: str, expected_title: str, client_name: str, extra_title: str = "") -> list[str]:
@@ -98,6 +109,7 @@ class WhatsAppClient:
         alert_id,
         stage_id: str,
         request_id: str,
+        summary_id: str = "",
         extra_title: str = "",
     ) -> dict:
         aliases = self._target_aliases(group_name, group_link, expected_title, client_name, extra_title)
@@ -108,22 +120,33 @@ class WhatsAppClient:
             "request_id": str(request_id or "").strip(),
             "stage_id": str(stage_id or "").strip(),
             "alert_keys": [f"alert:{a}|{aid}" for a in aliases] if aid else [],
-            "fp_keys": [f"fp:{a}|{msg_norm}|{m_dig}" for a in aliases],
-            "media_keys": [f"media:{a}|{m_dig}" for a in aliases] if m_dig else [],
+            "summary_keys": [f"summary:{a}|{summary_id}" for a in aliases] if summary_id else [],
+            "fp_keys": [] if summary_id or aid else [f"fp:{a}|{msg_norm}|{m_dig}" for a in aliases],
+            "media_keys": [f"media:{a}|{m_dig}" for a in aliases] if m_dig and not aid and not summary_id else [],
         }
 
     def _prune_ledger_locked(self, now: float):
-        cutoff = now - self._ALERT_TTL_SEC
+        cutoff = now - 7200
+        self._unverified = {k: v for k, v in self._unverified.items() if v[1] > cutoff}
         stale = [k for k, ts in self._sent_ledger.items() if ts < cutoff]
         for k in stale:
             del self._sent_ledger[k]
 
-    def _check_and_reserve_send(self, action: str, keys: dict) -> dict | None:
+    def _check_and_reserve_send(self, action: str, keys: dict, retry_of: str = "") -> dict | None:
         now = time.time()
         req_id = keys["request_id"]
         stage_id = keys["stage_id"]
         with self._send_lock:
             self._prune_ledger_locked(now)
+            if self._sending:
+                return {"ok": False, "busy": True, "error": "A WhatsApp post is already in progress."}
+            for key in keys["summary_keys"] + keys["alert_keys"] + keys["fp_keys"]:
+                prior = self._unverified.get(key)
+                if prior and not (retry_of and retry_of == prior[0] and req_id != retry_of):
+                    return {"ok": False, "sendAttempted": True, "request_id": prior[0],
+                            "error": "Check the previous attempt in WhatsApp before retrying."}
+            if any(key in self._sent_ledger for key in keys["summary_keys"]):
+                return {"ok": False, "duplicateBlocked": True, "error": "Fleet update already sent this hour."}
             if req_id:
                 if req_id in self._inflight_requests:
                     return {"ok": False, "duplicateBlocked": True, "busy": True, "error": "Guardrail: identical request is already in flight."}
@@ -149,6 +172,7 @@ class WhatsAppClient:
                         return {"ok": False, "duplicateBlocked": True, "error": "Guardrail: identical media attachment was already sent seconds ago."}
             if req_id:
                 self._inflight_requests.add(req_id)
+            self._sending = True
         return None
 
     def _release_and_record_send(self, action: str, keys: dict, res: dict, resolved_title: str = "", extra_kwargs: dict | None = None):
@@ -157,7 +181,11 @@ class WhatsAppClient:
         with self._send_lock:
             if req_id:
                 self._inflight_requests.discard(req_id)
-            if not res.get("ok") and not res.get("sendAttempted"):
+            self._sending = False
+            if not res.get("ok"):
+                if res.get("sendAttempted") and action != "stage":
+                    for key in keys["summary_keys"] + keys["alert_keys"] + keys["fp_keys"]:
+                        self._unverified[key] = (res.get("request_id") or req_id, now)
                 return
             self._prune_ledger_locked(now)
             if req_id:
@@ -166,7 +194,8 @@ class WhatsAppClient:
                 self._sent_ledger[f"stage:{keys['stage_id']}"] = now
             if action != "stage":
                 final_keys = self._build_dedupe_keys(extra_title=resolved_title, **(extra_kwargs or {})) if resolved_title and extra_kwargs else keys
-                for k in (*final_keys["alert_keys"], *final_keys["fp_keys"], *final_keys["media_keys"]):
+                for k in (*final_keys["alert_keys"], *final_keys["fp_keys"], *final_keys["media_keys"], *final_keys["summary_keys"]):
+                    self._unverified.pop(k, None)
                     self._sent_ledger[k] = now
 
     def status(self) -> dict:
@@ -184,6 +213,9 @@ class WhatsAppClient:
     def _encode_data_urls(self, paths: list[str]) -> list[str]:
         out = []
         for p in paths:
+            if p.startswith("data:"):
+                out.append(p)
+                continue
             try:
                 mime, _ = mimetypes.guess_type(p)
                 with open(p, "rb") as f:
@@ -229,6 +261,9 @@ class WhatsAppClient:
         stage_id: str = "",
         media_sig: str = "",
         request_id: str = "",
+        retry_of: str = "",
+        summary_id: str = "",
+        wa_scope: str = "",
     ) -> dict:
         group_name = (group_name or "").strip()
         group_link = (group_link or "").strip()
@@ -237,7 +272,6 @@ class WhatsAppClient:
             group_name = ""
 
         target_label = group_name or group_link
-        local_paths = _resolve_local_paths(image_urls) if action != "confirm" else []
         if dry_run:
             if action == "stage":
                 return {
@@ -245,10 +279,10 @@ class WhatsAppClient:
                     "dry_run": True,
                     "staged": True,
                     "resolved_title": target_label or "(Dry-Run Group)",
-                    "has_media": len(local_paths),
+                    "has_media": len(image_urls or []),
                 }
             record = ConfigStore.append_outbox({
-                "kind": kind,
+                "kind": kind, "summary_id": summary_id, "wa_scope": wa_scope, "request_id": request_id,
                 "dry_run": True,
                 "target": target_label or "(No WhatsApp group mapped)",
                 "client": client_name,
@@ -263,6 +297,9 @@ class WhatsAppClient:
         if action != "confirm" and not group_name and not group_link:
             return {"ok": False, "error": f"No WhatsApp group name or link configured for '{client_name}'."}
 
+        local_paths = _resolve_local_paths(image_urls) if action != "confirm" else []
+        if action != "confirm" and len(local_paths) != len(image_urls or []):
+            return {"ok": False, "error": "Failed to prepare all attachments. Nothing sent."}
         eff_media_sig = str(media_sig or (image_urls[0] if image_urls else "") or "")
         key_kwargs = {
             "group_name": group_name,
@@ -271,12 +308,13 @@ class WhatsAppClient:
             "client_name": client_name,
             "text": text,
             "media_sig": eff_media_sig,
+            "summary_id": summary_id,
             "alert_id": alert_id,
             "stage_id": stage_id,
             "request_id": request_id,
         }
         dedupe_keys = self._build_dedupe_keys(**key_kwargs)
-        blocked = self._check_and_reserve_send(action, dedupe_keys)
+        blocked = self._check_and_reserve_send(action, dedupe_keys, retry_of)
         if blocked:
             log.warning(f"Blocked duplicate WhatsApp {action} for '{client_name}': {blocked.get('error')}")
             return blocked
@@ -288,6 +326,8 @@ class WhatsAppClient:
             hub_st = bridge_hub.peer_status("whatsapp")
             if hub_st.get("connected"):
                 data_urls = self._encode_data_urls(local_paths) if action != "confirm" else []
+                if len(data_urls) != len(local_paths):
+                    return {"ok": False, "error": "Failed to prepare all attachments. Nothing sent."}
                 res = bridge_hub.enqueue_and_wait(
                     "whatsapp",
                     {
@@ -299,7 +339,7 @@ class WhatsAppClient:
                         "alert_id": alert_id,
                         "stage_id": stage_id,
                         "media_sig": eff_media_sig,
-                        "request_id": request_id,
+                        "request_id": request_id, "retry_of": retry_of, "summary_id": summary_id,
                         "message": text,
                         "images": data_urls,
                     },
@@ -315,6 +355,12 @@ class WhatsAppClient:
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "Invalid response from Playwright worker."}
                 via_label = "Sent live"
+            if action != "stage" and ((res.get("ok") and res.get("verified") is not True)
+                                       or "timed out" in str(res.get("error", "")).lower()
+                                       or str(res.get("error", "")).startswith(("Invalid response", "Empty bridge"))):
+                res = {"ok": False, "sendAttempted": True, "error": "WhatsApp send unverified. Check the group."}
+        except Exception as error:
+            res = {"ok": False, "sendAttempted": action != "stage", "error": str(error)}
         finally:
             self._release_and_record_send(
                 action,
@@ -337,7 +383,7 @@ class WhatsAppClient:
 
         if res.get("ok") and action != "stage":
             ConfigStore.append_outbox({
-                "kind": kind,
+                "kind": kind, "summary_id": summary_id, "wa_scope": wa_scope, "request_id": request_id,
                 "dry_run": False,
                 "target": res.get("resolved_title") or target_label,
                 "client": client_name,

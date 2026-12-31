@@ -19,7 +19,7 @@
         document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
       }
     } catch {}
-    let ver = "1.8.23";
+    let ver = "1.8.24";
     try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
     window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
@@ -78,7 +78,7 @@
             }, "*");
             return;
           }
-          window.postMessage({ type: "CAUTIO_BRIDGE_RES", id, ...(res || { ok: false, error: "Empty response from Chrome Bridge" }) }, "*");
+          window.postMessage({ type: "CAUTIO_BRIDGE_RES", id, ...(res || { ok: false, status: 0, error: "Empty response from Chrome Bridge" }) }, "*");
         });
       } catch (err) {
         const errMsg = err?.message || String(err);

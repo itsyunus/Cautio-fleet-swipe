@@ -905,6 +905,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
     def _handle_wa_send(self, body: dict):
         settings = ConfigStore.get_settings()
         dry_run = bool(settings.get("dry_run", True))
+        if "expected_dry_run" in body and body["expected_dry_run"] != dry_run:
+            return self._send_json({"ok": False, "error": "Posting mode changed. Refresh before continuing."}, 409)
         client_name = body.get("client", "")
         mapping = ConfigStore.find_client_mapping(client_name) or {}
         has_target_override = bool(body.get("whatsapp_group") or body.get("whatsapp_link"))
@@ -926,6 +928,9 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             stage_id=body.get("stage_id", ""),
             media_sig=body.get("media_sig", ""),
             request_id=body.get("request_id", ""),
+            retry_of=body.get("retry_of", ""),
+            summary_id=body.get("summary_id", ""),
+            wa_scope=body.get("wa_scope", ""),
         )
         if res.get("ok") and action != "stage" and settings.get("acknowledge_on_post") and body.get("alert_id") and mapping.get("org_id") and settings.get("data_source") == "live":
             cautio.acknowledge_alert(mapping["org_id"], body["alert_id"], dry_run=dry_run)
@@ -934,6 +939,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
     def _handle_wa_flush(self, body: dict):
         settings = ConfigStore.get_settings()
         dry_run = bool(settings.get("dry_run", True))
+        if "expected_dry_run" in body and body["expected_dry_run"] != dry_run:
+            return self._send_json({"ok": False, "error": "Posting mode changed. Refresh before continuing."}, 409)
         items = body.get("items") or []
         results = []
         for item in items:
@@ -953,6 +960,9 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 stage_id=item.get("stage_id", ""),
                 media_sig=item.get("media_sig", ""),
                 request_id=item.get("request_id") or item.get("id") or "",
+                retry_of=item.get("retry_of", ""),
+                summary_id=item.get("summary_id", ""),
+                wa_scope=item.get("wa_scope", ""),
             )
             results.append({"id": item.get("id"), **r})
             if not r.get("ok"):
@@ -962,6 +972,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
     def _handle_crm_save(self, body: dict):
         settings = ConfigStore.get_settings()
         dry_run = bool(settings.get("dry_run", True))
+        if "expected_dry_run" in body and body["expected_dry_run"] != dry_run:
+            return self._send_json({"ok": False, "error": "Posting mode changed. Refresh before continuing."}, 409)
         client_name = (body.get("client") or "").strip()
         if not client_name:
             return self._send_json({"ok": False, "error": "client is required"}, 400)

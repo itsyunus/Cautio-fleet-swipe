@@ -130,6 +130,7 @@ function sendTabMessage(tabId, msg) {
 }
 
 function contentScriptFiles(file) {
+  if (file === "wa_content.js") return ["wa-receipt.js", file];
   return file === "cautio_content.js" ? ["offline-snapshot.js", file] : [file];
 }
 
@@ -298,11 +299,12 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
       if (t && t.status === "complete") {
         let st = await sendTabMessage(tabId, { type: "WA_CHECK_STATUS" });
         if (st && st._commError && chrome.scripting?.executeScript) {
-          await chrome.scripting.executeScript({ target: { tabId }, files: ["wa_content.js"] }).catch(() => {});
+          await chrome.scripting.executeScript({ target: { tabId }, files: contentScriptFiles("wa_content.js") }).catch(() => {});
           st = await sendTabMessage(tabId, { type: "WA_CHECK_STATUS" });
         }
         if (st && !st._commError) {
-          if (st.connected) return { ok: true };
+          if (st.connected) return st.wa_ver === chrome.runtime.getManifest().version
+            ? {ok:true} : {ok:false,error:"Refresh WhatsApp Web to load the updated bridge."};
           if (st.state === "qr_needed") {
             return { ok: false, error: "WhatsApp Web requires QR scan." };
           }
@@ -318,7 +320,9 @@ async function waitForWaTabReady(tabId, timeoutMs = 30000) {
 
 let waSendInFlight = false;
 const WA_SENT_LEDGER_KEY = "cautio_wa_sent_ledger_v1";
-const WA_LEDGER_MAX_AGE_MS = 15 * 60 * 1000;
+const WA_LEDGER_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const WA_PENDING_KEY = "cautio_wa_pending_v1";
+const waPending = new Map();
 let waLedgerLoaded = false;
 const waSentLedger = new Map();
 const inFlightWaRequests = new Set();
@@ -346,17 +350,15 @@ function fastWaMediaDigest(val) {
 
 async function ensureWaSentLedgerLoaded() {
   if (waLedgerLoaded) return;
+  const res = await chrome.storage.local.get([WA_SENT_LEDGER_KEY, WA_PENDING_KEY]);
+  const now = Date.now();
+  for (const [k,ts] of Object.entries(res[WA_SENT_LEDGER_KEY] || {})) {
+    if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) waSentLedger.set(k,ts);
+  }
+  for (const [key, record] of Object.entries(res[WA_PENDING_KEY] || {})) {
+    if (Date.now() - record.at < WA_LEDGER_MAX_AGE_MS) waPending.set(key, record);
+  }
   waLedgerLoaded = true;
-  try {
-    const res = await chrome.storage.local.get(WA_SENT_LEDGER_KEY);
-    const saved = res?.[WA_SENT_LEDGER_KEY] || {};
-    const now = Date.now();
-    for (const [k, ts] of Object.entries(saved)) {
-      if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) {
-        waSentLedger.set(k, ts);
-      }
-    }
-  } catch {}
 }
 
 async function persistWaSentLedger() {
@@ -364,14 +366,18 @@ async function persistWaSentLedger() {
   for (const [k, ts] of waSentLedger.entries()) {
     if (now - ts >= WA_LEDGER_MAX_AGE_MS) waSentLedger.delete(k);
   }
-  if (waSentLedger.size > 250) {
-    const sorted = Array.from(waSentLedger.entries()).sort((a, b) => b[1] - a[1]).slice(0, 250);
+  if (waSentLedger.size > 2000) {
+    const sorted = Array.from(waSentLedger.entries()).sort((a, b) => b[1] - a[1]).slice(0, 2000);
     waSentLedger.clear();
     for (const [k, ts] of sorted) waSentLedger.set(k, ts);
   }
-  try {
-    await chrome.storage.local.set({ [WA_SENT_LEDGER_KEY]: Object.fromEntries(waSentLedger.entries()) });
-  } catch {}
+  for (const [key, record] of waPending) {
+    if (now - record.at >= WA_LEDGER_MAX_AGE_MS) waPending.delete(key);
+  }
+  await chrome.storage.local.set({
+    [WA_SENT_LEDGER_KEY]: Object.fromEntries(waSentLedger),
+    [WA_PENDING_KEY]: Object.fromEntries(waPending),
+  });
 }
 
 function waTargetAliases(payload, extraTitle = "") {
@@ -406,9 +412,10 @@ function getWaLedgerKeys(payload, extraTitle = "") {
   return {
     requestId,
     stageId,
+    summaryKeys: payload?.summary_id ? aliases.map(t => `summary:${t}||${payload.summary_id}`) : [],
     alertKeys: alertId ? aliases.map((t) => `alert:${t}||${alertId}`) : [],
-    fpKeys: aliases.map((t) => `fp:${t}||${msg}||${mediaDigest}`),
-    mediaKeys: mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
+    fpKeys: alertId || payload?.summary_id ? [] : aliases.map((t) => `fp:${t}||${msg}||${mediaDigest}`),
+    mediaKeys: !alertId && !payload?.summary_id && mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
   };
 }
 
@@ -416,6 +423,13 @@ function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
   const action = payload?.action || "send";
   const now = Date.now();
   const keys = getWaLedgerKeys(payload);
+  for (const key of [...keys.summaryKeys, ...keys.alertKeys, ...keys.fpKeys]) {
+    const prior = waPending.get(key);
+    if (!prior || now - prior.at >= WA_LEDGER_MAX_AGE_MS) continue;
+    if (payload.retry_of && prior.id === payload.retry_of && prior.id !== keys.requestId &&
+        (!prior.inflight || now - prior.at > 135000)) continue;
+    return {ok:false,sendAttempted:true,request_id:prior.id,error:"An earlier WhatsApp attempt is unconfirmed. Check the group before sending again."};
+  }
 
   if (keys.requestId) {
     if (!skipInFlightCheck && inFlightWaRequests.has(keys.requestId)) {
@@ -433,10 +447,10 @@ function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
     }
   }
   if (action === "send" || action === "confirm" || action === "stage") {
-    for (const ak of keys.alertKeys) {
+    for (const ak of [...keys.alertKeys, ...keys.summaryKeys]) {
       const prev = waSentLedger.get(ak);
       if (prev && now - prev < WA_LEDGER_MAX_AGE_MS) {
-        return { ok: false, duplicateBlocked: true, error: "Guardrail: this exact alert was already sent to WhatsApp." };
+        return { ok: false, duplicateBlocked: true, error: "This WhatsApp update was already sent." };
       }
     }
     for (const fk of keys.fpKeys) {
@@ -464,10 +478,45 @@ async function recordWaSentLedger(payload, res) {
   }
   if ((payload?.action || "send") !== "stage") {
     for (const ak of keys.alertKeys) waSentLedger.set(ak, now);
+    for (const sk of keys.summaryKeys) waSentLedger.set(sk, now);
     for (const fk of keys.fpKeys) waSentLedger.set(fk, now);
     for (const mk of keys.mediaKeys) waSentLedger.set(mk, now);
   }
   await persistWaSentLedger();
+}
+
+// Save the reservation before handing off to another tab. A worker restart or
+// lost response must not turn a possible Send into an automatic second click.
+async function dispatchToWaTab(tabId, type, payload) {
+  const staging = payload.action === "stage";
+  const keys = getWaLedgerKeys(payload);
+  const slots = staging ? [] : [...keys.summaryKeys, ...keys.alertKeys, ...keys.fpKeys];
+  const prior = new Map(slots.map(key => [key,waPending.get(key)]));
+  const record = {id:keys.requestId,at:Date.now(),inflight:true};
+  if (!staging) {
+    for (const key of slots) waPending.set(key,record);
+    try { await persistWaSentLedger(); }
+    catch {
+      for (const [key,old] of prior) old ? waPending.set(key,old) : waPending.delete(key);
+      return {ok:false,error:"Could not save the WhatsApp send guard. Free browser storage and retry."};
+    }
+  }
+  const res = await sendTabMessage(tabId,{type,payload}).catch(() => null);
+  const lost = !res || res._commError || typeof res.ok !== "boolean";
+  if (staging) return lost ? {ok:false,error:"The WhatsApp preview was not confirmed. Check the draft."} : res;
+  if (lost || (res.ok && res.verified !== true) || (!res.ok && res.sendAttempted)) {
+    record.inflight = false;
+    await persistWaSentLedger().catch(() => {});
+    return {ok:false,sendAttempted:true,request_id:keys.requestId,
+      error:res?.error || "WhatsApp did not confirm the send. Check the group before retrying."};
+  }
+  for (const [key,old] of prior) {
+    if (!res.ok && old) waPending.set(key,old);
+    else waPending.delete(key);
+  }
+  if (res.ok) await recordWaSentLedger(payload,res).catch(() => {});
+  else await persistWaSentLedger().catch(() => {});
+  return res;
 }
 
 async function sendWaViaTab(payload) {
@@ -510,21 +559,9 @@ async function sendWaViaTab(payload) {
         return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
       }
       const tExec = Date.now();
-      const res = await sendTabMessage(tab.id, {
-        type: "WA_CONFIRM_SEND",
-        payload: payload || {},
-      });
+      if (ready.ping.wa_ver !== chrome.runtime.getManifest().version) return {ok:false,error:"Refresh WhatsApp Web to load the updated bridge."};
+      const res = await dispatchToWaTab(tab.id,"WA_CONFIRM_SEND",payload);
       timings.execMs = Date.now() - tExec;
-      if (!res || res._commError) {
-        return {
-          ok: false,
-          timings: { ...timings, totalMs: Date.now() - tStart },
-          error: "Lost connection to WhatsApp tab while confirming — verify in WhatsApp before retrying (click 'Already Sent Manually' if it went through).",
-        };
-      }
-      if (res.ok || res.sendAttempted) {
-        await recordWaSentLedger(payload, res);
-      }
       timings.totalMs = Date.now() - tStart;
       return { ...res, timings: { ...timings, wa: res.timings || null } };
     }
@@ -538,7 +575,9 @@ async function sendWaViaTab(payload) {
     }
 
     const inviteCode = extractInviteCode(payload?.group_link) || extractInviteCode(payload?.group_name);
+    if (readyTab.ping.wa_ver !== chrome.runtime.getManifest().version) return {ok:false,error:"Refresh WhatsApp Web to load the updated bridge."};
     let skipGroupOpen = false;
+    let pinnedTitle = "";
     let viaInviteUrl = false;
 
     if (inviteCode) {
@@ -553,7 +592,8 @@ async function sendWaViaTab(payload) {
       });
       timings.tryCacheMs = Date.now() - tCache;
       if (fast?.timings) timings.tryCacheTrace = fast.timings;
-      if (fast && fast.opened) {
+      if (fast?.opened && fast.title) {
+        pinnedTitle = fast.title;
         skipGroupOpen = true;
         timings.skipGroupOpen = true;
         if (fast.title) persistInviteTitle(inviteCode, fast.title);
@@ -580,17 +620,12 @@ async function sendWaViaTab(payload) {
       action,
       invite_code: inviteCode,
       skip_group_open: skipGroupOpen,
+      pinned_title: pinnedTitle,
       via_invite_url: viaInviteUrl,
     };
     const tExec = Date.now();
-    let res = await sendTabMessage(tab.id, {
-      type: "WA_EXEC_SEND",
-      payload: execPayload,
-    });
+    let res = await dispatchToWaTab(tab.id,"WA_EXEC_SEND",execPayload);
     timings.execMs = Date.now() - tExec;
-    if (!res || res._commError) {
-      return { ok: false, timings: { ...timings, totalMs: Date.now() - tStart }, error: "Could not talk to WhatsApp tab — refresh web.whatsapp.com once." };
-    }
 
     // Retry once quietly in the background if throttling prevented chat switch before any send/attach
     if (
@@ -605,21 +640,12 @@ async function sendWaViaTab(payload) {
       timings.didRetry = true;
       const tRetry = Date.now();
       await sleep(550);
-      const retryRes = await sendTabMessage(tab.id, {
-        type: "WA_EXEC_SEND",
-        payload: execPayload,
-      });
+      res = await dispatchToWaTab(tab.id,"WA_EXEC_SEND",execPayload);
       timings.retryMs = Date.now() - tRetry;
-      if (retryRes && !retryRes._commError) {
-        res = retryRes;
-      }
     }
 
     if (res.ok && inviteCode && res.resolved_title) {
       persistInviteTitle(inviteCode, res.resolved_title);
-    }
-    if ((res.ok || res.sendAttempted) && action === "send") {
-      await recordWaSentLedger(payload, res);
     }
     timings.totalMs = Date.now() - tStart;
     return { ...res, timings: { ...timings, wa: res.timings || null } };
@@ -713,6 +739,8 @@ async function runBridgeLoop() {
                 stage_id: task.stage_id || "",
                 media_sig: task.media_sig || "",
                 request_id: task.request_id || task.id || "",
+                retry_of: task.retry_of || "",
+                summary_id: task.summary_id || "",
                 message: task.message,
                 images: task.images || [],
               });
@@ -1118,7 +1146,11 @@ async function proxyToLocalBackend(path, method = "GET", body = null) {
       opts.body = typeof body === "string" ? body : JSON.stringify(body);
     }
     const resp = await fetch(`${LOCAL_BASE}${cleanPath}`, opts);
-    const data = await resp.json().catch(() => ({ ok: false, error: `Backend HTTP ${resp.status}` }));
+    const data = await resp.json().catch(() => ({ ok: false, error: `Backend HTTP ${resp.status}`,
+      sendAttempted:cleanPath.startsWith("/api/whatsapp/") && body?.action !== "stage" }));
+    if (resp.status >= 500 && cleanPath.startsWith("/api/whatsapp/") && body?.action !== "stage") {
+      return {ok:false,sendAttempted:true,error:"The WhatsApp result is unknown. Check the group."};
+    }
     if (!resp.ok && data && data.ok === undefined) {
       return { ok: false, error: data.error || `Backend HTTP ${resp.status}`, ...data };
     }
@@ -1757,7 +1789,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (url.pathname === "/api/client/snapshots/stop") return stopSnapshotJob(jid, !!msg.body?.cancel);
         }
       }
-      const backendRes = await proxyToLocalBackend(msg.path, msg.method, msg.body);
+      const posting = ["/api/whatsapp/send","/api/whatsapp/flush-queue","/api/crm/save"].includes(msg.path);
+      // Probe with a read only. Never replay a POST locally after a lost reply.
+      const probe = posting && await proxyToLocalBackend("/api/health","GET");
+      const backendRes = posting && !probe?.ok ? null : await proxyToLocalBackend(msg.path, msg.method, msg.body);
+      if (posting && backendRes?._proxyUnreachable) {
+        return {ok:false,sendAttempted:msg.path.startsWith("/api/whatsapp/") && msg.body?.action!=="stage",
+          error:"The backend reply was lost. Check the result before retrying."};
+      }
       if (backendRes && !backendRes._proxyUnreachable) {
         return backendRes;
       }

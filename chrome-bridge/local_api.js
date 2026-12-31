@@ -1028,6 +1028,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
   if (m === "POST" && path === "/api/crm/save") {
     const settings = await getSettings();
     const dryRun = Boolean(settings.dry_run);
+    if (body?.expected_dry_run !== undefined && body.expected_dry_run !== dryRun) {
+      return {ok:false,error:"Posting mode changed. Refresh Fleet Swipe before posting."};
+    }
     const clientName = String(body?.client || "").trim();
     if (!clientName) return { ok: false, error: "client is required" };
     const form = body?.form || {};
@@ -1072,6 +1075,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
   if (m === "POST" && path === "/api/whatsapp/send") {
     const settings = await getSettings();
     const dryRun = Boolean(settings.dry_run);
+    if (body?.expected_dry_run !== undefined && body.expected_dry_run !== dryRun) {
+      return {ok:false,error:"Posting mode changed. Refresh Fleet Swipe before posting."};
+    }
     const clientName = String(body?.client || "").trim();
     const action = String(body?.action || "send").trim();
     const clientsMap = await getClientsMap();
@@ -1095,7 +1101,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         kind: body?.kind || "whatsapp_alert",
         dry_run: true,
         target: targetLabel || clientName,
-        client: clientName,
+        client: clientName, alert_id:body?.alert_id, summary_id:body?.summary_id, wa_scope:body?.wa_scope, request_id:body?.request_id,
         message: body?.message,
         images: body?.images || [],
         result: "Dry-Run simulated WhatsApp post (Chrome storage)",
@@ -1108,6 +1114,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     }
 
     const dataUrls = action !== "confirm" ? await resolveImageDataUrls(body?.images || [], helpers) : [];
+    if (action !== "confirm" && dataUrls.length !== (body?.images || []).length) {
+      return {ok:false,error:"Could not prepare every attachment. Nothing was sent."};
+    }
     const res = await helpers.sendWaViaTab({
       action,
       group_name: groupName,
@@ -1117,13 +1126,15 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       alert_id: body?.alert_id || null,
       stage_id: body?.stage_id || "",
       media_sig: body?.media_sig || String((body?.images || [])[0] || ""),
-      request_id: body?.request_id || "",
+      request_id: body?.request_id || "", retry_of:body?.retry_of || "", summary_id:body?.summary_id || "",
       message: body?.message || "",
       images: dataUrls,
     });
     if (!res?.ok) return res || { ok: false, error: "WhatsApp Chrome Bridge send failed" };
     if (action !== "stage") {
+      if (!res.verified) return {ok:false,sendAttempted:true,error:"WhatsApp did not verify the post."};
       await appendOutbox({
+        summary_id:body?.summary_id, wa_scope:body?.wa_scope, request_id:body?.request_id,
         kind: body?.kind || "whatsapp_alert",
         dry_run: false,
         target: res.resolved_title || targetLabel,
@@ -1132,7 +1143,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         message: body?.message || "",
         images: body?.images || [],
         result: `Sent via Chrome WA tab (${res.sent_with_media ?? (body?.images?.length || 0)} image(s))`,
-      });
+      }).catch(() => { res.outboxWarning = true; });
     }
     return { ...res, dry_run: false };
   }
@@ -1140,6 +1151,9 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
   if (m === "POST" && path === "/api/whatsapp/flush-queue") {
     const settings = await getSettings();
     const dryRun = Boolean(settings.dry_run);
+    if (body?.expected_dry_run !== undefined && body.expected_dry_run !== dryRun) {
+      return {ok:false,error:"Posting mode changed. Refresh Fleet Swipe before posting."};
+    }
     const items = Array.isArray(body?.items) ? body.items : [];
     const clientsMap = await getClientsMap();
     const results = [];
@@ -1161,6 +1175,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         results.push({ id: item?.id, ok: true, dry_run: true, outbox: rec });
       } else {
         const dataUrls = await resolveImageDataUrls(item?.images || [], helpers);
+        if (dataUrls.length !== (item?.images || []).length) return {ok:false,results,error:"Could not prepare every attachment."};
         const r = await helpers.sendWaViaTab({
           action: "send",
           group_name: groupName,
@@ -1168,10 +1183,11 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           client: clientName,
           alert_id: item?.alert_id || null,
           media_sig: item?.media_sig || String((item?.images || [])[0] || ""),
-          request_id: item?.request_id || item?.id || "",
+          request_id: item?.request_id || item?.id || "", retry_of:item?.retry_of || "", summary_id:item?.summary_id || "",
           message: item?.message || "",
           images: dataUrls,
         });
+        if (r?.ok && !r.verified) return {ok:false,sendAttempted:true,results,error:"WhatsApp did not verify the post."};
         results.push({ id: item?.id, ...r });
         if (!r?.ok) return { ok: false, error: r?.error || "Queued WA send failed", results };
         await appendOutbox({
