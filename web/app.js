@@ -1030,7 +1030,10 @@ function syncAuthUI() {
   const unlocked = Boolean(state.auth?.unlocked);
   const configured = Boolean(state.auth?.configured);
   document.body.classList.toggle("site-locked", !unlocked);
-  if (!unlocked) $("wa-resolution")?.close();
+  if (!unlocked) {
+    $("camera-gallery")?.close();
+    $("wa-resolution")?.close();
+  }
   document.body.classList.toggle("auth-unlocked", unlocked);
   const lockBtn = $("btn-auth-lock");
   const resetBtn = $("btn-auth-reset");
@@ -1872,6 +1875,10 @@ function renderClientList() {
     ? [first.vehicleCount != null ? first.vehicleCount + " vehicles" : "", first.mapping?.whatsapp_group || "Check client mapping"].filter(Boolean).join(" · ")
     : "Change the queue filter or refresh the client list.";
   $("open-first").disabled = !first;
+  const gallery = $("home-gallery");
+  gallery.disabled = !first;
+  gallery.title = first ? "Capture and view cameras for " + first.client : "No client in the current queue";
+  gallery.onclick = first ? () => reviewClient(first.client, true) : null;
   const list = $("client-list");
   list.innerHTML = "";
   if (!filtered.length) {
@@ -1908,21 +1915,23 @@ function renderClientList() {
         <span title="${escapeAttr(c.mapping?.whatsapp_group || "")}">${escapeHtml(c.mapping?.whatsapp_group || "")}</span>
       </div>
     `;
-    div.onclick = () => {
-      if (waBusy() || state.pendingWaConfirm || state.crmSaving) return toast("Wait for the current post or CRM save.","warn");
-      setQueueOpen(false);
-      selectClient(c.client);
-      const stage = document.querySelector(".stage");
-      stage.focus({ preventScroll: true });
-      stage.scrollTop = 0;
-    };
+    div.onclick = () => reviewClient(c.client);
     list.appendChild(div);
   });
 }
 
 // ---- CLIENT SELECTION & WORKFLOW ROUTING ----
 
-async function selectClient(clientName, { preserveDeckView = false, afterSave = false } = {}) {
+function reviewClient(clientName, openGallery = false) {
+  if (waBusy() || state.pendingWaConfirm || state.crmSaving) return toast("Wait for the current post or CRM save.","warn");
+  setQueueOpen(false);
+  selectClient(clientName, {openGallery});
+  const stage = document.querySelector(".stage");
+  stage.focus({ preventScroll: true });
+  stage.scrollTop = 0;
+}
+
+async function selectClient(clientName, { preserveDeckView = false, afterSave = false, openGallery = false } = {}) {
   if (waBusy() || state.pendingWaConfirm || state.postActionInFlight || (state.crmSaving && !afterSave)) {
     toast("Finish the current action before changing clients.", "warn");
     return;
@@ -2032,6 +2041,16 @@ async function selectClient(clientName, { preserveDeckView = false, afterSave = 
 
     if (isZeroLiveOffline) {
       renderOfflinePanel(data);
+    } else if (openGallery) {
+      renderSnapshotPanel(data);
+      updateDonePill();
+      await captureLiveSnapshotView();
+      // A delayed scan must never open over a different client or another review.
+      if (seq === state.overviewSeq && !$("panel-snapshots").classList.contains("hidden") &&
+          !document.querySelector("dialog[open], .modal-backdrop:not(.hidden)")) {
+        showSnapshotGallery();
+      }
+      return;
     } else if (!data.alerts.length && !preserveDeckView) {
       renderSnapshotPanel(data, { autoCapture: true });
     } else {
@@ -2670,7 +2689,14 @@ function renderSnapshotProgress(grid) {
     : progress.message || "Scanning active online vehicles and opening live cameras…";
 }
 
+function showSnapshotGallery(index = 0) {
+  if (!state.snapshots.length || state.snapshotLoading || state.snapshotError) return;
+  openCameraGallery(state.snapshots, state.activeClient, index);
+}
+
 function renderSnapshotGrid() {
+  $("open-gallery").classList.toggle("hidden", !state.snapshots.length || state.snapshotLoading || !!state.snapshotError);
+  $("open-gallery").onclick = () => showSnapshotGallery();
   const compWrap = $("snapshot-composite-wrap");
   const compImg = $("snapshot-composite-img");
   const compMeta = $("snapshot-composite-meta");
@@ -2743,7 +2769,11 @@ function renderSnapshotGrid() {
     const card = document.createElement("div");
     card.className = `snap-card ${isMis ? "misaligned" : ""}`;
     card.innerHTML = `
-      <img src="${escapeAttr(withApiBase(s.image_url))}" alt="${escapeHtml(s.vehicle_number)}" />
+      <button type="button" class="snap-open" aria-haspopup="dialog"
+        aria-label="View ${escapeAttr(s.vehicle_number)} ${escapeAttr(s.channel)} in gallery">
+        <img src="${escapeAttr(withApiBase(s.image_url))}" alt="${escapeAttr(s.vehicle_number)}" />
+        <svg class="glyph" aria-hidden="true"><use href="#fs-expand"/></svg>
+      </button>
       <div class="snap-card-body">
         <div>
           <strong class="plate-text">${escapeHtml(s.vehicle_number)}</strong>
@@ -2755,6 +2785,7 @@ function renderSnapshotGrid() {
         </div>
       </div>
     `;
+    card.querySelector(".snap-open").onclick = () => showSnapshotGallery(idx);
     card.querySelector(".btn-misalign").onclick = () => openMisalignModal(s.vehicle_number, {
       channel: s.channel,
       caption: s.misalign_caption,

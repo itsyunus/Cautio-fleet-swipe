@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fleet Swipe • Cautio</title>
-  <meta name="theme-color" content="#e7f4f2" />
+  <meta name="theme-color" content="#f1edff" />
   <script>
     // Resolve the theme before paint, independently of the platform connections.
     (() => {
@@ -16,7 +16,7 @@
       function renderTheme() {
         const dark = choice === "dark" || (choice !== "light" && system.matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
-        document.querySelector('meta[name="theme-color"]').content = dark ? "#0b1b22" : "#e7f4f2";
+        document.querySelector('meta[name="theme-color"]').content = dark ? "#10172e" : "#f1edff";
         const toggle = document.getElementById("theme-toggle");
         if (toggle) {
           toggle.setAttribute("aria-pressed", String(dark));
@@ -41,6 +41,7 @@
   <link rel="stylesheet" href="/static/admin.css" />
   <link rel="stylesheet" href="/static/liquid.css" />
   <link rel="stylesheet" href="/static/crm.css" />
+  <link rel="stylesheet" href="/static/gallery.css" />
 </head>
 
 <body class="site-locked">
@@ -68,6 +69,10 @@
       <symbol id="fs-signal" viewBox="0 0 24 24"><path d="M4 19v-3m5 3v-7m5 7V8m5 11V4"/></symbol>
       <symbol id="fs-bracket" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></symbol>
       <symbol id="fs-chevron" viewBox="0 0 24 24"><path d="m7 5 7 7-7 7"/></symbol>
+      <symbol id="fs-photo" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="9" cy="9" r="1.7"/><path d="m4 18 4-4q1-1 2 0l2 2 4-5q1-1 2 0l3 3"/></symbol>
+      <symbol id="fs-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m0 6v5h5m6 0h5v-5m0-6V4h-5"/></symbol>
+      <symbol id="fs-collapse" viewBox="0 0 24 24"><path d="M4 9h5V4m0 16v-5H4m16 0h-5v5m0-16v5h5"/></symbol>
+      <symbol id="fs-x" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
       <symbol id="fs-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16H3V3h13v1"/></symbol>
       <symbol id="fs-skip" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM19 5v14"/></symbol>
       <symbol id="fs-send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
@@ -215,41 +220,98 @@
         <div class="home-title">
           <h2>Shift overview</h2>
           <span id="home-slot" class="slot-chip hidden"></span>
+          <button type="button" id="home-gallery" class="btn btn-ghost" aria-haspopup="dialog" disabled>
+            <svg class="glyph" aria-hidden="true"><use href="#fs-photo"/></svg>Gallery
+          </button>
         </div>
         <div class="next-review">
-          <svg aria-hidden="true" class="hills-art" viewBox="0 0 640 156">
+          <svg aria-hidden="true" class="hills-art" viewBox="0 0 640 218" fill="none">
             <defs>
-              <linearGradient id="ridge-light" x2="1" y2=".2"><stop stop-color="var(--ridge)"/><stop offset="1" stop-color="var(--hill)"/></linearGradient>
-              <linearGradient id="meadow-light" x2=".8" y2="1"><stop stop-color="var(--meadow)"/><stop offset="1" stop-color="var(--forest)"/></linearGradient>
-              <linearGradient id="sunlight" x2="0" y2="1"><stop stop-color="#ffbc54"/><stop offset="1" stop-color="#ffecba"/></linearGradient>
-              <path id="pine" d="M0 0l-10 28h5l-11 22h8l-12 22h18v9h4v-9h18L8 50h8L5 28h5Z"/>
+              <linearGradient id="dawn" x2="0" y2="1">
+                <stop stop-color="#fff5ca"/><stop offset="1" stop-color="#ffb5a6"/>
+              </linearGradient>
+              <linearGradient id="ridge" x2=".8" y2=".6">
+                <stop stop-color="#a0b6ee"/><stop offset=".6" stop-color="#c6baf3"/><stop offset="1" stop-color="#f5c6db"/>
+              </linearGradient>
+              <linearGradient id="hill" x2=".95" y2=".2">
+                <stop stop-color="#919adf"/><stop offset=".64" stop-color="#a5adf0"/><stop offset="1" stop-color="#829adc"/>
+              </linearGradient>
+              <linearGradient id="grove" x1="0" y1="1" x2="1" y2=".2">
+                <stop stop-color="#6c70c3"/><stop offset="1" stop-color="#69b9c9"/>
+              </linearGradient>
+              <linearGradient id="road" x2=".6" y2="1">
+                <stop stop-color="#fff8f5"/><stop offset=".5" stop-color="#ffd5e4"/><stop offset="1" stop-color="#cbc6ff"/>
+              </linearGradient>
+              <linearGradient id="coach" x1="0" x2=".1" y2="1">
+                <stop stop-color="#fff"/><stop offset=".58" stop-color="#f8f5ff"/><stop offset="1" stop-color="#c4c4fc"/>
+              </linearGradient>
+              <linearGradient id="windows" x2=".88" y2=".38">
+                <stop stop-color="#5a60a5"/><stop offset=".64" stop-color="#657cba"/><stop offset="1" stop-color="#38487b"/>
+              </linearGradient>
+              <path id="fir" d="M0 0l-7 22 3-1-9 20 5-1-10 20h15v8h6v-8h15L8 40l5 1-9-20 3 1Z"/>
+              <g id="wheel">
+                <ellipse rx="11" ry="12" fill="#282f56"/><circle r="7" fill="#abb4db"/><circle r="4" fill="#515983"/>
+              </g>
             </defs>
             <g class="day-sky">
-              <circle cx="479" cy="64" r="63" fill="var(--sky)" opacity=".22"/>
-              <circle cx="479" cy="64" r="51" fill="url(#sunlight)"/>
-              <path fill="none" stroke="var(--sky-detail)" stroke-width="2" stroke-linecap="round"
-                d="M321 36q7 0 11 5q4-7 12-8m10-14q5 0 8 4q3-5 9-6m-1 26q5 0 8 4q3-5 9-6"/>
+              <circle cx="451" cy="75" r="72" fill="#fff0e7" opacity=".32"/>
+              <circle cx="451" cy="75" r="55" fill="#fff4dc" opacity=".55"/>
+              <circle cx="451" cy="75" r="42" fill="url(#dawn)"/>
+              <path fill="white" opacity=".7" d="M502 54q4-8 16-6 10-26 34-10 17-7 24 6 18-2 24 10zM277 84q7-10 18-8 9-19 27-3 16-4 22 8l17 3z"/>
+              <path d="M345 52q7-1 11 5 3-6 10-7m-1-13q5 0 9 4 2-5 8-6m-7 27q5 0 8 4 3-5 8-6"
+                stroke="#8181bc" stroke-width="2" stroke-linecap="round"/>
             </g>
-            <g class="night-sky" fill="var(--sky)">
-              <path d="M483 6a23 23 0 1 0 27 32A26 26 0 0 1 483 6Z"/>
-              <path d="M401 21l2 6 6 2-6 2-2 6-2-6-6-2 6-2zm153-9 1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
-              <circle cx="324" cy="47" r="2"/><circle cx="441" cy="12" r="1.5"/><circle cx="268" cy="24" r="1.5"/>
+            <g class="night-sky" fill="#fff5dc">
+              <path d="M455 30a36 36 0 1 0 35 46 38 38 0 0 1-35-46"/>
+              <path d="M391 34l2 7 7 2-7 2-2 7-2-7-7-2 7-2zm146-16 2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>
+              <circle cx="332" cy="68" r="2"/><circle cx="417" cy="14" r="1.5"/><circle cx="577" cy="44" r="2.5"/>
             </g>
-            <path fill="url(#ridge-light)" d="M0 84Q58 83 126 54T284 62T428 66T536 50T640 13V156H0Z"/>
-            <path fill="var(--hill)" d="M0 43C103 50 128 108 250 91S403 64 480 81S565 72 640 56V156H0Z"/>
-            <path fill="url(#meadow-light)" d="M0 88Q57 59 162 89T386 102T640 36V156H0Z"/>
-            <path fill="var(--forest)" d="M0 80C119 86 183 147 350 119S508 127 640 90V156H0Z"/>
-            <path fill="var(--road)" d="M86 156C156 111 460 134 369 103Q310 82 436 83Q340 84 388 101C502 141 251 126 225 156Z"/>
-            <path fill="none" stroke="var(--forest)" stroke-width="2" stroke-dasharray="24 12"
-              d="M148 156C211 118 476 136 378 102"/>
-            <g fill="var(--pine)">
-              <use href="#pine" transform="translate(25 36) scale(1.25)"/>
-              <use href="#pine" transform="translate(63 78) scale(.65)"/>
-              <use href="#pine" transform="translate(82 96) scale(.42)"/>
-              <use href="#pine" transform="translate(537 76) scale(.65)"/>
-              <use href="#pine" transform="translate(566 51)"/>
-              <use href="#pine" transform="translate(608 14) scale(1.55)"/>
-              <path d="M0 127q40-15 137 10L88 156H0zm640-21q-66 3-174 50h174z"/>
+            <g class="land">
+              <path fill="url(#ridge)" d="M0 126Q59 89 138 122C226 151 298 64 346 83S403 118 463 94 530 80 560 83 613 58 640 64V218H0Z"/>
+              <path fill="url(#hill)" d="M0 95C78 103 103 150 223 123S355 146 439 115 494 128 578 85Q620 62 640 69V218H0Z"/>
+              <path fill="#a9d6e5" d="M143 130C222 109 275 136 346 125S487 126 561 112L444 162H169Z"/>
+              <path d="M303 131h70m59 2h32m-121 5h28m-84-4h12" stroke="white" stroke-linecap="round" opacity=".55"/>
+              <path fill="url(#grove)" d="M0 117C94 157 143 120 232 138C404 173 509 105 640 82V218H0Z"/>
+              <g fill="#6899bf">
+                <use href="#fir" transform="translate(501 101) scale(.51)"/>
+                <use href="#fir" transform="translate(519 85) scale(.73)"/>
+                <use href="#fir" transform="translate(536 96) scale(.49)"/>
+                <use href="#fir" transform="translate(579 64) scale(.94)"/>
+              </g>
+              <path fill="#6678bd" d="M0 137C175 107 186 190 354 165S581 131 640 105V218H0Z"/>
+              <path fill="url(#road)" d="M92 218C139 182 457 179 306 154Q243 142 315 139Q275 145 333 151C475 167 564 181 617 218Z"/>
+              <path d="M297 218C385 180 507 190 333 155" stroke="white" stroke-width="3" stroke-dasharray="36 14" opacity=".92"/>
+              <path fill="#5665ae" d="M0 158q113-7 236 30Q139 205 126 218H0zm640-30q-68 6-159 53 70 10 105 37h54z"/>
+              <g fill="#484e93">
+                <use href="#fir" transform="translate(26 86) scale(1.66)"/>
+                <use href="#fir" transform="translate(69 126) scale(.95)"/>
+                <use href="#fir" transform="translate(98 144) scale(.58)"/>
+                <use href="#fir" transform="translate(552 116) scale(.91)"/>
+                <use href="#fir" transform="translate(584 70) scale(1.65)"/>
+                <use href="#fir" transform="translate(623 29) scale(2.36)"/>
+                <path d="M0 165q50-1 155 53H0zm640-8q-69 12-115 61h115z"/>
+              </g>
+            </g>
+            <!-- Touring coach -->
+            <g transform="translate(301 111) rotate(-3 84 38)">
+              <ellipse cx="85" cy="69" rx="98" ry="7" fill="#52458f" opacity=".25"/>
+              <rect x="30" y="-4" width="66" height="10" rx="5" fill="#e4e7fc"/>
+              <path d="M1 13Q1 1 15 1H128Q153 1 158 15L166 41V58Q166 66 157 66H8Q1 66 1 58Z" fill="url(#coach)" stroke="#ffffff" stroke-width="1.5"/>
+              <path d="M2 40V56Q2 65 9 65H129V42L74 43Q45 61 2 40Z" fill="#f8a7c9"/>
+              <path d="M2 47Q35 63 91 44Q108 38 129 43V65H9Q2 65 2 56Z" fill="#7371ce"/>
+              <path d="M2 55Q48 67 98 48L129 43" stroke="#bab1fc" stroke-width="2"/>
+              <path d="M3 16Q3 8 13 8H126V38H3Z" fill="url(#windows)"/>
+              <path d="M22 10h19L27 36H9zm28 0h9L46 36h-9zm42 0h16L95 36H78z" fill="#b1dffa" opacity=".27"/>
+              <path d="M24 8v30M46 8v30M68 8v30M90 8v30M110 8v30" stroke="#424575" stroke-width="2.5"/>
+              <path d="M130 8h15q8 0 11 9l7 24h-33z" fill="url(#windows)"/>
+              <path d="M132 10h12q9 0 11 8l3 10-26 10z" fill="#a6daf3" opacity=".46"/>
+              <path d="M126 38v27M154 20h12v9" stroke="#37365e" stroke-width="2.5" stroke-linecap="round"/>
+              <rect x="164" y="22" width="6" height="10" rx="2" fill="#383b69"/>
+              <rect x="133" y="49" width="10" height="5" rx="2" fill="#fff7bd"/>
+              <rect x="157" y="49" width="8" height="5" rx="2" fill="#fff7bd"/>
+              <rect x="140" y="57" width="19" height="5" rx="2" fill="#59608a"/>
+              <rect x="2" y="44" width="5" height="10" rx="2" fill="#ef588c"/>
+              <use href="#wheel" x="27" y="63"/><use href="#wheel" x="109" y="63"/>
             </g>
           </svg>
           <div class="review-content">
@@ -495,14 +557,17 @@
             </div>
           </div>
 
-          <div id="snapshot-composite-wrap" class="card hidden"
-            style="padding:12px;margin-bottom:16px;background:var(--bg);">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong class="text-sm accent">Snapshot preview</strong>
-              <span id="snapshot-composite-meta" class="muted text-xs">—</span>
+          <div id="snapshot-composite-wrap" class="card hidden">
+            <div class="preview-heading">
+              <div>
+                <strong>Snapshot preview</strong>
+                <div id="snapshot-composite-meta" class="muted text-xs">—</div>
+              </div>
+              <button type="button" id="open-gallery" class="btn btn-primary hidden" aria-haspopup="dialog">
+                <svg class="glyph" aria-hidden="true"><use href="#fs-photo"/></svg>Open gallery
+              </button>
             </div>
-            <img id="snapshot-composite-img" src="" alt="Captured Snapshot View"
-              style="width:100%;max-height:520px;object-fit:contain;border-radius:8px;display:block;background:#000;" />
+            <img id="snapshot-composite-img" alt="Captured Snapshot View" />
           </div>
 
           <div id="snapshot-trim-bar" class="hidden"
@@ -1633,6 +1698,51 @@
       <div id="hour-choices"></div>
     </div>
   </dialog>
+  <dialog id="camera-gallery" aria-labelledby="gallery-title">
+    <header class="gallery-head">
+      <span class="gallery-mark"><svg class="glyph" aria-hidden="true"><use href="#fs-photo"/></svg></span>
+      <div>
+        <h2 id="gallery-title">Camera gallery</h2>
+        <p id="gallery-client"></p>
+      </div>
+      <button type="button" class="gallery-control" id="gallery-close" aria-label="Close gallery" autofocus>
+        <svg class="glyph" aria-hidden="true"><use href="#fs-x"/></svg>
+      </button>
+    </header>
+    <div class="gallery-layout">
+      <figure class="gallery-focus">
+        <div class="gallery-view">
+          <div id="gallery-canvas">
+            <img id="gallery-image" alt="" draggable="false" />
+          </div>
+          <button type="button" class="gallery-control" id="gallery-expand" aria-label="Expand image">
+            <svg class="glyph" aria-hidden="true"><use href="#fs-expand"/></svg>
+          </button>
+        </div>
+        <figcaption>
+          <div class="gallery-info" aria-live="polite" aria-atomic="true">
+            <strong id="gallery-plate"></strong>
+            <span id="gallery-channel"></span>
+            <span id="gallery-time"></span>
+          </div>
+          <div class="gallery-navigation">
+            <button type="button" class="gallery-control" id="gallery-previous" aria-label="Previous camera">
+              <svg class="glyph" aria-hidden="true"><use href="#fs-chevron"/></svg>
+            </button>
+            <span id="gallery-position"></span>
+            <button type="button" class="gallery-control" id="gallery-next" aria-label="Next camera">
+              <svg class="glyph" aria-hidden="true"><use href="#fs-chevron"/></svg>
+            </button>
+          </div>
+        </figcaption>
+      </figure>
+      <section class="gallery-rail" aria-label="Camera views">
+        <h3>Camera views <span id="gallery-count"></span></h3>
+        <div id="gallery-thumbs"></div>
+      </section>
+    </div>
+  </dialog>
+  <script src="/static/gallery.js"></script>
   <script src="/static/qr.js"></script>
   <script src="/static/break-manager.js"></script>
   <script src="/static/employees.js"></script>
