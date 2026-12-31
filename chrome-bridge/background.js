@@ -384,7 +384,11 @@ function waTargetAliases(payload, extraTitle = "") {
   const set = new Set();
   const add = (v) => {
     const norm = String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
-    if (norm) set.add(norm);
+    if (norm) {
+      set.add(norm);
+      const canon = norm.replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "").replace(/\s*([<>:\-\/|&,.;()]+)\s*/g, "$1").trim();
+      if (canon) set.add(canon);
+    }
   };
   add(extraTitle);
   add(payload?.expected_title);
@@ -406,6 +410,8 @@ function getWaLedgerKeys(payload, extraTitle = "") {
   const alertId = String(payload?.alert_id || "").trim();
   const stageId = String(payload?.stage_id || "").trim();
   const requestId = String(payload?.request_id || "").trim();
+  const veh = String(payload?.vehicle_number || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const alertType = stripWaLedgerText(payload?.alert_type || payload?.kind || "");
   const rawMedia = payload?.media_sig || (Array.isArray(payload?.images) ? payload.images[0] : "") || "";
   const mediaDigest = fastWaMediaDigest(rawMedia);
 
@@ -414,8 +420,9 @@ function getWaLedgerKeys(payload, extraTitle = "") {
     stageId,
     summaryKeys: payload?.summary_id ? aliases.map(t => `summary:${t}||${payload.summary_id}`) : [],
     alertKeys: alertId ? aliases.map((t) => `alert:${t}||${alertId}`) : [],
+    vehKeys: veh && alertType && !payload?.summary_id ? aliases.map((t) => `veh:${t}||${veh}||${alertType}`) : [],
     fpKeys: alertId || payload?.summary_id ? [] : aliases.map((t) => `fp:${t}||${msg}||${mediaDigest}`),
-    mediaKeys: !alertId && !payload?.summary_id && mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
+    mediaKeys: !payload?.summary_id && mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
   };
 }
 
@@ -423,7 +430,7 @@ function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
   const action = payload?.action || "send";
   const now = Date.now();
   const keys = getWaLedgerKeys(payload);
-  for (const key of [...keys.summaryKeys, ...keys.alertKeys, ...keys.fpKeys]) {
+  for (const key of [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys]) {
     const prior = waPending.get(key);
     if (!prior || now - prior.at >= WA_LEDGER_MAX_AGE_MS) continue;
     if (payload.retry_of && prior.id === payload.retry_of && prior.id !== keys.requestId &&
@@ -453,6 +460,12 @@ function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
         return { ok: false, duplicateBlocked: true, error: "This WhatsApp update was already sent." };
       }
     }
+    for (const vk of keys.vehKeys) {
+      const prev = waSentLedger.get(vk);
+      if (prev && now - prev < 3600000) {
+        return { ok: false, duplicateBlocked: true, error: "Guardrail: same alert for this vehicle was already sent within the past hour." };
+      }
+    }
     for (const fk of keys.fpKeys) {
       const prev = waSentLedger.get(fk);
       if (prev && now - prev < 180000) {
@@ -478,6 +491,7 @@ async function recordWaSentLedger(payload, res) {
   }
   if ((payload?.action || "send") !== "stage") {
     for (const ak of keys.alertKeys) waSentLedger.set(ak, now);
+    for (const vk of keys.vehKeys) waSentLedger.set(vk, now);
     for (const sk of keys.summaryKeys) waSentLedger.set(sk, now);
     for (const fk of keys.fpKeys) waSentLedger.set(fk, now);
     for (const mk of keys.mediaKeys) waSentLedger.set(mk, now);
@@ -490,7 +504,7 @@ async function recordWaSentLedger(payload, res) {
 async function dispatchToWaTab(tabId, type, payload) {
   const staging = payload.action === "stage";
   const keys = getWaLedgerKeys(payload);
-  const slots = staging ? [] : [...keys.summaryKeys, ...keys.alertKeys, ...keys.fpKeys];
+  const slots = staging ? [] : [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys];
   const prior = new Map(slots.map(key => [key,waPending.get(key)]));
   const record = {id:keys.requestId,at:Date.now(),inflight:true};
   if (!staging) {

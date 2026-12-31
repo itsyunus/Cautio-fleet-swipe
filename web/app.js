@@ -546,12 +546,17 @@ function waBusy() {
 }
 
 function wasRecentlySentDuplicate(post) {
-  return waGuard.relevant(post)?.status === "sent";
+  return waGuard.isDuplicate ? waGuard.isDuplicate(post) : waGuard.relevant(post)?.status === "sent";
 }
 
 function isQueuedDuplicate(post) {
-  const key = waGuard.prepare(post).waKey;
-  return state.queue.some(q => waGuard.prepare(q).waKey === key);
+  const prepared = waGuard.prepare(post);
+  const key = prepared.waKey;
+  const vKey = waGuard.vehicleKey ? waGuard.vehicleKey(prepared) : "";
+  return state.queue.some(q => {
+    const qp = waGuard.prepare(q);
+    return qp.waKey === key || (vKey && waGuard.vehicleKey && waGuard.vehicleKey(qp) === vKey);
+  });
 }
 
 function recordManualPost(post, target) {
@@ -577,7 +582,7 @@ function reportWaTrace(payload) {
   } catch {}
 }
 
-async function dispatchWhatsAppPost({ client, alert_id = null, message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "", whatsapp_group = "", whatsapp_link = "", retry_of = "", summary_id = "", waScope = "", dry_run = state.settings.dry_run }) {
+async function dispatchWhatsAppPost({ client, alert_id = null, vehicle_number = "", alert_type = "", message, images = [], kind = "whatsapp_alert", action = "send", expected_title = "", stage_id = "", media_sig = "", request_id = "", whatsapp_group = "", whatsapp_link = "", retry_of = "", summary_id = "", waScope = "", dry_run = state.settings.dry_run }) {
   const cleanMessage = ensureBoldTeamMention(message);
   const reqId = String(request_id || makeWaRequestId(action));
   const effMediaSig = media_sig || String((images || [])[0] || "");
@@ -604,6 +609,8 @@ async function dispatchWhatsAppPost({ client, alert_id = null, message, images =
       payload: {
         action, client, retry_of, summary_id,
         alert_id,
+        vehicle_number,
+        alert_type,
         stage_id,
         request_id: reqId,
         media_sig: effMediaSig,
@@ -3340,6 +3347,8 @@ async function handlePost() {
   const postParams = {
     client: state.activeClient,
     alert_id: al.id,
+    vehicle_number: al.vehicle_number || "",
+    alert_type: isMis ? postKind : String(al.alert_type ?? al.alert_label ?? usedLabel ?? ""),
     message: caption,
     images,
     media_kind: selMedia.kind,
@@ -3388,6 +3397,7 @@ async function handlePost() {
       client: state.activeClient,
       alert_id: al.id,
       vehicle_number: al.vehicle_number,
+      alert_type: postParams.alert_type,
       alert_label: usedLabel,
       is_fatigue: usedFatigue,
       message: caption,
@@ -3564,6 +3574,7 @@ async function confirmMisalign(sendWa) {
           id: `q_mis_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           client: state.activeClient,
           vehicle_number: info.vehicleNumber,
+          alert_type: `${postKind}:${info.camera || ""}`,
           alert_label: `${typeLabel} (${MISALIGN_CAM_LABELS[info.camera] || info.camera})`,
           is_fatigue: false,
           message: msg,
@@ -3581,6 +3592,8 @@ async function confirmMisalign(sendWa) {
           await executeWithConfirmFlow(
             {
               client: state.activeClient,
+              vehicle_number: info.vehicleNumber,
+              alert_type: `${postKind}:${info.camera || ""}`,
               message: msg,
               images: info.images,
               kind: postKind,

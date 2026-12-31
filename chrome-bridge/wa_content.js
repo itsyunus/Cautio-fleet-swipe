@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.28";
+const WA_CONTENT_VERSION = "1.8.29";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1632,7 +1632,7 @@ async function attachImagesToWhatsApp(images) {
 }
 
 function makeWaSendKey(chatTitle, message, mediaSig = "") {
-  const c = normalizeName(chatTitle);
+  const c = canonicalTitle(chatTitle);
   const m = stripWaFormatting(message);
   return `${c}||${m}||${fastMediaDigest(mediaSig)}`;
 }
@@ -1687,10 +1687,13 @@ function getRecentOutgoingBubbles(limit = 5) {
     .filter((b) => b.text);
 }
 
-function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id, retry_of, alert_id }) {
+function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id, retry_of, alert_id, vehicle_number, alert_type, kind }) {
   const map = window.__waRecentSent || (window.__waRecentSent = new Map());
-  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
+  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 3600000);
   const now = Date.now();
+  const chatKey = canonicalTitle(chatTitle);
+  const vehNorm = String(vehicle_number || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const typeNorm = stripWaFormatting(alert_type || kind || "");
   // Old bridge versions stored a timestamp only. Only the exact unresolved
   // attempt can be retried, and never if its bubble is already in the chat.
   const recent = (key, ttl) => {
@@ -1699,16 +1702,19 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id,
     if (retry_of && retry_of !== request_id && record.request_id === retry_of && record.verified === false) return null;
     return record;
   };
-  if (alert_id && recent(normalizeName(chatTitle) + "||ALERT||" + alert_id, 900000)) {
+  if (alert_id && recent(chatKey + "||ALERT||" + alert_id, 900000)) {
     return { blocked: true, reason: "Guardrail: this alert was already attempted in this chat." };
+  }
+  if (vehNorm && typeNorm && recent(chatKey + "||VEH||" + vehNorm + "||" + typeNorm, 3600000)) {
+    return { blocked: true, reason: `Guardrail: same alert for ${vehicle_number} was already sent in this chat within the past hour.` };
   }
   const same = recent(makeWaSendKey(chatTitle, message, mediaSig), 180000);
   const differentAlert = record => alert_id && record?.alert_id && record.alert_id !== alert_id;
-  if (same && !differentAlert(same)) {
+  if (same && (mediaSig || !differentAlert(same))) {
     return { blocked: true, reason: "Guardrail: identical message already attempted in this WhatsApp chat." };
   }
-  const matchingMedia = mediaSig && recent(normalizeName(chatTitle) + "||MEDIA||" + fastMediaDigest(mediaSig), 120000);
-  if (matchingMedia && !differentAlert(matchingMedia)) {
+  const matchingMedia = mediaSig && recent(chatKey + "||MEDIA||" + fastMediaDigest(mediaSig), 120000);
+  if (matchingMedia) {
     return { blocked: true, reason: "Guardrail: identical media attachment already attempted in this WhatsApp chat." };
   }
   const caption = recent(makeWaSendKey(chatTitle, message, ""), 90000);
@@ -1727,18 +1733,22 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id,
   return { blocked: false };
 }
 
-function commitOutgoingGuardRecord(chatTitle, message, mediaSig, { request_id, alert_id }, verified) {
+function commitOutgoingGuardRecord(chatTitle, message, mediaSig, { request_id, alert_id, vehicle_number, alert_type, kind }, verified) {
   const map = window.__waRecentSent || (window.__waRecentSent = new Map());
-  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
+  const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 3600000);
   const now = Date.now();
+  const chatKey = canonicalTitle(chatTitle);
+  const vehNorm = String(vehicle_number || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const typeNorm = stripWaFormatting(alert_type || kind || "");
   const record = { at: now, request_id, alert_id, verified };
   const keys = [makeWaSendKey(chatTitle, message, mediaSig), makeWaSendKey(chatTitle, message, "")];
-  if (mediaSig) keys.push(normalizeName(chatTitle) + "||MEDIA||" + fastMediaDigest(mediaSig));
-  if (alert_id) keys.push(normalizeName(chatTitle) + "||ALERT||" + alert_id);
+  if (mediaSig) keys.push(chatKey + "||MEDIA||" + fastMediaDigest(mediaSig));
+  if (alert_id) keys.push(chatKey + "||ALERT||" + alert_id);
+  if (vehNorm && typeNorm) keys.push(chatKey + "||VEH||" + vehNorm + "||" + typeNorm);
   for (const key of keys) map.set(key, domStore[key] = record);
   if (map.size > 150) {
     for (const [key, entry] of map.entries()) {
-      if (now - (entry.at || entry) > 900000) map.delete(key);
+      if (now - (entry.at || entry) > 3600000) map.delete(key);
     }
   }
   writeDomGuardStore(WA_DOM_SENT_KEY, domStore, 200);
@@ -1746,7 +1756,7 @@ function commitOutgoingGuardRecord(chatTitle, message, mediaSig, { request_id, a
 
 function checkAndArmClickSendDebounce(chatTitle, message, alertId) {
   const nowClick = Date.now();
-  const sendTextSig = `${normalizeName(chatTitle)}||${stripWaFormatting(message)}||${alertId ?? ""}`;
+  const sendTextSig = `${canonicalTitle(chatTitle)}||${stripWaFormatting(message)}||${alertId ?? ""}`;
   const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 900000);
   const domClickTs = typeof domStore[`click:${sendTextSig}`] === "number" ? domStore[`click:${sendTextSig}`] : 0;
   const lastAt = Math.max(

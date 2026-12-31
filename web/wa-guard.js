@@ -90,8 +90,32 @@ const waGuard = (() => {
         rows.find(r => ["failed","retry"].includes(r.status)),
     };
   }
+  function vehicleKey(post) {
+    const veh = normalize(post?.vehicle_number).replace(/[^a-z0-9]/g, "");
+    const kind = normalize(post?.alert_type || post?.kind || "");
+    if (!veh || !kind || summaries.has(post?.kind) || post?.kind === "cc_support_message") return "";
+    const dry = post.dry_run ?? state.settings.dry_run;
+    const client = post.client || state.activeClient || "";
+    return compact(JSON.stringify([dry, normalize(client), "veh", veh, kind]));
+  }
+  function findVehicleMatch(post) {
+    const p = prepare(post);
+    const vKey = vehicleKey(p);
+    if (!vKey) return null;
+    return records().find(r =>
+      r.vehKey === vKey &&
+      r.scope === p.waScope &&
+      r.key !== p.waKey &&
+      ["sent", "checking", "unknown"].includes(r.status)
+    ) || null;
+  }
+  function isDuplicate(post) {
+    if (relevant(post)?.status === "sent") return true;
+    return findVehicleMatch(post)?.status === "sent";
+  }
   function entry(post,id,status,at=Date.now()) {
     return {key:post.waKey,scope:post.waScope,dry:post.dry_run,id,status,at,
+      vehKey:vehicleKey(post),
       support:post.kind === "cc_support_message",summary:!!post.summary_id,
       fatigue:!!post.is_fatigue,kind:post.kind};
   }
@@ -116,13 +140,23 @@ const waGuard = (() => {
   }
   function block(post) {
     const existing = relevant(post);
-    if (!existing) return false;
-    if (existing.status === "sent") {
-      toast(post.summary_id ? "This fleet update was already posted for this hour." : "This message was already posted recently.","warn");
-      return true;
+    if (existing) {
+      if (existing.status === "sent") {
+        toast(post.summary_id ? "This fleet update was already posted for this hour." : "This message was already posted recently.","warn");
+        return true;
+      }
+      if (["checking","unknown"].includes(existing.status)) {
+        review(existing);
+        return true;
+      }
     }
-    if (["checking","unknown"].includes(existing.status)) {
-      review(existing);
+    const vehMatch = findVehicleMatch(post);
+    if (vehMatch) {
+      if (vehMatch.status === "sent") {
+        toast(`Guardrail: same alert for ${post.vehicle_number || "this vehicle"} was already posted this hour.`,"warn");
+        return true;
+      }
+      review(vehMatch);
       return true;
     }
     return false;
@@ -256,5 +290,5 @@ const waGuard = (() => {
     $("wa-resolution-close").onclick = () => dialog.close();
     if (!dialog.open) dialog.showModal();
   }
-  return {prepare,scope,status,block,review,render,run,sent,hydrate,relevant,draftFailed};
+  return {prepare,scope,status,block,review,render,run,sent,hydrate,relevant,draftFailed,vehicleKey,isDuplicate};
 })();
