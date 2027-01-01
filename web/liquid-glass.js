@@ -518,7 +518,6 @@
   // Non-blocking bigger animated paper-rocket launcher for WhatsApp sending / confirmation.
   function installWaRocket() {
     const waBar = document.getElementById("wa-delivery");
-    const sendBtn = document.getElementById("btn-wa-confirm-send");
     if (!waBar || document.getElementById("lg-wa-rocket")) return;
 
     const rocket = document.createElement("div");
@@ -563,8 +562,8 @@
     const sync = () => {
       const textEl = document.getElementById("wa-delivery-text");
       const barTxt = (textEl?.textContent || "").trim();
-      const btnTxt = (sendBtn?.textContent || "").trim();
-      const launching = (!waBar.classList.contains("hidden") && /waiting for whatsapp/i.test(barTxt)) || /waiting/i.test(btnTxt);
+      const delivery = waBar.dataset.delivery;
+      const launching = delivery === "checking";
 
       if (launching) {
         clearTimeout(hideTimer);
@@ -580,8 +579,8 @@
 
       if (wasLaunching) {
         wasLaunching = false;
-        if (/confirmed|simulated/i.test(barTxt) && !dismissed) {
-          titleEl.textContent = "Sent to WhatsApp";
+        if ((delivery === "confirmed" || delivery === "simulated") && !dismissed) {
+          titleEl.textContent = delivery === "simulated" ? "Post simulated" : "Sent to WhatsApp";
           subEl.textContent = barTxt;
           rocket.dataset.state = "sent";
           hideTimer = setTimeout(() => { rocket.dataset.state = "idle"; }, 1400);
@@ -592,8 +591,8 @@
     };
 
     const obs = new MutationObserver(sync);
-    obs.observe(waBar, { attributes: true, attributeFilter: ["class"], childList: true, subtree: true, characterData: true });
-    if (sendBtn) obs.observe(sendBtn, { childList: true, subtree: true, characterData: true });
+    obs.observe(waBar, { attributes: true, attributeFilter: ["class","data-delivery"], childList: true, subtree: true, characterData: true });
+
     sync();
   }
 

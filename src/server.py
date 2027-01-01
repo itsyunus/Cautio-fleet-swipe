@@ -931,6 +931,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
             retry_of=body.get("retry_of", ""),
             summary_id=body.get("summary_id", ""),
             wa_scope=body.get("wa_scope", ""),
+            vehicle_number=body.get("vehicle_number", ""),
+            alert_type=body.get("alert_type", ""),
         )
         if res.get("ok") and action != "stage" and settings.get("acknowledge_on_post") and body.get("alert_id") and mapping.get("org_id") and settings.get("data_source") == "live":
             cautio.acknowledge_alert(mapping["org_id"], body["alert_id"], dry_run=dry_run)
@@ -963,6 +965,8 @@ class CautioRequestHandler(BaseHTTPRequestHandler):
                 retry_of=item.get("retry_of", ""),
                 summary_id=item.get("summary_id", ""),
                 wa_scope=item.get("wa_scope", ""),
+                vehicle_number=item.get("vehicle_number", ""),
+                alert_type=item.get("alert_type", ""),
             )
             results.append({"id": item.get("id"), **r})
             if not r.get("ok"):

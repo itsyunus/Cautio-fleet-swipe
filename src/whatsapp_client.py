@@ -264,6 +264,8 @@ class WhatsAppClient:
         retry_of: str = "",
         summary_id: str = "",
         wa_scope: str = "",
+        vehicle_number: str = "",
+        alert_type: str = "",
     ) -> dict:
         group_name = (group_name or "").strip()
         group_link = (group_link or "").strip()
@@ -336,6 +338,7 @@ class WhatsAppClient:
                         "group_link": group_link,
                         "expected_title": expected_title,
                         "client": client_name,
+                        "vehicle_number": vehicle_number, "alert_type": alert_type, "kind": kind,
                         "alert_id": alert_id,
                         "stage_id": stage_id,
                         "media_sig": eff_media_sig,
@@ -355,7 +358,7 @@ class WhatsAppClient:
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "Invalid response from Playwright worker."}
                 via_label = "Sent live"
-            if action != "stage" and ((res.get("ok") and res.get("verified") is not True)
+            if action != "stage" and ((res.get("ok") and (res.get("verified") is not True or res.get("receipt_skipped")))
                                        or "timed out" in str(res.get("error", "")).lower()
                                        or str(res.get("error", "")).startswith(("Invalid response", "Empty bridge"))):
                 res = {"ok": False, "sendAttempted": True, "error": "WhatsApp send unverified. Check the group."}

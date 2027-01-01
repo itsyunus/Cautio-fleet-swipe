@@ -190,7 +190,7 @@ const waGuard = (() => {
       let result;
       try {
         result = await dispatchWhatsAppPost(request);
-        if (!result?.ok || (p.dry_run ? result.dry_run !== true : result.verified !== true || result.dry_run)) {
+        if (!result?.ok || (p.dry_run ? result.dry_run !== true : result.verified !== true || result.receipt_skipped || result.dry_run)) {
           throw Object.assign(Error(result?.error || "The send was not verified."),{sendAttempted:!p.dry_run});
         }
       } catch (error) {
@@ -224,6 +224,8 @@ const waGuard = (() => {
       issue.status === "retry" ? "Ready to retry. Send the post again when ready." :
       "WhatsApp send unconfirmed. Check the group before continuing.") :
       sent ? sent+" WhatsApp "+(sent === 1 ? "post " : "posts ")+(state.settings.dry_run ? "simulated" : "confirmed") : "";
+    bar.dataset.delivery = issue ? (busy ? "checking" : "review")
+      : sent ? (state.settings.dry_run ? "simulated" : "confirmed") : "idle";
     bar.classList.toggle("hidden",!text);
     bar.classList.toggle("needs-review",!!issue);
     $("wa-delivery-text").textContent = text;

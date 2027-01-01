@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.29";
+const WA_CONTENT_VERSION = "1.8.30";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1178,7 +1178,7 @@ const SEND_ICON_NAME_RE = /(?:^|[-_])send(?:$|[-_]|filled)/i;
 const SEND_TESTID_RE =
   /^(?:(?:compose|media|preview|caption)[-_](?:btn[-_]?)?)?send(?:[-_](?:btn|button|media|message|filled))?$/i;
 const NON_SEND_HINT_RE =
-  /resend|sender|sending|voice|audio|mic|ptt|sticker|doc(?:ument)?|location|contact|poll|view[-_]?once|cancel|close|delete|discard|edit|crop|rotate|forward|reply|feedback|log|schedule|later|reaction|emoji|gif|avatar|profile|dropdown|chevron|status|\bhd\b/i;
+  /resend|sender|sending|payment|money|voice|audio|mic|ptt|sticker|doc(?:ument)?|location|contact|poll|view[-_]?once|cancel|close|delete|discard|edit|crop|rotate|forward|reply|feedback|log|schedule|later|reaction|emoji|gif|avatar|profile|dropdown|chevron|status|\bhd\b/i;
 
 const SEND_CANDIDATE_SELECTOR = [
   'button[aria-label*="send" i]',
@@ -1196,7 +1196,7 @@ const SEND_CANDIDATE_SELECTOR = [
 
 function isSendControlLabel(val) {
   const s = String(val || "").replace(/\s+/g, " ").trim();
-  return !!s && SEND_CONTROL_LABEL_RE.test(s);
+  return !!s && SEND_CONTROL_LABEL_RE.test(s.replace(/\s*\((?:enter|return|↵)\)$/i, ""));
 }
 
 function isSendIconName(val) {
@@ -1240,7 +1240,7 @@ function isButtonLike(el) {
 
 function isSendControlDisabled(el) {
   if (!el) return true;
-  if (el.disabled === true || el.hasAttribute?.("disabled")) return true;
+  if (el.disabled === true || el.hasAttribute?.("disabled") || el.matches(":disabled")) return true;
   return (el.getAttribute?.("aria-disabled") || "").toLowerCase() === "true";
 }
 
@@ -1279,12 +1279,12 @@ function isCaptionEditableElement(el) {
 function hasSeparateVisibleFooterComposer(mainFooter, capBox) {
   if (!mainFooter) return false;
   const composers = mainFooter.querySelectorAll('div[contenteditable="true"], [role="textbox"]');
-  return Array.from(composers).some((el) => el !== capBox && isSendElementVisible(el));
+  return Array.from(composers).some((el) => !el.contains(capBox) && !capBox.contains(el) && isSendElementVisible(el));
 }
 
 function resolveSendButtonNode(el, scopeRoot) {
   if (!el) return null;
-  const btn = el.closest('button, [role="button"]');
+  const btn = el.closest('button, [role="button"]') || el.closest('[tabindex="0"]');
   if (btn) {
     return !scopeRoot || scopeRoot.contains(btn) ? btn : null;
   }
@@ -1318,8 +1318,8 @@ function collectSendControlsInScope(
     if (btn.closest("#side, .message-out, .message-in")) continue;
     if (excludedFooter && excludedFooter.contains(btn)) continue;
     if (excludedMain && excludedMain.contains(btn)) continue;
-    const btnDialog = btn.closest('[role="dialog"], [aria-modal="true"]');
-    if (btnDialog && btnDialog !== activeDialog) continue;
+    const btnDialog = btn.closest('[role="dialog"], [aria-modal="true"], dialog');
+    if (btnDialog !== activeDialog || typeof btn.click !== "function" || btn.closest("[inert],[aria-disabled=true]")) continue;
     if (hasContradictingSendLabel(btn)) continue;
     if (!isSendElementVisible(btn)) continue;
     matched.push(btn);
@@ -1341,76 +1341,36 @@ function collectSendControlsInScope(
   return deduped.filter((el) => !isSendControlDisabled(el));
 }
 
-function findScopedSendButtonFromAnchor(anchor, { allowSeparateFooter = false } = {}) {
-  if (!anchor) return null;
-  const activeDialog = anchor.closest('[role="dialog"], [aria-modal="true"]');
-  const mainFooter = document.querySelector("#main footer");
-  const mainEl = document.querySelector("#main");
-  const anchorInFooter = !!(mainFooter && mainFooter.contains(anchor));
-  const anchorInMain = !!(mainEl && mainEl.contains(anchor));
-  const excludedFooter =
-    !anchorInFooter && !allowSeparateFooter && hasSeparateVisibleFooterComposer(mainFooter, anchor)
-      ? mainFooter
-      : null;
-  const excludedMain = !anchorInMain && !allowSeparateFooter ? mainEl : null;
-
-  const opts = { activeDialog, excludedFooter, excludedMain };
-  let node = anchor.parentElement;
-  if (node === document.body) {
-    const found = collectSendControlsInScope(document.body, opts);
-    return found.length === 1 ? found[0] : null;
+// Both staging and sending use the actual editor that received this caption.
+function findSendButton(editor, preview) {
+  if (!editor?.isConnected || !isSendElementVisible(editor)) return null;
+  const activeDialog = editor.closest('[role="dialog"], [aria-modal="true"], dialog');
+  const footer = editor.closest("#main footer");
+  let scope = footer;
+  if (preview) {
+    if (activeDialog && (!footer || footer.contains(activeDialog))) {
+      scope = activeDialog;
+    } else {
+      const boundary = footer || editor.closest("#main, #app") || document.body;
+      scope = editor.parentElement;
+      if (!scope) return null;
+      if (scope === boundary) {
+        if (!footer || hasSeparateVisibleFooterComposer(footer, editor) ||
+            !editor.matches('[aria-label*="caption" i],[aria-placeholder*="caption" i],[data-placeholder*="caption" i],[placeholder*="caption" i]')) return null;
+      }
+      // Stay inside the preview even if it was mounted inside the chat footer.
+      while (scope !== boundary && scope.parentElement && scope.parentElement !== boundary &&
+             !hasSeparateVisibleFooterComposer(scope.parentElement, editor)) {
+        scope = scope.parentElement;
+      }
+    }
   }
-  while (node && node !== document.body && node !== document.documentElement) {
-    const found = collectSendControlsInScope(node, opts);
-    if (found.length === 1) return found[0];
-    if (found.length > 1) return null;
-    if (activeDialog && node === activeDialog) break;
-    node = node.parentElement;
-  }
-  return null;
-}
-
-function findMediaPreviewAnchor() {
-  const capBox = findMediaCaptionBox();
-  if (capBox) return capBox;
-
-  const tool = Array.from(
-    document.querySelectorAll('[aria-label*="Add file" i], [data-icon*="hd" i], [aria-label*="HD" i]')
-  ).find((el) => !el.closest("#side, .message-out, .message-in") && isSendElementVisible(el));
-  if (tool) return tool;
-
-  const largeBlobImg = Array.from(document.querySelectorAll('img[src^="blob:"]')).find((img) => {
-    if (img.closest("#side, .message-out, .message-in") || !isSendElementVisible(img)) return false;
-    const r = img.getBoundingClientRect();
-    return r.width > 90 && r.height > 60;
-  });
-  return largeBlobImg || null;
-}
-
-function findAnySendButton({ preferOutsideFooter = false } = {}) {
-  if (preferOutsideFooter) {
-    const anchor = findMediaPreviewAnchor();
-    if (!anchor) return null;
-    return findScopedSendButtonFromAnchor(anchor);
-  }
-
-  const mainFooter = document.querySelector("#main footer");
-  if (mainFooter) {
-    const footerFound = collectSendControlsInScope(mainFooter, {
-      activeDialog: mainFooter.closest('[role="dialog"], [aria-modal="true"]'),
-    });
-    if (footerFound.length === 1) return footerFound[0];
-    if (footerFound.length > 1) return null;
-  }
-
-  const mainEl = document.querySelector("#main");
-  if (mainEl) {
-    const mainFound = collectSendControlsInScope(mainEl, {
-      activeDialog: mainEl.closest('[role="dialog"], [aria-modal="true"]'),
-    });
-    if (mainFound.length === 1) return mainFound[0];
-  }
-  return null;
+  if (!scope || (preview && hasSeparateVisibleFooterComposer(scope, editor))) return null;
+  const controls = collectSendControlsInScope(scope, {
+    activeDialog, excludedFooter:footer ? null : document.querySelector("#main footer"),
+    excludedMain:editor.closest("#main") ? null : document.querySelector("#main"),
+  }).filter(btn => !btn.contains(editor) && !editor.contains(btn));
+  return controls.length === 1 ? controls[0] : null;
 }
 
 function findMediaCaptionBox() {
@@ -1773,17 +1733,30 @@ function checkAndArmClickSendDebounce(chatTitle, message, alertId) {
   return { blocked: false };
 }
 
-async function sendAndVerify(chat, message, signature, count, request, timings, start, stage = null) {
+async function sendAndVerify(chat, message, signature, count, request, timings, start, editor, stage = null) {
   const preview = count > 0;
-  const button = findAnySendButton({ preferOutsideFooter: preview });
-  const editor = preview ? findMediaCaptionBox() : findFooterComposer();
-  if (!chat || !titleMatches(getActiveChatTitle(), chat) || !button ||
-      !editor || (stage && stage.editor !== editor) || preview !== isMediaPreviewOpen() ||
+  const currentEditor = preview ? findMediaCaptionBox : findFooterComposer;
+  // Only wait for readiness. Never repeat a click, or use Enter as a fallback.
+  if (editor && currentEditor() === editor && !findSendButton(editor, preview)) {
+    const video = stage?.hasVideo || request.images?.some(url => /^data:video\//i.test(url));
+    await waitForFn(() => currentEditor() !== editor || findSendButton(editor, preview),
+      preview ? (video ? 12000 : 8000) : 2500);
+  }
+  if (!chat || !titleMatches(getActiveChatTitle(), chat) ||
+      !editor || currentEditor() !== editor || preview !== isMediaPreviewOpen() ||
       !draftMatches(editor,message)) {
     return {ok:false, error:"WhatsApp chat or draft changed. Check the group and prepare the message again."};
   }
+  const button = findSendButton(editor, preview);
+  if (!button) {
+    return {ok:false, error:preview
+      ? "Could not identify a single enabled Send button for this media preview. Nothing was clicked. Check the draft in WhatsApp."
+      : "Could not identify a single enabled Send button in the chat. Nothing was clicked."};
+  }
   const duplicate = checkAndRecordOutgoingGuard(chat, message, signature, request);
   if (duplicate.blocked) return {ok:false, duplicateBlocked:true, error:duplicate.reason};
+  if (typeof window.fleetWaReceipt !== "function") return {ok:false,error:"Reload WhatsApp Web to enable send verification."};
+  const receipt = window.fleetWaReceipt(message, count);
   const click = checkAndArmClickSendDebounce(chat, message, request.alert_id);
   if (click.blocked) return {ok:false, duplicateBlocked:true, error:click.reason};
   if (stage) {
@@ -1794,26 +1767,20 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   commitOutgoingGuardRecord(chat, message, signature, request, false);
   try {
     button.click();
-    commitOutgoingGuardRecord(chat, message, signature, request, true);
-    return {
-      ok: true,
-      verified: true,
-      dispatched: true,
-      receipt_skipped: true,
-      sent_with_media: count,
-      resolved_title: chat,
-      timings: { ...timings, totalMs: Date.now() - start },
-    };
+    const result = await waitForFn(() => {
+      const current = getActiveChatTitle();
+      if (current && !titleMatches(current, chat)) return "changed";
+      return current && receipt() ? "sent" : null;
+    }, preview ? 18000 : 10000);
+    if (result === "sent") {
+      commitOutgoingGuardRecord(chat, message, signature, request, true);
+      return {ok:true, verified:true, sent_with_media:count, resolved_title:chat,
+        timings:{...timings,totalMs:Date.now()-start}};
+    }
   } catch {
-    // Once a click was attempted, no further click or Enter is safe.
-    return {
-      ok: false,
-      sendAttempted: true,
-      resolved_title: chat,
-      timings: { ...timings, totalMs: Date.now() - start },
-      error: "Failed dispatching WhatsApp Send click — check the WhatsApp group before retrying.",
-    };
+    // Once a click was dispatched, no further click or Enter is safe.
   }
+  return {ok:false, sendAttempted:true, resolved_title:chat, error:"No matching sent check mark was confirmed. Check the WhatsApp group before retrying."};
 }
 
 async function execSend(payload) {
@@ -1941,9 +1908,9 @@ async function execSend(payload) {
       }
 
       if (action === "stage") {
-        const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 3500 : 800);
+        const sendMediaBtn = await waitForFn(() => findSendButton(capBox, true), hasVideo ? 3500 : 800);
         const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: effSig, editor: capBox, count: images.length, consumed: false, at: Date.now() };
+        window.__waLastStage = { id: stageId, chat: titleAfter, msg: message || "", mediaSig: effSig, editor: capBox, count: images.length, hasVideo, consumed: false, at: Date.now() };
         timings.totalMs = Date.now() - tStart;
         return (finalRes = {
           ok: true,
@@ -1956,16 +1923,7 @@ async function execSend(payload) {
         });
       }
 
-      const sendMediaBtn = await waitForFn(() => findAnySendButton({ preferOutsideFooter: true }), hasVideo ? 12000 : 4500);
-
-      if (!sendMediaBtn) {
-        return {
-          ok: false,
-          error: "WhatsApp media preview Send button did not appear",
-          ui_report: analyseWhatsAppUI(),
-        };
-      }
-      return (finalRes = await sendAndVerify(titleAfter, message, effSig, images.length, payload, timings, tStart));
+      return (finalRes = await sendAndVerify(titleAfter, message, effSig, images.length, payload, timings, tStart, capBox));
     }
 
     // Text-only message: paste ONCE into #main footer composer
@@ -1986,7 +1944,7 @@ async function execSend(payload) {
 
     const titleAfter = resolvedTitle || getActiveChatTitle();
     if (code && titleAfter) saveInviteTitle(code, titleAfter);
-    const sendBtn = findAnySendButton({ preferOutsideFooter: false });
+    const sendBtn = findSendButton(msgBox, false);
 
     if (action === "stage") {
       const stageId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2003,8 +1961,7 @@ async function execSend(payload) {
       });
     }
 
-    if (!sendBtn) await waitForFn(() => findAnySendButton(), 2500);
-    return (finalRes = await sendAndVerify(titleAfter, message, "", 0, payload, timings, tStart));
+    return (finalRes = await sendAndVerify(titleAfter, message, "", 0, payload, timings, tStart, msgBox));
   } catch (err) {
     timings.totalMs = Date.now() - tStart;
     return {
@@ -2054,7 +2011,7 @@ async function confirmStagedSend(opts = {}) {
       return {ok:false,error:"The WhatsApp draft changed or expired. Check the group and prepare it again."};
     }
     return (finalRes = await sendAndVerify(lastStage.chat, lastStage.msg, lastStage.mediaSig,
-      lastStage.count, opts, timings, tStart, lastStage));
+      lastStage.count, opts, timings, tStart, lastStage.editor, lastStage));
   } catch (err) {
     return {
       ok: false,

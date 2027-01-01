@@ -430,7 +430,7 @@ function checkWaSentDuplicate(payload, { skipInFlightCheck = false } = {}) {
   const action = payload?.action || "send";
   const now = Date.now();
   const keys = getWaLedgerKeys(payload);
-  for (const key of [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys]) {
+  for (const key of [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys, ...keys.mediaKeys]) {
     const prior = waPending.get(key);
     if (!prior || now - prior.at >= WA_LEDGER_MAX_AGE_MS) continue;
     if (payload.retry_of && prior.id === payload.retry_of && prior.id !== keys.requestId &&
@@ -504,7 +504,7 @@ async function recordWaSentLedger(payload, res) {
 async function dispatchToWaTab(tabId, type, payload) {
   const staging = payload.action === "stage";
   const keys = getWaLedgerKeys(payload);
-  const slots = staging ? [] : [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys];
+  const slots = staging ? [] : [...keys.summaryKeys, ...keys.alertKeys, ...keys.vehKeys, ...keys.fpKeys, ...keys.mediaKeys];
   const prior = new Map(slots.map(key => [key,waPending.get(key)]));
   const record = {id:keys.requestId,at:Date.now(),inflight:true};
   if (!staging) {
@@ -518,7 +518,7 @@ async function dispatchToWaTab(tabId, type, payload) {
   const res = await sendTabMessage(tabId,{type,payload}).catch(() => null);
   const lost = !res || res._commError || typeof res.ok !== "boolean";
   if (staging) return lost ? {ok:false,error:"The WhatsApp preview was not confirmed. Check the draft."} : res;
-  if (lost || (res.ok && res.verified !== true) || (!res.ok && res.sendAttempted)) {
+  if (lost || (res.ok && (res.verified !== true || res.receipt_skipped)) || (!res.ok && res.sendAttempted)) {
     record.inflight = false;
     await persistWaSentLedger().catch(() => {});
     return {ok:false,sendAttempted:true,request_id:keys.requestId,
@@ -750,6 +750,7 @@ async function runBridgeLoop() {
                 expected_title: task.expected_title || "",
                 client: task.client || "",
                 alert_id: task.alert_id || null,
+                vehicle_number: task.vehicle_number, alert_type: task.alert_type, kind: task.kind,
                 stage_id: task.stage_id || "",
                 media_sig: task.media_sig || "",
                 request_id: task.request_id || task.id || "",

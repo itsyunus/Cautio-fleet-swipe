@@ -796,7 +796,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         ]);
         lastRes = vRes;
         if (!vRes?.ok) {
-          return { ok: collected.length > 0, items: collected, lastRes };
+          return { ok: !vRes?.signingFailed && collected.length > 0, items: collected, lastRes };
         }
         const payload = vRes.data?.data || {};
         const items = payload.items || [];
@@ -816,7 +816,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     ]);
 
     let vehFetch = await fetchLinkedVehicles(0, vehPage1Res);
-    if (!vehFetch.ok) {
+    if (!vehFetch.ok && !vehFetch.lastRes?.signingFailed) {
       const vehRetry = await fetchLinkedVehicles(1);
       if (vehRetry.ok) vehFetch = vehRetry;
     }
@@ -895,6 +895,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       }));
       const detResults = detailCalls.length ? await helpers.cautioBatch(detailCalls) : [];
 
+      const signingFailure = detResults.find(r => r?.signingFailed);
+      if (signingFailure) return {ok:false,error:signingFailure.error};
       const failedIdxs = [];
       for (let i = 0; i < detResults.length; i++) {
         if (!detResults[i]?.ok) failedIdxs.push(i);
@@ -907,6 +909,8 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
             : detailCalls[idx]
         ));
         const retryResults = await helpers.cautioBatch(retryCalls);
+        const retryFailure = retryResults.find(r => r?.signingFailed);
+        if (retryFailure) return {ok:false,error:retryFailure.error};
         failedIdxs.forEach((origIdx, rIdx) => {
           if (retryResults[rIdx]?.ok) detResults[origIdx] = retryResults[rIdx];
         });
@@ -977,7 +981,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     if (endT) params.end_time = endT;
     const alertPath = `/v2/organisations/${cleanId}/alerts/${alertId}`;
     let [r] = await helpers.cautioBatch([{ method: "GET", path: alertPath, params }]);
-    if (!r?.ok && Object.keys(params).length) {
+    if (!r?.ok && !r?.signingFailed && Object.keys(params).length) {
       [r] = await helpers.cautioBatch([{ method: "GET", path: alertPath, params: {} }]);
     }
     if (!r?.ok) return { ok: false, error: r?.error || `HTTP ${r?.status || 500}` };
@@ -1124,6 +1128,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
       expected_title: body?.expected_title || "",
       client: clientName,
       alert_id: body?.alert_id || null,
+      vehicle_number: body?.vehicle_number, alert_type: body?.alert_type, kind: body?.kind,
       stage_id: body?.stage_id || "",
       media_sig: body?.media_sig || String((body?.images || [])[0] || ""),
       request_id: body?.request_id || "", retry_of:body?.retry_of || "", summary_id:body?.summary_id || "",
@@ -1132,7 +1137,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     });
     if (!res?.ok) return res || { ok: false, error: "WhatsApp Chrome Bridge send failed" };
     if (action !== "stage") {
-      if (!res.verified) return {ok:false,sendAttempted:true,error:"WhatsApp did not verify the post."};
+      if (res.verified !== true || res.receipt_skipped) return {ok:false,sendAttempted:true,error:"WhatsApp did not verify the post."};
       await appendOutbox({
         summary_id:body?.summary_id, wa_scope:body?.wa_scope, request_id:body?.request_id,
         kind: body?.kind || "whatsapp_alert",
@@ -1182,12 +1187,13 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           group_link: groupLink,
           client: clientName,
           alert_id: item?.alert_id || null,
+          vehicle_number: item?.vehicle_number, alert_type: item?.alert_type, kind: item?.kind,
           media_sig: item?.media_sig || String((item?.images || [])[0] || ""),
           request_id: item?.request_id || item?.id || "", retry_of:item?.retry_of || "", summary_id:item?.summary_id || "",
           message: item?.message || "",
           images: dataUrls,
         });
-        if (r?.ok && !r.verified) return {ok:false,sendAttempted:true,results,error:"WhatsApp did not verify the post."};
+        if (r?.ok && (r.verified !== true || r.receipt_skipped)) return {ok:false,sendAttempted:true,results,error:"WhatsApp did not verify the post."};
         results.push({ id: item?.id, ...r });
         if (!r?.ok) return { ok: false, error: r?.error || "Queued WA send failed", results };
         await appendOutbox({

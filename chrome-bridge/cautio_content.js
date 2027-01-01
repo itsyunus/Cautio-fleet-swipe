@@ -84,6 +84,47 @@ if (!window.__cautioContentInstalled) {
     return { connected: true, state: "connected", url: window.location.href };
   }
 
+  // Only the read-only proof request may be retried here. Never replay the
+  // underlying operation when signing stalls, or reuse a proof across requests.
+  async function requestProofs(requests) {
+    const failure = (status, error) => ({ok:false, signingFailed:true, status, error});
+    const expired = () => {
+      _authSessionCache = { checkedAt:0, connected:false, state:"login_needed" };
+      return failure(401, "Cautio AI session expired. Sign in again on ind-1.cautio.ai.");
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const timeout = attempt === 0 ? 15000 : 25000;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        const res = await fetch("/api/auth/dpop-proof", {
+          method:"POST", cache:"no-store", signal:controller.signal,
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({requests}),
+        });
+        if (res.status === 401 || res.status === 403) return expired();
+        if (!res.ok) {
+          if (attempt === 0 && [408,502,503,504].includes(res.status)) continue;
+          return failure(res.status, "Cautio DPoP signing failed (HTTP " + res.status + "). Retry after checking Cautio.");
+        }
+        // The timeout also covers receiving the body after headers arrive.
+        const data = await res.json();
+        if (!data?.accessToken) return expired();
+        if (!Array.isArray(data.proofs) || data.proofs.length !== requests.length || data.proofs.some(p => !p)) {
+          return failure(502, "Cautio returned incomplete DPoP proofs. Reload Cautio and retry.");
+        }
+        return {ok:true, accessToken:data.accessToken, proofs:data.proofs};
+      } catch (err) {
+        const timedOut = controller.signal.aborted || err.name === "AbortError";
+        if (attempt === 0 && (timedOut || err.name === "TypeError")) continue;
+        return failure(0, (timedOut ? "Cautio DPoP signing timed out twice." : "Cautio DPoP signing is unavailable.") +
+          " Refresh ind-1.cautio.ai, check your session, then retry the client.");
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   async function execCautioBatch(calls) {
     if (!isCautioLoggedIn()) {
       return calls.map(() => ({ ok: false, status: 401, error: "Cautio AI login required — log into ind-1.cautio.ai tab." }));
@@ -112,53 +153,20 @@ if (!window.__cautioContentInstalled) {
     const results = [];
     for (let offset = 0; offset < prepared.length; offset += 15) {
       const chunk = prepared.slice(offset, offset + 15);
-      let pr;
-      try {
-        pr = await fetchWithTimeout("/api/auth/dpop-proof", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requests: chunk.map((x) => ({ method: x.method, url: x.htuUrl })) }),
-        }, 15000);
-      } catch (err) {
-        const errText = err?.name === "AbortError" ? "DPoP auth signing timed out" : (err?.message || String(err));
-        chunk.forEach(() => results.push({ ok: false, status: 0, error: errText }));
-        continue;
+      const signed = await requestProofs(chunk.map(x => ({method:x.method, url:x.htuUrl})));
+      if (!signed.ok) {
+        // Preserve the result indices without starting more batches on a stalled session.
+        for (let i = offset; i < prepared.length; i++) results.push({...signed});
+        break;
       }
-      if (!pr.ok) {
-        if (pr.status === 401 || pr.status === 403) _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
-        chunk.forEach(() => results.push({
-          ok: false,
-          status: pr.status,
-          error: (pr.status === 401 || pr.status === 403)
-            ? "Cautio AI session expired — reload & sign into ind-1.cautio.ai tab."
-            : `DPoP proof failed: HTTP ${pr.status}`,
-        }));
-        continue;
-      }
-      const pj = await pr.json().catch(() => null);
-      const accessToken = pj?.accessToken;
-      const proofs = pj?.proofs || [];
-      if (!accessToken || !proofs.length) {
-        _authSessionCache = { checkedAt: 0, connected: false, state: "login_needed" };
-        chunk.forEach(() => results.push({ ok: false, status: 401, error: "Cautio AI session expired — reload & sign into ind-1.cautio.ai tab." }));
-        continue;
-      }
-
-      const execItem = async (item, initialToken = null, initialProof = null) => {
+      const {accessToken, proofs} = signed;
+      const execItem = async (item, tok, prf) => {
         try {
-          let tok = initialToken;
-          let prf = initialProof;
           if (!tok || !prf) {
-            const rp = await fetchWithTimeout("/api/auth/dpop-proof", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl }] }),
-            }, 15000);
-            if (!rp.ok) return { ok: false, status: rp.status, data: null, error: `DPoP proof failed: HTTP ${rp.status}` };
-            const jp = await rp.json().catch(() => null);
-            tok = jp?.accessToken;
-            prf = jp?.proofs?.[0];
-            if (!tok || !prf) return { ok: false, status: 401, data: null, error: "Cautio AI session expired" };
+            const fresh = await requestProofs([{method:item.method, url:item.htuUrl}]);
+            if (!fresh.ok) return fresh;
+            tok = fresh.accessToken;
+            prf = fresh.proofs[0];
           }
           const headers = {
             Authorization: "DPoP " + tok,
@@ -176,24 +184,16 @@ if (!window.__cautioContentInstalled) {
           if (resp.status === 401) {
             const dpopNonce = resp.headers.get("dpop-nonce");
             if (dpopNonce) {
-              const r2 = await fetchWithTimeout("/api/auth/dpop-proof", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ requests: [{ method: item.method, url: item.htuUrl, nonce: dpopNonce }] }),
-              }, 15000);
-              if (r2.ok) {
-                const j2 = await r2.json().catch(() => null);
-                if (j2?.accessToken && j2?.proofs?.[0]) {
-                  headers.Authorization = "DPoP " + j2.accessToken;
-                  headers.DPoP = j2.proofs[0];
-                  resp = await fetchWithTimeout(item.fullUrl, {
-                    method: item.method,
-                    cache: "no-store",
-                    headers,
-                    body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
-                  }, 25000);
-                }
-              }
+              const fresh = await requestProofs([{method:item.method, url:item.htuUrl, nonce:dpopNonce}]);
+              if (!fresh.ok) return fresh;
+              headers.Authorization = "DPoP " + fresh.accessToken;
+              headers.DPoP = fresh.proofs[0];
+              resp = await fetchWithTimeout(item.fullUrl, {
+                method: item.method,
+                cache: "no-store",
+                headers,
+                body: item.body !== undefined && item.body !== null ? JSON.stringify(item.body) : undefined,
+              }, 25000);
             }
           }
           if (resp.status === 401) {
@@ -231,7 +231,7 @@ if (!window.__cautioContentInstalled) {
       const chunkRes = await Promise.all(
         chunk.map(async (item, idx) => {
           let r = await execItem(item, accessToken, proofs[idx]);
-          if (!r.ok && !item.htuUrl.endsWith("/snapshot") && (r.status === 0 || r.status === 429 || r.status >= 500)) {
+          if (!r.ok && !r.signingFailed && item.method === "GET" && !item.htuUrl.endsWith("/snapshot") && (r.status === 0 || r.status === 429 || r.status >= 500)) {
             await sleep(300);
             r = await execItem(item);
           }

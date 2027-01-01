@@ -434,6 +434,37 @@ class SnapshotTests(unittest.TestCase):
             with Image.open(path / "view.png") as image:
                 check_compact(image)
 
+    def test_signer_failure_recovery_and_no_blind_write_replay(self):
+        self.install_bridge()
+        result = self.page.evaluate("""async () => {
+            const timer = window.setTimeout;
+            window.setTimeout = (fn, ms) => timer(fn, ms >= 15000 ? 15 : ms);
+            const run = async (mode, count=1) => {
+                let proofs=0, writes=0;
+                window.fetch = async (url, opts) => {
+                    if (String(url).includes('dpop-proof')) {
+                        proofs++;
+                        if (mode === 'expired') return new Response('', {status:401});
+                        if (mode === 'down' || (mode === 'slow' && proofs === 1)) {
+                            return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(opts.signal.reason)));
+                        }
+                        if (mode === 'busy' && proofs===1) return new Response('',{status:503});
+                        return Response.json({accessToken:'test', proofs:['test']});
+                    }
+                    writes++;
+                    if (mode === 'write-timeout') throw new DOMException('timeout','AbortError');
+                    return Response.json({ok:true});
+                };
+                const calls=Array.from({length:count},()=>({method:'POST',path:'/test'}));
+                const {results}=await send('CAUTIO_API_BATCH',{calls});
+                return [proofs,writes,results.length,results[0].ok,results[0].status,!!results[0].signingFailed];
+            };
+            return [await run('slow'),await run('busy'),await run('expired'),await run('down',31),await run('write-timeout')];
+        }""")
+        self.assertEqual(result, [[2,1,1,True,200,False], [2,1,1,True,200,False],
+                                  [1,0,1,False,401,True], [2,0,31,False,0,True],
+                                  [1,1,1,False,0,False]])
+
     def test_binary_snapshot_response(self):
         self.install_bridge()
         self.page.evaluate("""() => {

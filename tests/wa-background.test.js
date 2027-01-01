@@ -86,3 +86,18 @@ test("if the worker cannot persist an attempt, nothing is handed to WhatsApp",as
   assert.match(result.error,/storage/);
   assert.equal(calls,0);
 });
+
+test("a click-only response holds the alert, vehicle and same attachment across restarts",async()=>{
+  const storage={};
+  let clicks=0;
+  const tab=async()=>{clicks++;return {ok:true,verified:true,receipt_skipped:true};};
+  const message={...report,summary_id:"",vehicle_number:"AB-01",alert_type:"speed",alert_id:"A",images:["image-1"]};
+  const result=await startWorker(storage,tab)(message);
+  assert.equal(result.ok,false);
+  assert.equal(result.sendAttempted,true);
+  const restarted=startWorker(storage,tab);
+  const changed={...message,alert_id:"B",request_id:"second",message:"New caption"};
+  assert.equal((await restarted({...changed,images:["other"]})).sendAttempted,true);
+  assert.equal((await restarted({...changed,vehicle_number:"AB-02"})).sendAttempted,true);
+  assert.equal(clicks,1);
+});

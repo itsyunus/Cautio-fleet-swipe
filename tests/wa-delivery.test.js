@@ -135,6 +135,86 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
   assert.deepEqual(attached,[5,true,1,6]);
 });
 
+test("media Send stays with the current caption across WhatsApp preview layouts",async t=>{
+  const page=await fixture(t,`<div id="pane-side"></div><div id="main">
+    <header><span title="Test fleet">Test fleet</span></header>
+    <div id="messages"></div>
+    <footer><div contenteditable="true" role="textbox" style="height:28px"></div>
+    <button aria-label="Send" id="draft">Send draft</button></footer></div>`);
+  await page.evaluate(()=>{window.__waRuntimeListenerInstalled=true;});
+  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
+  await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
+    .replace("function waitForFn(fn, timeoutMs = 8000) {",
+      "function waitForFn(fn, timeoutMs = 8000) { timeoutMs=Math.min(timeoutMs,350);")});
+  const results=await page.evaluate(async()=>{
+    const footer=document.querySelector("footer");
+    let wrongClicks=0, clicks=0;
+    document.querySelector("#draft").onclick=()=>wrongClicks++;
+    const photo="data:image/png;base64,iVBORw0KGgo=";
+    const layouts=[
+      ['<button aria-label="Send"><span data-icon="send">➤</span></button>',"footer"],
+      ['<div aria-label="Send"><button><span data-icon="send">➤</span></button></div>',"wrapper"],
+      ['<div role="button" tabindex="0"><span aria-hidden="true" data-icon="wds-ic-send-filled-refreshed">➤</span></div>',"icon"],
+      ['<button title="Send (Enter)" disabled>➤</button>',"delayed"],
+      ['<div tabindex="0"><svg width="20" height="20"><title>Send</title></svg></div>',"svg"],
+      ['<div role="button" aria-label="Send (1)">➤</div>',"staged"],
+      ['<button data-testid="media-send-button">➤</button>',"second-dialog"],
+      ['<button aria-label="Send">➤</button><button aria-label="Send">➤</button>',"ambiguous"],
+      ['<button aria-label="Send" disabled>➤</button>',"disabled"],
+      ['<button aria-label="Send payment" data-icon="send-payment">➤</button>',"unrelated"],
+      ['<button aria-label="Send" style="visibility:hidden">➤</button>',"hidden"],
+      ['<button aria-label="Send">➤</button>',"no-receipt"],
+    ];
+    const outcomes=[];
+    for (const [markup,kind] of layouts) {
+      const id="preview-"+kind;
+      const message="Photo for "+kind;
+      const preview=document.createElement("section");
+      preview.setAttribute("role","dialog");
+      preview.innerHTML='<div aria-label="Add a caption" role="textbox" contenteditable="true" style="height:30px"></div>'+markup;
+      const other=document.createElement("div");
+      other.setAttribute("role","dialog");
+      other.innerHTML='<button aria-label="Send">Unrelated</button>';
+      other.onclick=()=>wrongClicks++;
+      footer.querySelector("[contenteditable]").addEventListener("paste",event=>{
+        event.preventDefault();
+        (kind==="footer" ? footer : document.body).append(preview);
+        if (kind==="second-dialog") document.body.append(other);
+        if (kind==="delayed") setTimeout(()=>{preview.querySelector("button").disabled=false;},120);
+      },{once:true});
+      preview.onclick=e=>{
+        if (!e.target.closest('button,[role=button],[tabindex="0"]')) return;
+        clicks++;
+        if (kind!=="no-receipt") {
+          const row=document.createElement("div");
+          row.className="message-out";
+          row.dataset.id=id;
+          row.innerHTML='<span class="selectable-text"></span><img><span data-icon="msg-check"></span>';
+          row.firstChild.textContent=preview.firstChild.innerText;
+          document.querySelector("#messages").append(row);
+        }
+        preview.remove();
+      };
+      const before=clicks;
+      const payload={request_id:id,message,group_name:"Test fleet",images:[photo],media_sig:id,
+        skip_group_open:true,alert_id:id,action:kind==="staged"?"stage":"send"};
+      let res=await __waApi.execSend(payload);
+      if (kind==="staged" && res.staged && res.send_button_found && clicks===before) {
+        res=await __waApi.confirmStagedSend({...payload,action:"confirm",stage_id:res.stage_id,request_id:id+"-confirm"});
+      }
+      outcomes.push([kind,clicks-before,!!res.verified,!!res.sendAttempted,res.error]);
+      preview.remove();
+      other.remove();
+    }
+    return {outcomes,wrongClicks};
+  });
+  assert.equal(results.wrongClicks,0);
+  for (const [kind,clicks,verified,attempted,error] of results.outcomes) {
+    const blocked=["ambiguous","disabled","unrelated","hidden"].includes(kind);
+    assert.deepEqual([clicks,verified,attempted],[blocked?0:1,!blocked && kind!=="no-receipt",kind==="no-receipt"],kind+": "+error);
+  }
+});
+
 async function appFixture(t) {
   const html=source("web/index.html").replace(/<script[\s\S]*?<\/script>/g,"");
   const page=await fixture(t,html);
@@ -257,6 +337,24 @@ test("a pre-send failure, manual copy and a dry run cannot become confirmed live
     state.settings.dry_run=false;
     return [status,staged,completed,waGuard.status().sent];
   }),["failed",true,1,0]);
+});
+
+test("a skipped receipt never shows the success animation or advances CRM",async t=>{
+  const page=await appFixture(t);
+  await page.addScriptTag({content:source("web/liquid-glass.js")});
+  const stateAfter=await page.evaluate(async()=>{
+    const rocket=$("lg-wa-rocket");
+    dispatchWhatsAppPost=async()=>{
+      await new Promise(resolve=>setTimeout(resolve,10));
+      window.launchState=rocket.dataset.state;
+      return {ok:true,verified:true,receipt_skipped:true};
+    };
+    await run(postData);
+    openCrmReviewModal();
+    await submitCrmSave();
+    return [window.launchState,rocket.dataset.state,waGuard.status().issue?.status,crmWrites,completed];
+  });
+  assert.deepEqual(stateAfter,["launching","idle","unknown",0,0]);
 });
 
 test("an unavailable draft blocks CRM until retried or explicitly skipped",async t=>{

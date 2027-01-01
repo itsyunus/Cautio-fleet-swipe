@@ -57,6 +57,7 @@ class WhatsAppDeliveryTests(unittest.TestCase):
 
     def test_ambiguous_bridge_responses_never_count_as_sent(self):
         for i, response in enumerate((None, {"ok": True}, {"ok": True, "verified": False},
+                                      {"ok": True, "verified": True, "receipt_skipped": True},
                                       {"ok": False, "error": "Chrome whatsapp bridge timed out"},
                                       {"ok": False, "error": "Empty bridge reply"})):
             with self.subTest(response=response):

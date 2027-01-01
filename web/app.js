@@ -320,7 +320,7 @@ function withApiBase(url) {
 }
 
 // ---- CHROME EXTENSION BRIDGE ----
-const REQUIRED_BRIDGE_VERSION = "1.8.24";
+const REQUIRED_BRIDGE_VERSION = "1.8.30";
 function compareSemver(a, b) {
   const pa = String(a || "0").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b || "0").split(".").map((n) => parseInt(n, 10) || 0);
@@ -656,7 +656,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, vehicle_number = 
     if (action === "stage") {
       return { ok: true, staged: true, ...res };
     }
-    if (res.verified !== true) throw Object.assign(Error("Check WhatsApp. No send receipt returned."),{sendAttempted:true});
+    if (res.verified !== true || res.receipt_skipped) throw Object.assign(Error("Check WhatsApp. No send receipt returned."),{sendAttempted:true});
     api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
@@ -679,7 +679,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, vehicle_number = 
     method: "POST",
     body: JSON.stringify({
       client,
-      alert_id,
+      alert_id, vehicle_number, alert_type,
       stage_id,
       media_sig: effMediaSig,
       request_id: reqId, retry_of, summary_id, wa_scope:waScope, expected_dry_run:dry_run,
