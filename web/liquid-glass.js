@@ -209,10 +209,33 @@
       if (menuBtn.getAttribute("aria-expanded") === "true") syncMenuGlass();
     }, { passive: true });
 
-    topbar.addEventListener("pointerenter", () => { topbar.dataset.lgExpanded = "true"; });
-    topbar.addEventListener("pointerleave", () => {
-      if (menuBtn.getAttribute("aria-expanded") !== "true") topbar.dataset.lgExpanded = "false";
+    let collapseTimer = 0;
+    const setExpanded = (next) => {
+      clearTimeout(collapseTimer);
+      topbar.dataset.lgExpanded = next ? "true" : "false";
+    };
+    const scheduleCollapse = (delay = 360) => {
+      clearTimeout(collapseTimer);
+      collapseTimer = setTimeout(() => {
+        if (menuBtn.getAttribute("aria-expanded") === "true") return;
+        if (topbar.matches(":hover") || topbar.matches(":focus-within")) return;
+        topbar.dataset.lgExpanded = "false";
+      }, delay);
+    };
+
+    topbar.addEventListener("pointerenter", () => setExpanded(true));
+    topbar.addEventListener("pointerleave", () => scheduleCollapse(360));
+    topbar.addEventListener("focusin", () => setExpanded(true));
+    topbar.addEventListener("focusout", (e) => {
+      if (topbar.contains(e.relatedTarget)) return;
+      scheduleCollapse(280);
     });
+    document.addEventListener("pointermove", (e) => {
+      if (e.clientY <= 12) setExpanded(true);
+      else if (topbar.dataset.lgExpanded === "true" && e.clientY > 90 && !topbar.matches(":hover") && menuBtn.getAttribute("aria-expanded") !== "true") {
+        scheduleCollapse(360);
+      }
+    }, { passive: true });
 
     syncMenuGlass();
   }
