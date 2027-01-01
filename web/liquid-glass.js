@@ -337,6 +337,59 @@
     stage.appendChild(toAlerts);
   }
 
+  // Automatically pick the best (cols × rows) grid inside #snapshot-grid so all cameras
+  // fill the right-hand section cleanly without empty bottom gaps or unneeded scrolling.
+  function installAutoFitSnapshotGrid() {
+    const grid = document.getElementById("snapshot-grid");
+    if (!grid) return;
+
+    const fit = () => {
+      const n = grid.querySelectorAll(":scope > .snap-card").length;
+      if (n === 0 || window.innerWidth <= 960) {
+        delete grid.dataset.lgFit;
+        grid.style.removeProperty("--lg-snap-cols");
+        grid.style.removeProperty("--lg-snap-rows");
+        return;
+      }
+      const W = grid.clientWidth;
+      const H = grid.clientHeight;
+      if (W < 100 || H < 60) return;
+
+      const gap = 8;
+      const targetAspect = 16 / 9;
+      let best = null;
+      for (let cols = 1; cols <= Math.min(n, 6); cols++) {
+        const rows = Math.ceil(n / cols);
+        const tileW = (W - gap * (cols - 1)) / cols;
+        const tileH = (H - gap * (rows - 1)) / rows;
+        if (tileW < 118 || tileH < 66) continue;
+        const fitW = Math.min(tileW, tileH * targetAspect);
+        const fitH = fitW / targetAspect;
+        const emptyPenalty = 1 - 0.04 * ((cols * rows - n) / cols);
+        const score = fitW * fitH * emptyPenalty;
+        if (!best || score > best.score) best = { cols, rows, score };
+      }
+
+      if (best) {
+        grid.dataset.lgFit = "auto";
+        grid.style.setProperty("--lg-snap-cols", String(best.cols));
+        grid.style.setProperty("--lg-snap-rows", String(best.rows));
+      } else {
+        const cols = Math.max(2, Math.min(6, Math.floor((W + gap) / 148)));
+        grid.dataset.lgFit = "scroll";
+        grid.style.setProperty("--lg-snap-cols", String(cols));
+        grid.style.removeProperty("--lg-snap-rows");
+      }
+    };
+
+    new MutationObserver(() => requestAnimationFrame(fit)).observe(grid, { childList: true });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => requestAnimationFrame(fit)).observe(grid);
+    }
+    window.addEventListener("resize", () => requestAnimationFrame(fit), { passive: true });
+    requestAnimationFrame(fit);
+  }
+
   // Hover-expanding right-edge Filters rail (matches left Live vertical rail).
   function installFilterDismiss() {
     const filters = document.getElementById("alert-types");
@@ -566,6 +619,7 @@
     installMenuGlassAndBarState();
     installSnapshotFilterPlacement();
     installDirectionalNavButtons();
+    installAutoFitSnapshotGrid();
     installFilterDismiss();
     installCollapsibleFleetStrip();
     installWaBadgeAccessibility();

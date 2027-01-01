@@ -1367,16 +1367,16 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   position: absolute !important;
   left: 6px !important;
   bottom: 6px !important;
-  right: 68px !important;
+  right: 62px !important;
   z-index: 2 !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: flex-start !important;
   gap: 1px !important;
   width: fit-content !important;
-  max-width: calc(100% - 74px) !important;
-  padding: 3px 7px !important;
-  border-radius: 8px !important;
+  max-width: calc(100% - 68px) !important;
+  padding: 2px 6px !important;
+  border-radius: 7px !important;
   pointer-events: none !important;
   background: rgba(15, 23, 42, .68) !important;
   -webkit-backdrop-filter: blur(8px) !important;
@@ -1392,22 +1392,22 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   max-width: 100% !important;
 }
 #panel-snapshots .snap-card-body > div:first-child .plate-text {
-  font-size: 11px !important;
+  font-size: 10.5px !important;
   font-weight: 600 !important;
 }
 #panel-snapshots .snap-card-body > div:first-child .muted {
-  font-size: 10px !important;
-  opacity: .82 !important;
+  font-size: 9.5px !important;
+  opacity: .84 !important;
 }
-/* Icon-only Misaligned & Remove pills at bottom-right; pure centered glyphs at rest,
-   expanding cleanly LEFTWARD over sibling on hover (zero edge clipping, zero peeking text!) */
+/* Icon-only Misaligned & Remove pills at bottom-right; mathematically centered SVGs
+   (gap: 0 + absolute inset: 0 mask defeats inherited .btn gap pushing flex text nodes). */
 #panel-snapshots .snap-card-body > div:last-child {
   position: absolute !important;
   right: 6px !important;
   bottom: 6px !important;
   z-index: 3 !important;
   display: block !important;
-  width: 58px !important;
+  width: 56px !important;
   height: 26px !important;
 }
 #panel-snapshots .snap-card-body .btn-misalign,
@@ -1417,6 +1417,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
+  gap: 0 !important;
   height: 26px !important;
   min-height: 26px !important;
   width: 26px !important;
@@ -1425,6 +1426,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   overflow: hidden !important;
   white-space: nowrap !important;
   font-size: 0 !important;
+  line-height: 0 !important;
   font-weight: 600 !important;
   border: 1px solid rgba(255, 255, 255, .26) !important;
   -webkit-backdrop-filter: blur(10px) !important;
@@ -1432,19 +1434,21 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   transition: width 180ms var(--lg-ease), padding 160ms var(--lg-ease), background-color 140ms ease, right 160ms var(--lg-ease) !important;
 }
 #panel-snapshots .snap-card-body .btn-misalign {
-  right: 32px !important;
+  right: 30px !important;
   color: #fde68a !important;
   background: rgba(15, 23, 42, .74) !important;
 }
 #panel-snapshots .snap-card-body .btn-misalign::before {
   content: "";
-  display: block;
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 13px;
   height: 13px;
-  flex: 0 0 13px;
+  pointer-events: none;
   background-color: currentColor;
-  -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19L12 3z'/%3E%3Cpath d='M12 9v5m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
-  mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19L12 3z'/%3E%3Cpath d='M12 9v5m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.2 2.8 19.6h18.4L12 3.2z'/%3E%3Cpath d='M12 9.4v4.4m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.2 2.8 19.6h18.4L12 3.2z'/%3E%3Cpath d='M12 9.4v4.4m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
 }
 #panel-snapshots .snap-card.misaligned .btn-misalign {
   background: rgba(180, 83, 9, .92) !important;
@@ -1457,10 +1461,12 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 }
 #panel-snapshots .snap-card-body .btn-remove-feed::before {
   content: "";
-  display: block;
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 12px;
   height: 12px;
-  flex: 0 0 12px;
+  pointer-events: none;
   background-color: currentColor;
   -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E") center/contain no-repeat;
   mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E") center/contain no-repeat;
@@ -1471,6 +1477,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   max-width: 170px !important;
   padding: 0 10px !important;
   font-size: 11px !important;
+  line-height: 1 !important;
   z-index: 6 !important;
   background: rgba(15, 23, 42, .94) !important;
 }
@@ -1484,6 +1491,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   max-width: 100px !important;
   padding: 0 10px !important;
   font-size: 11px !important;
+  line-height: 1 !important;
   z-index: 6 !important;
   background: rgba(185, 28, 28, .94) !important;
   color: #fff !important;
@@ -1503,18 +1511,23 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 }
 #panel-snapshots #snap-prompt-pills {
   gap: 4px !important;
+  flex-wrap: wrap !important;
 }
 #panel-snapshots #snap-prompt-pills .tmpl-chip {
-  padding: 3px 8px !important;
-  min-height: 26px !important;
-  font-size: 11.5px !important;
+  padding: 2px 7px !important;
+  min-height: 23px !important;
+  font-size: 10.5px !important;
+}
+#panel-snapshots .snapshot-footer .prompt-toolbar {
+  gap: 5px !important;
+  flex-wrap: nowrap !important;
 }
 #panel-snapshots #allclear-message-input {
-  min-height: 58px !important;
-  height: 62px;
-  font-size: 12.5px !important;
-  line-height: 1.38 !important;
-  padding: 6px 10px !important;
+  min-height: 48px !important;
+  height: 50px;
+  font-size: 12px !important;
+  line-height: 1.35 !important;
+  padding: 5px 9px !important;
 }
 #panel-snapshots .snapshot-footer .panel-actions {
   display: flex !important;
@@ -1537,12 +1550,14 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 @media (min-width: 961px) {
   #panel-snapshots:not(.hidden) {
     display: grid !important;
-    grid-template-columns: minmax(0, 1.18fr) minmax(400px, 1fr) !important;
+    grid-template-columns: minmax(0, 1.18fr) minmax(420px, 1fr) !important;
     grid-template-rows: auto auto minmax(0, 1fr) auto !important;
     column-gap: 12px !important;
     row-gap: 8px !important;
     align-items: stretch !important;
-    min-height: calc(100dvh - 150px) !important;
+    height: calc(100dvh - 122px) !important;
+    min-height: 490px !important;
+    overflow: hidden !important;
   }
   #panel-snapshots .snapshot-header {
     grid-column: 1 / -1 !important;
@@ -1553,20 +1568,22 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
     grid-column: 1 !important;
     grid-row: 2 / span 3 !important;
     height: 100% !important;
-    max-height: calc(100dvh - 205px) !important;
-    overflow-y: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: hidden !important;
   }
   #panel-snapshots #snapshot-composite-wrap:not(.hidden) > #snapshot-composite-img {
     flex: 1 1 auto !important;
     min-height: 0 !important;
-    max-height: calc(100dvh - 265px) !important;
+    height: 100% !important;
+    max-height: none !important;
     width: 100% !important;
     object-fit: contain !important;
-    object-position: top center !important;
+    object-position: center !important;
   }
   #panel-snapshots:not(:has(.snap-card)) #snapshot-composite-wrap:not(.hidden) > #snapshot-composite-img {
     max-width: 100% !important;
-    max-height: calc(100dvh - 265px) !important;
+    max-height: none !important;
     object-fit: contain !important;
   }
   #panel-snapshots #snapshot-trim-bar:not(.hidden) {
@@ -1576,12 +1593,39 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   #panel-snapshots .snapshot-grid:not(:empty) {
     grid-column: 2 !important;
     grid-row: 3 !important;
-    max-height: none !important;
+    display: grid !important;
+    grid-template-columns: repeat(var(--lg-snap-cols, 2), minmax(0, 1fr)) !important;
+    grid-auto-rows: minmax(100px, 1fr) !important;
+    gap: 8px !important;
     height: 100% !important;
-    min-height: 220px !important;
+    min-height: 0 !important;
+    max-height: none !important;
     overflow-y: auto !important;
-    padding-right: 4px !important;
+    align-content: stretch !important;
+    padding-right: 0 !important;
     scrollbar-width: thin;
+  }
+  #panel-snapshots .snapshot-grid[data-lg-fit="auto"]:not(:empty) {
+    grid-template-rows: repeat(var(--lg-snap-rows, 1), minmax(0, 1fr)) !important;
+    grid-auto-rows: auto !important;
+    overflow: hidden !important;
+  }
+  #panel-snapshots .snapshot-grid[data-lg-fit="auto"] .snap-card {
+    height: 100% !important;
+    min-height: 0 !important;
+  }
+  #panel-snapshots .snapshot-grid[data-lg-fit="auto"] .snap-open {
+    width: 100% !important;
+    height: 100% !important;
+    aspect-ratio: auto !important;
+  }
+  #panel-snapshots .snapshot-grid[data-lg-fit="scroll"]:not(:empty) {
+    grid-auto-rows: minmax(92px, 118px) !important;
+    padding-right: 4px !important;
+  }
+  #panel-snapshots .snapshot-grid[data-lg-fit="scroll"] .snap-open {
+    height: 100% !important;
+    aspect-ratio: auto !important;
   }
   #panel-snapshots .snapshot-footer {
     grid-column: 2 !important;
