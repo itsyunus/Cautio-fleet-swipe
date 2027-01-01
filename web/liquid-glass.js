@@ -290,8 +290,8 @@
   }
 
   // Directional morphing edge navigation buttons:
-  // - Alerts page: leftmost ← button morphing smoothly into "Snapshots"
-  // - Snapshot page: rightmost → button morphing smoothly into "Alerts"
+  // - Alerts page: rightmost → button morphing smoothly into "Snapshots"
+  // - Snapshot page: leftmost ← button morphing smoothly into "Alerts"
   function installDirectionalNavButtons() {
     const stage = document.getElementById("stage-active");
     if (!stage || document.getElementById("lg-nav-to-snapshots")) return;
@@ -299,12 +299,12 @@
     const toSnap = document.createElement("button");
     toSnap.type = "button";
     toSnap.id = "lg-nav-to-snapshots";
-    toSnap.className = "lg-edge-nav lg-edge-nav-left";
+    toSnap.className = "lg-edge-nav lg-edge-nav-right";
     toSnap.setAttribute("aria-label", "Open Snapshots");
     toSnap.title = "Snapshots (X)";
     toSnap.innerHTML = `
       <span class="lg-edge-arrow" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
       </span>
       <span class="lg-edge-text">Snapshots</span>
     `;
@@ -315,12 +315,12 @@
     const toAlerts = document.createElement("button");
     toAlerts.type = "button";
     toAlerts.id = "lg-nav-to-alerts";
-    toAlerts.className = "lg-edge-nav lg-edge-nav-right";
+    toAlerts.className = "lg-edge-nav lg-edge-nav-left";
     toAlerts.setAttribute("aria-label", "Back to Alerts");
     toAlerts.title = "Alerts (X)";
     toAlerts.innerHTML = `
       <span class="lg-edge-arrow" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>
       </span>
       <span class="lg-edge-text">Alerts</span>
     `;

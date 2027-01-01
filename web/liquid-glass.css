@@ -1681,8 +1681,8 @@ body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters:hover {
 }
 
 /* Directional morphing edge buttons:
-   - Alerts page: leftmost ← morphing smoothly into "Snapshots"
-   - Snapshot page: rightmost → morphing smoothly into "Alerts" */
+   - Alerts page: rightmost → morphing smoothly into "Snapshots"
+   - Snapshot page: leftmost ← morphing smoothly into "Alerts" */
 .lg-edge-nav {
   position: fixed;
   top: 50%;
@@ -1734,8 +1734,8 @@ body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters:hover {
 .lg-edge-nav:is(:hover, :focus-visible) {
   background: var(--lg-chrome-bg-solid);
 }
-.lg-edge-nav-left:is(:hover, :focus-visible) { width: 106px; }
-.lg-edge-nav-right:is(:hover, :focus-visible) { width: 84px; }
+#lg-nav-to-snapshots:is(:hover, :focus-visible) { width: 106px; }
+#lg-nav-to-alerts:is(:hover, :focus-visible) { width: 84px; }
 .lg-edge-nav-left:is(:hover, :focus-visible) .lg-edge-arrow {
   opacity: 0;
   transform: translateX(-12px) scale(.72);
@@ -1768,28 +1768,21 @@ body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters:hover {
 @media (min-width: 961px) {
   body:has(#stage-active:not(.hidden)) .client-bar {
     min-height: 36px !important;
-    justify-content: flex-start !important;
+    justify-content: flex-end !important;
     gap: 8px !important;
     margin-bottom: 6px !important;
   }
-  body:has(#stage-active:not(.hidden)) #delivery-toggle {
-    order: 1 !important;
-    transition: transform 280ms var(--lg-ease), background-color 140ms ease;
-  }
   body:has(#stage-active:not(.hidden)) .review-actions {
-    order: 2 !important;
-    transition: transform 280ms var(--lg-ease);
+    order: 1 !important;
   }
-  body:has(#stage-active:not(.hidden)) .review-actions #btn-done-client { order: 1; }
-  body:has(#stage-active:not(.hidden)) .review-actions #btn-refresh-client { order: 2; }
+  body:has(#stage-active:not(.hidden)) .review-actions #btn-refresh-client { order: 1; }
+  body:has(#stage-active:not(.hidden)) .review-actions #btn-done-client { order: 2; }
+  body:has(#stage-active:not(.hidden)) #delivery-toggle {
+    order: 2 !important;
+  }
   body:has(#stage-active:not(.hidden)) #delivery-settings {
     order: 3 !important;
-    justify-content: flex-start !important;
-  }
-  /* When header expands, glide left-aligned controls cleanly right so the gliding client name has zero collision */
-  body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) :is(#delivery-toggle, .review-actions),
-  body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) :is(#delivery-toggle, .review-actions) {
-    transform: translate3d(316px, 0, 0);
+    justify-content: flex-end !important;
   }
   body:has(#stage-active:not(.hidden)) .client-bar > div:first-child {
     position: fixed !important;
@@ -1834,7 +1827,7 @@ body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters:hover {
   body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) .client-bar > div:first-child,
   body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) .client-bar > div:first-child {
     transform: translate3d(0, 46px, 0);
-    max-width: min(332px, calc(100vw - 560px)) !important;
+    max-width: min(560px, calc(100vw - 440px)) !important;
     background: transparent !important;
     border-color: transparent !important;
     box-shadow: none !important;
