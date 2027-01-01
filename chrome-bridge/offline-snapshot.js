@@ -26,24 +26,19 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
 
   // Wait for a lazy/virtual list to recycle its rows. A background tab may
   // never paint, so requestAnimationFrame cannot be used as a readiness gate.
-  function afterChange(root, action, ms = 200) {
+  function afterChange(root, action, ms = 250) {
     return new Promise(resolve => {
-      const observer = new MutationObserver(done);
-      const timer = setTimeout(done, ms);
-      function done() {
-        clearTimeout(timer);
-        observer.disconnect();
-        resolve();
-      }
-      observer.observe(root, { childList: true, subtree: true, characterData: true });
-      action?.();
+      // Virtual lists often mutate unrelated nodes before their rows update.
+      // Give the scroll handler time to commit its next render.
+      const timer = setTimeout(resolve, ms);
+      try { action?.(); } catch (error) { clearTimeout(timer); throw error; }
     });
   }
   function move(root, scroller, top) {
     return afterChange(root, () => {
       scroller.scrollTop = top;
-      if (document.hidden) scroller.dispatchEvent(new Event("scroll"));
-    });
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }, 300);
   }
 
   const statusPattern = /\b(?:Offline\s+since|Network\s+Unavailable|Low\s+network\s+since)\b/i;
@@ -103,13 +98,12 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
   const changed = filter && filter !== previous;
   try {
     if (changed) await afterChange(original, () => filter.click());
-    const deadline = Date.now() + 45000;
-    let lastGrowth = Date.now(), pass = 0, reset = true;
+    const deadline = Date.now() + 90000;
+    let lastGrowth = Date.now(), lastPosition = -1, bottomSince = 0, reset = true, rewound = false;
     while (Date.now() < deadline) {
       const root = panel();
       if (!root) {
-        if (Date.now() - lastGrowth > 3000) break;
-        await afterChange(document.body);
+        await afterChange(document.body, null, 350);
         continue;
       }
       const scroller = scrollArea(root);
@@ -121,7 +115,10 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
       reset = false;
       const before = rows.size;
       readRows(root, scroller);
-      if (rows.size > before) lastGrowth = Date.now();
+      if (rows.size > before) {
+        lastGrowth = Date.now();
+        bottomSince = 0;
+      }
       const cards = [...rows.values()];
       const numOffline = cards.filter(card => !card.low).length;
       if (numOffline === expected && cards.length === expected + lowCount) {
@@ -132,14 +129,26 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
         return { ok: true, mode, counts, offline_count: numOffline, panelPng, targets: [] };
       }
       if (numOffline > expected) break;
-      const end = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+      const end = scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0;
       if (scroller && scroller.scrollTop + 1 < end) {
-        await move(root, scroller, Math.min(end, scroller.scrollTop + Math.floor(scroller.clientHeight * 0.75)));
-      } else if (Date.now() - lastGrowth < 1800) {
-        await afterChange(root, null, 300);
-      } else if (end > 0 && pass++ === 0) {
-        reset = true;
-      } else break;
+        bottomSince = 0;
+        lastPosition = scroller.scrollTop;
+        await move(root, scroller, Math.min(end, lastPosition + Math.max(1, Math.floor(scroller.clientHeight * 0.6))));
+      } else {
+        // Lazy loading can extend scrollHeight after reaching the bottom.
+        // Wait for it, then continue. Rewind once if a virtual row was missed.
+        if (!bottomSince) bottomSince = Date.now();
+        if (Date.now() - bottomSince > 5000 && Date.now() - lastGrowth > 5000) {
+          if (scroller && end > 0 && !rewound) {
+            rewound = true;
+            bottomSince = 0;
+            await move(root, scroller, 0);
+            continue;
+          }
+          break;
+        }
+        await afterChange(root, () => scroller?.dispatchEvent(new Event("scroll", { bubbles: true })), 350);
+      }
     }
     const actual = [...rows.values()].filter(c => !c.low).length;
     throw Error(`Collected ${actual} of ${expected} offline vehicles. Check Live Tracking and retry to capture the complete list.`);

@@ -229,6 +229,34 @@ class SnapshotTests(unittest.TestCase):
             }""", [container, result["panelPng"]])
             self.assertEqual(preview, [280, 5119, True, 0, "Vehicle Status · 50 offline"])
 
+    def test_offline_list_waits_for_next_page_at_bottom(self):
+        self.install_bridge()
+        self.virtual_offline_fleet(24)
+        self.page.evaluate("""() => {
+            const list = document.querySelector('#list');
+            const spacer = list.firstElementChild;
+            const render = list.onscroll;
+            const fullHeight = spacer.style.height;
+            let loaded = false, loading = false;
+            const constrain = () => { if (!loaded) spacer.style.height = '396px'; };
+            list.onscroll = () => {
+                render();
+                constrain();
+                if (!loaded && !loading && list.scrollTop + list.clientHeight >= list.scrollHeight - 1) {
+                    loading = true;
+                    setTimeout(() => {
+                        loaded = true;
+                        spacer.style.height = fullHeight;
+                        render();
+                    }, 700);
+                }
+            };
+            constrain();
+        }""")
+        result = self.page.evaluate("send('CAUTIO_SCAN_LIVE_SETUP', {mode:'offline_list'})")
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["offline_count"], 24)
+
     def test_offline_list_rejects_missing_rows_and_restores_filter(self):
         self.install_bridge()
         self.virtual_offline_fleet(5, missing=1)
