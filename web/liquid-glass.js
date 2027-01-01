@@ -284,6 +284,47 @@
     });
   }
 
+  // Collapsible bottom-left vehicle status capsule (persists state across reloads).
+  const FLEET_COLLAPSE_KEY = "fleet-strip-collapsed";
+  function installCollapsibleFleetStrip() {
+    const strip = document.getElementById("fleet-strip");
+    if (!strip || strip.querySelector(".lg-fleet-toggle")) return;
+
+    let collapsed = true;
+    try {
+      const saved = localStorage.getItem(FLEET_COLLAPSE_KEY);
+      if (saved === "false") collapsed = false;
+    } catch {}
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lg-fleet-toggle";
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+    strip.appendChild(btn);
+
+    const apply = (next, persist = true) => {
+      collapsed = next;
+      strip.dataset.lgCollapsed = next ? "true" : "false";
+      btn.setAttribute("aria-expanded", String(!next));
+      btn.setAttribute("aria-label", next ? "Expand vehicle status" : "Collapse vehicle status");
+      btn.title = next ? "Show all vehicle counts" : "Collapse vehicle status";
+      if (persist) {
+        try { localStorage.setItem(FLEET_COLLAPSE_KEY, String(next)); } catch {}
+      }
+    };
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      apply(!collapsed, true);
+    });
+    // Clicking anywhere on the compact pill expands it smoothly.
+    strip.addEventListener("click", () => {
+      if (collapsed) apply(false, true);
+    });
+
+    apply(collapsed, false);
+  }
+
   function bindSettingsVariantSwitcher() {
     document.querySelectorAll(".lg-var-btn").forEach((btn) => {
       if (btn.dataset.lgBound) return;
@@ -305,6 +346,7 @@
     initCapsules();
     installMenuGlassAndBarState();
     installFilterDismiss();
+    installCollapsibleFleetStrip();
     installCursorGlint();
     installWindowAwareness();
 

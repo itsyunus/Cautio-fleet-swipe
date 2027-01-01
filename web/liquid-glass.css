@@ -550,7 +550,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   border-radius: 999px !important;
 }
 
-/* Floating Bottom-Left Apple Menu-Bar Vehicle Status Strip (matches Filters height & baseline) */
+/* Floating Bottom-Left Collapsible Apple Menu-Bar Vehicle Status Strip */
 .fleet-strip:not(.hidden) {
   position: fixed !important;
   left: 16px !important;
@@ -565,7 +565,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   max-width: calc(100vw - 360px) !important;
   height: 40px !important;
   gap: 0 !important;
-  padding: 4px 10px !important;
+  padding: 4px 8px 4px 10px !important;
   margin: 0 !important;
   border-radius: 999px !important;
   overflow-x: auto !important;
@@ -575,17 +575,63 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
   -webkit-backdrop-filter: var(--lg-blur-menu) !important;
   backdrop-filter: var(--lg-blur-menu) !important;
+  transition: padding 180ms var(--lg-ease), box-shadow 180ms ease;
 }
 .fleet-strip::-webkit-scrollbar { display: none }
+.fleet-strip[data-lg-collapsed="true"] {
+  cursor: pointer;
+  padding: 4px 6px 4px 10px !important;
+}
+.fleet-strip[data-lg-collapsed="true"] .stat-box:not(:first-of-type) {
+  display: none !important;
+}
+.fleet-strip[data-lg-collapsed="false"] .stat-box:not(:first-of-type) {
+  animation: lgStatIn 180ms var(--lg-ease) both;
+}
+@keyframes lgStatIn {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.lg-fleet-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--lg-sub-bg);
+  color: var(--secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 200ms var(--lg-ease), color 140ms ease;
+}
+.lg-fleet-toggle:hover {
+  background: color-mix(in srgb, var(--text) 10%, var(--lg-sub-bg));
+  color: var(--text);
+}
+.lg-fleet-toggle svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 200ms var(--lg-ease);
+}
+.fleet-strip[data-lg-collapsed="false"] .lg-fleet-toggle svg {
+  transform: rotate(180deg);
+}
 .fleet-strip .stat-box {
   display: inline-flex !important;
   flex-direction: row !important;
   align-items: center !important;
   gap: 6px !important;
   height: 24px !important;
-  padding: 0 12px !important;
+  padding: 0 11px !important;
   white-space: nowrap !important;
   flex: 0 0 auto;
+}
+.fleet-strip[data-lg-collapsed="true"] .stat-box:first-of-type {
+  padding: 0 6px 0 4px !important;
 }
 .fleet-strip .stat-label {
   font-size: 12px !important;
@@ -605,21 +651,94 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
 .fleet-strip .stat-box + .stat-box {
   border-left: 1px solid var(--lg-chrome-border) !important;
 }
+
+/* Floating Animated Bottom-Left WhatsApp Confirmation Pill (ZERO layout shift & zero toast collision!) */
+.wa-delivery:not(.hidden) {
+  position: fixed !important;
+  bottom: 66px !important;
+  left: 16px !important;
+  transform: translate3d(0, 0, 0);
+  transform-origin: bottom left;
+  z-index: 47 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  width: fit-content !important;
+  max-width: min(620px, calc(100vw - 436px)) !important;
+  min-height: 38px !important;
+  margin: 0 !important;
+  padding: 6px 14px !important;
+  border-radius: 999px !important;
+  font-size: 13px !important;
+  font-weight: 550 !important;
+  white-space: nowrap;
+  color: var(--green) !important;
+  background: color-mix(in srgb, var(--success-bg) 88%, rgba(255, 255, 255, .42)) !important;
+  border: 1px solid color-mix(in srgb, var(--green) 32%, transparent) !important;
+  box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
+  -webkit-backdrop-filter: var(--lg-blur-menu) !important;
+  backdrop-filter: var(--lg-blur-menu) !important;
+  animation: lgWaSlideUp 320ms cubic-bezier(.22, 1.18, .36, 1) both;
+}
+:root[data-theme="dark"] .wa-delivery:not(.hidden) {
+  background: color-mix(in srgb, var(--success-bg) 82%, rgba(16, 20, 32, .56)) !important;
+}
+.wa-delivery:not(.hidden)::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: currentColor;
+  animation: lgLivePulse 2.1s ease-in-out infinite;
+}
+.wa-delivery.needs-review:not(.hidden) {
+  color: var(--amber) !important;
+  background: color-mix(in srgb, var(--amber-bg) 88%, rgba(255, 255, 255, .42)) !important;
+  border-color: color-mix(in srgb, var(--amber) 38%, transparent) !important;
+}
+:root[data-theme="dark"] .wa-delivery.needs-review:not(.hidden) {
+  background: color-mix(in srgb, var(--amber-bg) 84%, rgba(16, 20, 32, .56)) !important;
+}
+.wa-delivery #wa-delivery-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wa-delivery #wa-delivery-check {
+  padding: 4px 10px !important;
+  min-height: 26px !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  flex: 0 0 auto;
+}
+@keyframes lgWaSlideUp {
+  0% { opacity: 0; transform: translate3d(0, 16px, 0) scale(.95); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
 /* Stack cleanly on narrow viewports so bottom-left status and bottom-right Filters never collide */
 @media (max-width: 900px) {
   .fleet-strip:not(.hidden) {
     left: 12px !important;
-    right: 12px !important;
     bottom: 66px !important;
-    max-width: none !important;
-    width: auto !important;
+    max-width: calc(100vw - 24px) !important;
     height: 38px !important;
+  }
+  .fleet-strip[data-lg-collapsed="false"]:not(.hidden) {
+    right: 12px !important;
+    width: auto !important;
+  }
+  .wa-delivery:not(.hidden) {
+    left: 12px !important;
+    bottom: 112px !important;
+    max-width: calc(100vw - 24px) !important;
+    white-space: normal;
   }
   #panel-tinder {
     padding-bottom: 118px !important;
   }
   body:has(#fleet-strip:not(.hidden)) .toast-host {
-    bottom: 114px !important;
+    bottom: 162px !important;
   }
 }
 
@@ -959,7 +1078,9 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 @media (prefers-reduced-motion: reduce) {
   .topbar, .topbar::before, .topbar > .nav-tab, #sidebar-toggle, .quick-links button,
   .lg-capsule, #theme-toggle .glyph, #island-toggle .glyph, #sidebar-toggle .glyph,
-  #lg-menu-glass, .topbar .pill-danger .dot {
+  #lg-menu-glass, .topbar .pill-danger .dot, .wa-delivery:not(.hidden),
+  .wa-delivery:not(.hidden)::before, .fleet-strip .stat-box, .lg-fleet-toggle,
+  .lg-fleet-toggle svg {
     transition: none !important;
     animation: none !important;
   }
