@@ -881,6 +881,10 @@ function getBridgeTimeoutMs(url) {
 }
 
 async function api(url, opts = {}) {
+  if (window.FleetDemo?.handles(url, opts, state.settings?.data_source)) {
+    const demoRes = window.FleetDemo.handle(url, opts, state.settings);
+    if (demoRes) return demoRes;
+  }
   const callViaBridge = async () => {
     const parsedBody = opts.body ? JSON.parse(opts.body) : null;
     const data = await bridgeCall(
