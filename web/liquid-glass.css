@@ -361,9 +361,12 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
   #sidebar-toggle[aria-expanded="false"]:hover {
     transform: translateX(-2px);
   }
-  /* Reserve clearance ONLY beside the floating Clients tab, leaving scrollbar flush right */
+  /* Reserve subtle side gutters for symmetrical vertical left (Live) & right (Clients / Filters) edge rails */
+  body:has(#stage-active:not(.hidden)) .stage {
+    padding-inline: 52px !important;
+  }
   .client-bar {
-    margin-right: 44px !important;
+    margin-right: 0 !important;
   }
 
   /* Smoothly expanding floating header bar using max-width (works natively in every browser!) */
@@ -550,56 +553,120 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   border-radius: 999px !important;
 }
 
-/* Floating Bottom-Left Collapsible Apple Menu-Bar Vehicle Status Strip */
+/* Left Vertical Edge Rail — Live Vehicle Status Pill (mirrors right Clients pill!)
+   Shows compact vertical "18 / 24" pill at rest; smoothly expands rightward on hover/click. */
 .fleet-strip:not(.hidden) {
   position: fixed !important;
-  left: 16px !important;
-  bottom: 16px !important;
+  left: 12px !important;
+  top: 66px !important;
+  bottom: auto !important;
   z-index: 45 !important;
   display: inline-flex !important;
-  flex-direction: row !important;
+  flex-direction: column !important;
   flex-wrap: nowrap !important;
-  align-items: center !important;
+  align-items: stretch !important;
   justify-content: flex-start !important;
-  width: fit-content !important;
-  max-width: calc(100vw - 360px) !important;
-  height: 40px !important;
-  gap: 0 !important;
-  padding: 4px 8px 4px 10px !important;
+  width: 34px !important;
+  max-width: 240px !important;
+  height: auto !important;
+  min-height: 112px !important;
+  gap: 2px !important;
+  padding: 10px 4px !important;
   margin: 0 !important;
   border-radius: 999px !important;
-  overflow-x: auto !important;
-  scrollbar-width: none;
+  overflow: hidden !important;
   background: var(--lg-chrome-bg) !important;
   border: 1px solid var(--lg-chrome-border) !important;
   box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
   -webkit-backdrop-filter: var(--lg-blur-menu) !important;
   backdrop-filter: var(--lg-blur-menu) !important;
-  transition: padding 180ms var(--lg-ease), box-shadow 180ms ease;
+  transition: width 220ms var(--lg-ease), border-radius 200ms var(--lg-ease), padding 180ms var(--lg-ease), transform 280ms var(--lg-ease) !important;
+}
+/* Glide left Live rail down below expanded topbar client title so they never overlap */
+@media (min-width: 961px) {
+  body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) .fleet-strip:not(.hidden),
+  body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) .fleet-strip:not(.hidden) {
+    transform: translate3d(0, 48px, 0);
+  }
 }
 .fleet-strip::-webkit-scrollbar { display: none }
-.fleet-strip[data-lg-collapsed="true"] {
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) {
   cursor: pointer;
-  padding: 4px 6px 4px 10px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 10px 0 !important;
 }
-.fleet-strip[data-lg-collapsed="true"] .stat-box:not(:first-of-type) {
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:not(:first-of-type),
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-label {
   display: none !important;
 }
-.fleet-strip[data-lg-collapsed="false"] .stat-box:not(:first-of-type) {
-  animation: lgStatIn 180ms var(--lg-ease) both;
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:first-of-type {
+  padding: 0 !important;
+  height: auto !important;
+  border: 0 !important;
+  flex-direction: column !important;
+  gap: 6px !important;
 }
-@keyframes lgStatIn {
-  from { opacity: 0; transform: translateX(-6px); }
-  to { opacity: 1; transform: translateX(0); }
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-val {
+  writing-mode: vertical-rl !important;
+  font-size: 12px !important;
+  letter-spacing: .02em !important;
+}
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-fleet-toggle {
+  margin: 6px 0 0 !important;
+  width: 22px !important;
+  height: 22px !important;
+}
+/* Expanded vertical panel (on hover, focus, or pinned click) */
+.fleet-strip[data-lg-collapsed="false"]:not(.hidden),
+.fleet-strip:not(.hidden):is(:hover, :focus-within) {
+  width: 204px !important;
+  border-radius: 20px !important;
+  padding: 8px 10px !important;
+  align-items: stretch !important;
+}
+.fleet-strip[data-lg-collapsed="false"] .stat-box,
+.fleet-strip:is(:hover, :focus-within) .stat-box {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  height: 26px !important;
+  padding: 0 6px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  white-space: nowrap !important;
+}
+.fleet-strip[data-lg-collapsed="false"] .stat-box:hover,
+.fleet-strip:is(:hover, :focus-within) .stat-box:hover {
+  background: var(--lg-sub-bg);
+}
+.fleet-strip .stat-label {
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  gap: 6px !important;
+  line-height: 1 !important;
+}
+.fleet-strip .stat-label .glyph {
+  width: 13.5px !important;
+  height: 13.5px !important;
+  flex: none;
+}
+.fleet-strip .stat-val {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
 }
 .lg-fleet-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: flex-end;
   flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  margin-left: 4px;
+  width: 24px;
+  height: 24px;
+  margin-top: 2px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -613,50 +680,38 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   color: var(--text);
 }
 .lg-fleet-toggle svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   transition: transform 200ms var(--lg-ease);
 }
 .fleet-strip[data-lg-collapsed="false"] .lg-fleet-toggle svg {
   transform: rotate(180deg);
 }
-.fleet-strip .stat-box {
-  display: inline-flex !important;
-  flex-direction: row !important;
-  align-items: center !important;
-  gap: 6px !important;
-  height: 24px !important;
-  padding: 0 11px !important;
-  white-space: nowrap !important;
-  flex: 0 0 auto;
+
+/* Top loading progress shimmer bar during async Demo / network requests */
+html[data-lg-demo-loading="true"]::after {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 3000;
+  background: linear-gradient(90deg, transparent, var(--accent, #564cc4), #38bdf8, transparent);
+  background-size: 200% 100%;
+  animation: lgDemoShimmer 0.9s linear infinite;
+  pointer-events: none;
 }
-.fleet-strip[data-lg-collapsed="true"] .stat-box:first-of-type {
-  padding: 0 6px 0 4px !important;
-}
-.fleet-strip .stat-label {
-  font-size: 12px !important;
-  font-weight: 500 !important;
-  gap: 5px !important;
-  line-height: 1 !important;
-}
-.fleet-strip .stat-label .glyph {
-  width: 13.5px !important;
-  height: 13.5px !important;
-}
-.fleet-strip .stat-val {
-  font-size: 13px !important;
-  font-weight: 600 !important;
-  line-height: 1 !important;
-}
-.fleet-strip .stat-box + .stat-box {
-  border-left: 1px solid var(--lg-chrome-border) !important;
+@keyframes lgDemoShimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
 }
 
-/* Floating Animated Bottom-Left WhatsApp Confirmation Pill (ZERO layout shift & zero toast collision!) */
+/* Floating Animated Bottom-Left WhatsApp Confirmation Pill (ZERO layout shift!) */
 .wa-delivery:not(.hidden) {
   position: fixed !important;
-  bottom: 66px !important;
-  left: 16px !important;
+  bottom: 16px !important;
+  left: 52px !important;
   transform: translate3d(0, 0, 0);
   transform-origin: bottom left;
   z-index: 47 !important;
@@ -664,7 +719,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   align-items: center !important;
   gap: 10px !important;
   width: fit-content !important;
-  max-width: min(620px, calc(100vw - 436px)) !important;
+  max-width: min(560px, calc(100vw - 420px)) !important;
   min-height: 38px !important;
   margin: 0 !important;
   padding: 6px 14px !important;
@@ -716,29 +771,46 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
-/* Stack cleanly on narrow viewports so bottom-left status and bottom-right Filters never collide */
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .fleet-strip:not(.hidden) {
     left: 12px !important;
-    bottom: 66px !important;
-    max-width: calc(100vw - 24px) !important;
+    top: auto !important;
+    bottom: 12px !important;
+    flex-direction: row !important;
+    width: fit-content !important;
+    min-height: 38px !important;
     height: 38px !important;
+    padding: 4px 10px !important;
+    max-width: calc(100vw - 140px) !important;
   }
-  .fleet-strip[data-lg-collapsed="false"]:not(.hidden) {
-    right: 12px !important;
-    width: auto !important;
+  .fleet-strip[data-lg-collapsed="false"]:not(.hidden),
+  .fleet-strip:not(.hidden):is(:hover, :focus-within) {
+    flex-direction: column !important;
+    width: 204px !important;
+    height: auto !important;
+    max-width: calc(100vw - 24px) !important;
+    padding: 8px 10px !important;
+    z-index: 52 !important;
+  }
+  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:first-of-type {
+    flex-direction: row !important;
+    gap: 0 !important;
+  }
+  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-val {
+    writing-mode: horizontal-tb !important;
+  }
+  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-fleet-toggle {
+    margin: 0 0 0 6px !important;
   }
   .wa-delivery:not(.hidden) {
     left: 12px !important;
-    bottom: 112px !important;
+    bottom: 62px !important;
     max-width: calc(100vw - 24px) !important;
     white-space: normal;
   }
-  #panel-tinder {
-    padding-bottom: 118px !important;
-  }
-  body:has(#fleet-strip:not(.hidden)) .toast-host {
-    bottom: 162px !important;
+  #panel-tinder,
+  #panel-snapshots {
+    padding-bottom: 72px !important;
   }
 }
 
@@ -799,46 +871,65 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   }
 }
 
-/* Floating Bottom-Right iPhone Duo Filter Capsule */
+/* Right Vertical Edge Rail — Alert Filters Pill (sits directly under Clients!) */
 .alert-filter-bar {
   position: fixed !important;
-  right: 16px !important;
-  bottom: 16px !important;
+  right: 12px !important;
+  top: 170px !important;
+  bottom: auto !important;
   z-index: 46 !important;
   display: inline-flex !important;
-  flex-direction: row-reverse !important;
+  flex-direction: column !important;
   align-items: center !important;
-  height: 40px !important;
-  gap: 6px !important;
-  padding: 4px 5px !important;
+  width: 34px !important;
+  height: auto !important;
+  min-height: 108px !important;
+  gap: 0 !important;
+  padding: 12px 0 !important;
   border-radius: 999px !important;
-  max-width: calc(100vw - 24px) !important;
+  overflow: hidden !important;
+  transform-origin: top right;
   -webkit-backdrop-filter: var(--lg-blur-menu) !important;
   backdrop-filter: var(--lg-blur-menu) !important;
-  transition: border-radius 200ms var(--lg-ease), padding 200ms var(--lg-ease);
+  transition: width 220ms var(--lg-ease), border-radius 200ms var(--lg-ease), padding 180ms var(--lg-ease);
+}
+.alert-filter-bar #alert-types {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .alert-filter-bar #alert-types summary {
-  display: inline-flex;
+  display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 100%;
+  gap: 7px;
   list-style: none;
   cursor: pointer;
-  padding: 6px 13px;
+  padding: 0;
+  margin: 0;
+  line-height: 1;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
-  background: var(--lg-capsule-bg);
-  box-shadow: var(--lg-capsule-shadow);
+  background: transparent;
+  box-shadow: none;
+  writing-mode: vertical-rl;
   white-space: nowrap;
 }
 .alert-filter-bar #alert-types summary::-webkit-details-marker { display: none }
 .alert-filter-bar #alert-types summary .glyph {
   width: 15px;
   height: 15px;
+  flex: 0 0 15px;
+  margin: 0;
 }
-.alert-filter-bar #alert-types:not([open]) #type-summary {
-  display: none;
+.alert-filter-bar #alert-types:not([open]) #type-summary,
+.alert-filter-bar:not(:has(#alert-types[open])) .filter-controls-row {
+  display: none !important;
 }
 .alert-filter-bar .filter-controls-row {
   display: flex !important;
@@ -848,8 +939,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   display: inline-flex !important;
   align-items: center;
   gap: 5px !important;
-  flex-wrap: nowrap;
-  padding-left: 4px;
+  flex-wrap: wrap;
 }
 .alert-filter-bar .deck-stats .tag {
   font-size: 11px !important;
@@ -857,21 +947,31 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   border-radius: 999px !important;
   white-space: nowrap;
 }
+/* Expanding leftward into full vertical Filters panel on click or hover */
 .alert-filter-bar:has(#alert-types[open]) {
   display: flex !important;
   flex-direction: column !important;
   align-items: stretch !important;
   height: auto !important;
   gap: 10px !important;
-  width: min(440px, calc(100vw - 24px)) !important;
-  max-height: min(70vh, 520px) !important;
+  width: min(420px, calc(100vw - 24px)) !important;
+  max-height: min(74vh, 560px) !important;
   overflow-y: auto !important;
   padding: 14px 16px !important;
   border-radius: var(--lg-r-panel) !important;
   background: var(--lg-chrome-bg-solid) !important;
 }
+.alert-filter-bar:has(#alert-types[open]) #alert-types {
+  align-items: stretch;
+}
 .alert-filter-bar:has(#alert-types[open]) #alert-types summary {
+  writing-mode: horizontal-tb;
+  flex-direction: row;
+  width: fit-content;
   align-self: flex-end;
+  padding: 5px 12px;
+  background: var(--lg-capsule-bg);
+  box-shadow: var(--lg-capsule-shadow);
 }
 .alert-filter-bar:has(#alert-types[open]) #type-summary {
   display: inline;
@@ -879,11 +979,6 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   font-weight: 500;
   color: var(--muted);
   margin-left: 2px;
-}
-.alert-filter-bar:has(#alert-types[open]) .deck-stats {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  padding-left: 0;
 }
 .alert-filter-bar:has(#alert-types[open]) :is(.chip, .input, select) {
   min-height: 32px !important;
@@ -896,30 +991,21 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   align-items: center;
 }
 body:has(#panel-tinder:not(.hidden)) .toast-host {
-  bottom: 70px !important;
+  bottom: 18px !important;
 }
-@media (max-width: 640px) {
-  /* Flexibility: clean 2x2 mobile Quick actions with >= 48px touch targets */
-  .quick-links {
-    display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    gap: 8px !important;
-  }
-  .quick-links button {
-    min-height: 48px !important;
-    padding: 10px 10px !important;
-    justify-content: center;
-    text-align: center;
-  }
+@media (max-width: 960px) {
   .alert-filter-bar {
+    top: auto !important;
     right: 12px !important;
     bottom: 12px !important;
+    width: fit-content !important;
+    min-height: 0 !important;
+    padding: 5px 10px !important;
+    flex-direction: row !important;
   }
-  .alert-filter-bar .deck-stats .tag:nth-child(n+3) {
-    display: none;
-  }
-  .alert-filter-bar:has(#alert-types[open]) .deck-stats .tag:nth-child(n+3) {
-    display: inline-flex;
+  .alert-filter-bar #alert-types summary {
+    writing-mode: horizontal-tb !important;
+    flex-direction: row !important;
   }
 }
 
@@ -1167,11 +1253,44 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   display: block !important;
 }
 #panel-snapshots .snap-open .glyph {
+  position: absolute !important;
+  display: grid !important;
+  place-items: center !important;
   width: 24px !important;
   height: 24px !important;
-  padding: 5px !important;
+  padding: 4px !important;
   top: 6px !important;
   right: 6px !important;
+  line-height: 0 !important;
+}
+#panel-snapshots .preview-heading {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+  margin-bottom: 8px !important;
+}
+#panel-snapshots .preview-heading .lg-preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#panel-snapshots #open-gallery {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  padding: 5px 11px !important;
+  min-height: 30px !important;
+  font-size: 12px !important;
+  line-height: 1 !important;
+}
+#panel-snapshots #open-gallery .glyph {
+  width: 15px !important;
+  height: 15px !important;
+  display: block !important;
+  flex: none !important;
 }
 #panel-snapshots .snap-card-body {
   display: contents !important;
@@ -1251,9 +1370,14 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   background: rgba(15, 23, 42, .74) !important;
 }
 #panel-snapshots .snap-card-body .btn-misalign::before {
-  content: "⚠";
-  font-size: 13px;
-  line-height: 1;
+  content: "";
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19L12 3z'/%3E%3Cpath d='M12 9v5m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3 2.5 20h19L12 3z'/%3E%3Cpath d='M12 9v5m0 3h.01'/%3E%3C/svg%3E") center/contain no-repeat;
 }
 #panel-snapshots .snap-card.misaligned .btn-misalign {
   background: rgba(180, 83, 9, .92) !important;
@@ -1265,9 +1389,14 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   background: rgba(127, 29, 29, .80) !important;
 }
 #panel-snapshots .snap-card-body .btn-remove-feed::before {
-  content: "✕";
-  font-size: 12px;
-  line-height: 1;
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6 6 18'/%3E%3C/svg%3E") center/contain no-repeat;
 }
 #panel-snapshots .snap-card-body .btn-misalign:is(:hover, :focus-visible) {
   right: 0 !important;
@@ -1332,9 +1461,10 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   font-size: 12.5px !important;
 }
 /* Full-viewport desktop 2-column command deck */
+/* Full-height cleanly padded command deck (zero collision with edge rails) */
 @media (min-width: 801px) {
   #panel-snapshots .snapshot-header {
-    padding-right: 42px !important;
+    padding-right: 0 !important;
   }
 }
 @media (min-width: 961px) {
@@ -1365,6 +1495,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
     max-height: calc(100dvh - 265px) !important;
     width: 100% !important;
     object-fit: contain !important;
+    object-position: top center !important;
   }
   #panel-snapshots:not(:has(.snap-card)) #snapshot-composite-wrap:not(.hidden) > #snapshot-composite-img {
     max-width: 100% !important;
@@ -1455,10 +1586,10 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
     z-index: 48 !important;
     flex: none !important;
     max-width: min(264px, calc((100vw - 728px) / 2)) !important;
-    padding: 3px 10px !important;
+    padding: 3px 6px !important;
     border-radius: 14px !important;
-    background: transparent;
-    border: 1px solid transparent;
+    background: transparent !important;
+    border: 0 !important;
     transform: translate3d(0, 0, 0);
     transition:
       transform 280ms var(--lg-ease),
@@ -1487,16 +1618,16 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
     text-overflow: ellipsis !important;
     margin-top: 0 !important;
   }
-  /* When hero header expands, glide client name + alert count smoothly right below it */
+  /* When hero header expands, glide pure client typography smoothly below it — NO fake box! */
   body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) .client-bar > div:first-child,
   body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) .client-bar > div:first-child {
-    transform: translate3d(0, 50px, 0);
-    max-width: min(560px, calc(100vw - 380px)) !important;
-    background: var(--lg-chrome-bg) !important;
-    border-color: var(--lg-chrome-border) !important;
-    box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
-    -webkit-backdrop-filter: var(--lg-blur) !important;
-    backdrop-filter: var(--lg-blur) !important;
+    transform: translate3d(0, 46px, 0);
+    max-width: min(560px, calc(100vw - 420px)) !important;
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
   body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) #active-client-mention-badge {
     display: inline-flex !important;

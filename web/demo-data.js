@@ -1,11 +1,20 @@
 // Self-contained browser-side Demo Mode dataset for Fleet Swipe.
-// Activates ONLY when data_source === "demo" (or toggling Data source -> demo),
-// giving realistic clients, random dates/times, alerts, camera snapshots,
-// all-clear, all-offline, unmapped, and completed CRM rows with zero network calls.
+// Uses lightweight local JPEGs copied from /home/monitoring/Pictures/Screenshots
+// into /static/demo-assets/cam_1..6.jpg (~98 KB total) + realistic async loading
+// delays so loading states, skeleton feedback, and the WhatsApp rocket can be previewed.
 (() => {
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const AUTHORS = ["Naveen", "Afzal", "Hari", "Yunus", "Priya", "Karthik", "Rohan"];
+  const CAM_IMAGES = [
+    "/static/demo-assets/cam_1.jpg",
+    "/static/demo-assets/cam_2.jpg",
+    "/static/demo-assets/cam_3.jpg",
+    "/static/demo-assets/cam_4.jpg",
+    "/static/demo-assets/cam_5.jpg",
+    "/static/demo-assets/cam_6.jpg",
+  ];
   const pad = (n) => String(n).padStart(2, "0");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function fmtDateTime(d) {
     const h24 = d.getHours();
@@ -26,33 +35,168 @@
     return new Date(Date.now() - mins * 60000);
   }
 
-  function makeFrameSvg({ badge, color, plate, channel, tsText, location, speed }) {
-    const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440">
-      <defs>
-        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#111827"/>
-          <stop offset="1" stop-color="#1e293b"/>
-        </linearGradient>
-      </defs>
-      <rect width="760" height="440" fill="url(#bg)"/>
-      <g stroke="#293548" stroke-width="1">
-        <path d="M0 88H760M0 176H760M0 264H760M0 352H760M126 0V440M252 0V440M380 0V440M508 0V440M634 0V440"/>
-      </g>
-      <rect x="38" y="60" width="684" height="316" rx="14" fill="none" stroke="#475569" stroke-width="2"/>
-      <ellipse cx="380" cy="212" rx="108" ry="118" fill="none" stroke="#64748b" stroke-width="2.5"/>
-      <circle cx="380" cy="176" r="46" fill="#334155" stroke="${color}" stroke-width="3"/>
-      <path d="M300 326 C320 262, 440 262, 460 326" fill="none" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
-      <rect x="0" y="0" width="760" height="38" fill="#090d14"/>
-      <rect x="14" y="7" width="154" height="24" rx="6" fill="${color}"/>
-      <text x="91" y="23" text-anchor="middle" fill="#090d14" font-family="system-ui,sans-serif" font-size="12" font-weight="700">${esc(badge)}</text>
-      <text x="184" y="23" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="12">${esc(channel)} · ${esc(tsText)}</text>
-      <text x="742" y="23" text-anchor="end" fill="#ef4444" font-family="ui-monospace,monospace" font-size="11" font-weight="700">● DEMO</text>
-      <rect x="0" y="390" width="760" height="50" fill="#090d14"/>
-      <text x="18" y="411" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="14" font-weight="600">${esc(plate)} — ${esc(speed)}</text>
-      <text x="18" y="430" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="12">${esc(location)}</text>
-    </svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  function loadImage(src) {
+    return new Promise((resolve) => {
+      if (typeof Image === "undefined") return resolve(null);
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawCover(ctx, img, x, y, w, h) {
+    const iw = img.naturalWidth || img.width || 1;
+    const ih = img.naturalHeight || img.height || 1;
+    const scale = Math.max(w / iw, h / ih);
+    const sw = w / scale;
+    const sh = h / scale;
+    const sx = (iw - sw) / 2;
+    const sy = (ih - sh) / 2;
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  }
+
+  // Render a real JPEG composite via offscreen <canvas> because browsers block
+  // external <image href="..."/> URLs inside <img src="data:image/svg+xml,...">.
+  async function makeCompositeImage(clientName, items) {
+    if (typeof document === "undefined" || !items.length) return makeCompositeSvg(clientName, items);
+    try {
+      const cols = items.length <= 6 ? 2 : 3;
+      const rows = Math.max(1, Math.ceil(items.length / cols));
+      const tw = 320, th = 180, gap = 12, padX = 18, header = 54, padB = 18;
+      const W = padX * 2 + cols * tw + (cols - 1) * gap;
+      const H = header + rows * th + (rows - 1) * gap + padB;
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return makeCompositeSvg(clientName, items);
+
+      const loaded = await Promise.all(items.map((it) => loadImage(it.image_url)));
+      ctx.fillStyle = "#0c1522";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "700 17px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`${clientName} — Live Snapshot View (${items.length} feeds)`, padX, 27);
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "500 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "right";
+      ctx.fillText(fmtDateTime(new Date()), W - padX, 27);
+      ctx.textAlign = "left";
+
+      items.forEach((it, idx) => {
+        const c = idx % cols;
+        const r = Math.floor(idx / cols);
+        const x = padX + c * (tw + gap);
+        const y = header + r * (th + gap);
+
+        ctx.save();
+        roundRectPath(ctx, x, y, tw, th, 10);
+        ctx.clip();
+        const img = loaded[idx];
+        if (img) {
+          drawCover(ctx, img, x, y, tw, th);
+        } else {
+          ctx.fillStyle = "#162235";
+          ctx.fillRect(x, y, tw, th);
+        }
+
+        const grad = ctx.createLinearGradient(0, y + th - 54, 0, y + th);
+        grad.addColorStop(0, "rgba(9,13,20,0)");
+        grad.addColorStop(1, "rgba(9,13,20,0.84)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y + th - 54, tw, 54);
+
+        const chColor = /ADAS/i.test(it.channel) ? "#22c55e" : (/DMS/i.test(it.channel) ? "#38bdf8" : "#a78bfa");
+        const chTag = it.channel.split(" ")[0];
+        ctx.fillStyle = chColor;
+        roundRectPath(ctx, x + 8, y + 8, 72, 21, 6);
+        ctx.fill();
+        ctx.fillStyle = "#09131c";
+        ctx.font = "700 10.5px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(chTag, x + 44, y + 19);
+
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "600 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+        ctx.fillText(it.vehicle_number, x + 10, y + th - 15);
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "500 11px ui-monospace, SFMono-Regular, monospace";
+        ctx.fillText(it.captured_at, x + tw - 10, y + th - 15);
+        ctx.textAlign = "left";
+        ctx.restore();
+
+        ctx.save();
+        roundRectPath(ctx, x, y, tw, th, 10);
+        ctx.strokeStyle = "rgba(148,163,184,0.28)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      });
+
+      return canvas.toDataURL("image/jpeg", 0.84);
+    } catch {
+      return makeCompositeSvg(clientName, items);
+    }
+  }
+
+  async function makeOfflineImage(clientName, offlineCount) {
+    if (typeof document === "undefined") return makeOfflineSvg(clientName, offlineCount);
+    try {
+      const W = 520, H = 328;
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return makeOfflineSvg(clientName, offlineCount);
+      const img = await loadImage(CAM_IMAGES[2]);
+
+      ctx.fillStyle = "#181f2c";
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "#ef4444";
+      roundRectPath(ctx, 18, 18, 136, 24, 6);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("OFFLINE STATUS", 86, 30);
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "700 19px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+      ctx.fillText(clientName, 20, 72);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "500 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif";
+      ctx.fillText(`${offlineCount} vehicles reporting offline · ${fmtDateTime(new Date())}`, 20, 98);
+
+      if (img) {
+        ctx.save();
+        roundRectPath(ctx, 20, 120, 480, 188, 10);
+        ctx.clip();
+        drawCover(ctx, img, 20, 120, 480, 188);
+        ctx.restore();
+      }
+      return canvas.toDataURL("image/jpeg", 0.84);
+    } catch {
+      return makeOfflineSvg(clientName, offlineCount);
+    }
   }
 
   function makeCompositeSvg(clientName, items) {
@@ -69,12 +213,14 @@
       const y = header + r * (th + gap);
       const chColor = /ADAS/i.test(it.channel) ? "#22c55e" : (/DMS/i.test(it.channel) ? "#38bdf8" : "#a78bfa");
       return `<g transform="translate(${x},${y})">
-        <rect width="${tw}" height="${th}" rx="10" fill="#172536" stroke="#334155" stroke-width="1.5"/>
-        <circle cx="${tw / 2}" cy="66" r="24" fill="${chColor}" opacity="0.22"/>
-        <rect x="8" y="8" width="76" height="20" rx="5" fill="${chColor}"/>
-        <text x="46" y="22" text-anchor="middle" fill="#09131c" font-family="system-ui,sans-serif" font-size="10.5" font-weight="700">${esc(it.channel.split(" ")[0])}</text>
-        <text x="${tw - 8}" y="22" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="10">${esc(it.captured_at)}</text>
-        <text x="12" y="${th - 14}" fill="#f1f5f9" font-family="system-ui,sans-serif" font-size="13" font-weight="600">${esc(it.vehicle_number)}</text>
+        <clipPath id="clip_${idx}"><rect width="${tw}" height="${th}" rx="10"/></clipPath>
+        <image href="${esc(it.image_url)}" width="${tw}" height="${th}" preserveAspectRatio="xMidYMid slice" clip-path="url(#clip_${idx})"/>
+        <rect width="${tw}" height="${th}" rx="10" fill="none" stroke="#334155" stroke-width="1.5"/>
+        <rect x="0" y="${th - 34}" width="${tw}" height="34" rx="10" fill="rgba(9,13,20,0.72)"/>
+        <rect x="8" y="8" width="66" height="19" rx="5" fill="${chColor}"/>
+        <text x="41" y="21" text-anchor="middle" fill="#09131c" font-family="system-ui,sans-serif" font-size="10" font-weight="700">${esc(it.channel.split(" ")[0])}</text>
+        <text x="${tw - 8}" y="${th - 12}" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="10">${esc(it.captured_at)}</text>
+        <text x="10" y="${th - 12}" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="12" font-weight="600">${esc(it.vehicle_number)}</text>
       </g>`;
     }).join("");
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -86,13 +232,26 @@
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   }
 
+  function makeOfflineSvg(clientName, offlineCount) {
+    const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="520" height="320" viewBox="0 0 520 320">
+      <rect width="520" height="320" rx="14" fill="#181f2c"/>
+      <rect x="18" y="18" width="136" height="24" rx="6" fill="#ef4444"/>
+      <text x="86" y="34" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif" font-size="11" font-weight="700">OFFLINE STATUS</text>
+      <text x="20" y="74" fill="#f8fafc" font-family="system-ui,sans-serif" font-size="18" font-weight="700">${esc(clientName)}</text>
+      <text x="20" y="98" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="13">${offlineCount} vehicles reporting offline · ${esc(fmtDateTime(new Date()))}</text>
+      <image href="${CAM_IMAGES[2]}" x="20" y="122" width="480" height="176" preserveAspectRatio="xMidYMid slice"/>
+    </svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  }
+
   const ALERT_SPECS = [
-    { type: 5, key: "phone_call", label: "Phone Call", cat: "Trip Compliance Alert", color: "#f59e0b", fatigue: false },
-    { type: 6, key: "smoking", label: "Smoking", cat: "Driver Safety Alert", color: "#ef4444", fatigue: false },
-    { type: 4, key: "fatigue", label: "Fatigued Driving", cat: "Driver Safety Alert", color: "#a855f7", fatigue: true },
-    { type: 7, key: "distracted", label: "Distracted Driving", cat: "Driver Safety Alert", color: "#fb923c", fatigue: false },
-    { type: 8, key: "seatbelt", label: "No Seatbelt", cat: "Trip Compliance Alert", color: "#38bdf8", fatigue: false },
-    { type: 11, key: "overspeed", label: "Overspeed", cat: "Speed Violation", color: "#f43f5e", fatigue: false },
+    { type: 5, key: "phone_call", label: "Phone Call", cat: "Trip Compliance Alert", fatigue: false },
+    { type: 6, key: "smoking", label: "Smoking", cat: "Driver Safety Alert", fatigue: false },
+    { type: 4, key: "fatigue", label: "Fatigued Driving", cat: "Driver Safety Alert", fatigue: true },
+    { type: 7, key: "distracted", label: "Distracted Driving", cat: "Driver Safety Alert", fatigue: false },
+    { type: 8, key: "seatbelt", label: "No Seatbelt", cat: "Trip Compliance Alert", fatigue: false },
+    { type: 11, key: "overspeed", label: "Overspeed", cat: "Speed Violation", fatigue: false },
   ];
 
   const LOCATIONS = [
@@ -143,24 +302,11 @@
         };
       });
 
-    const makeAlerts = (vehicles, count) =>
+    const makeAlerts = (vehicles, count, seedOffset = 0) =>
       Array.from({ length: count }, (_, i) => {
         const spec = ALERT_SPECS[i % ALERT_SPECS.length];
         const veh = vehicles[i % Math.max(1, vehicles.length)];
-        // First 3 alerts are recent (visible under default "Past 2h"); later ones span past days.
         const d = i < 3 ? randomPastDate(6 + i * 14, 95) : randomPastDate(180, 3200);
-        const speed = `${(18 + Math.random() * 58).toFixed(1)} km/hr`;
-        const loc = pick(LOCATIONS);
-        const tsText = fmtDateTime(d);
-        const frame = makeFrameSvg({
-          badge: spec.label.toUpperCase(),
-          color: spec.color,
-          plate: veh.plate_number,
-          channel: "CAM-02 DMS",
-          tsText,
-          location: loc,
-          speed,
-        });
         return {
           id: `demo_alt_${veh.plate_number}_${i}`,
           alert_type: spec.type,
@@ -168,40 +314,30 @@
           alert_label: spec.label,
           category: spec.cat,
           vehicle_number: veh.plate_number,
-          location: loc,
-          incident_time: tsText,
+          location: pick(LOCATIONS),
+          incident_time: fmtDateTime(d),
           incident_ts: d.getTime(),
-          speed,
+          speed: `${(18 + Math.random() * 58).toFixed(1)} km/hr`,
           driver_name: pick(DRIVERS),
-          image_urls: [frame],
+          image_urls: [CAM_IMAGES[(i + seedOffset) % CAM_IMAGES.length]],
           video_urls: [],
           is_fatigue: spec.fatigue,
           acknowledged: false,
         };
       });
 
-    const makeSnapshots = (vehicles, count) => {
+    const makeSnapshots = (vehicles, count, seedOffset = 0) => {
       const chNames = ["ADAS (Ch 1)", "DMS (Ch 2)", "Passenger (Ch 3)", "Rear (Ch 4)"];
-      const colors = ["#22c55e", "#38bdf8", "#a78bfa", "#f59e0b"];
       return Array.from({ length: count }, (_, i) => {
         const v = vehicles[i % Math.max(1, vehicles.length)];
         const chIdx = i % chNames.length;
         const d = randomPastDate(1, 25);
-        const ts = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
         return {
           id: `demo_snap_${v.plate_number}_${i}`,
           vehicle_number: v.plate_number,
           channel: chNames[chIdx],
-          captured_at: ts,
-          image_url: makeFrameSvg({
-            badge: chNames[chIdx].split(" ")[0],
-            color: colors[chIdx],
-            plate: v.plate_number,
-            channel: chNames[chIdx],
-            tsText: fmtDateTime(d),
-            location: pick(LOCATIONS),
-            speed: v.state === "running" ? `${Math.round(35 + Math.random() * 40)} km/hr` : "0.0 km/hr",
-          }),
+          captured_at: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+          image_url: CAM_IMAGES[(i + seedOffset) % CAM_IMAGES.length],
         };
       });
     };
@@ -226,13 +362,13 @@
     const alertsByOrg = {};
     const snapsByOrg = {};
 
-    defs.forEach((def) => {
+    defs.forEach((def, idx) => {
       const updated = def.done ? randomPastDate(20, 180) : randomPastDate(5, 2800);
       const dayLabel = updated.toDateString() === now.toDateString()
         ? fmtShortTime(updated)
         : `${pad(updated.getDate())} ${MONTHS[updated.getMonth()]}`;
       const author = pick(AUTHORS);
-      const clientRow = {
+      clients.push({
         client: def.name,
         vehicleCount: def.total,
         urgency: def.urgency,
@@ -245,8 +381,7 @@
         mapped: Boolean(def.org),
         org_id: def.org || "",
         whatsapp_group: def.org ? `${def.name} <> Cautio` : "",
-      };
-      clients.push(clientRow);
+      });
 
       if (def.org) {
         orgs.push({ id: def.org, display_name: def.name, vehicle_count: def.total });
@@ -258,22 +393,20 @@
           mention: "*@Team*",
         };
         const vehicles = makeVehicles(def.prefix, def.total, def.live, def.run, def.idle);
-        const stopped = Math.max(0, def.live - def.run - def.idle);
-        const offline = Math.max(0, def.total - def.live);
         statusByOrg[def.org] = {
           total: def.total,
           live: def.live,
           running: def.run,
           idle: def.idle,
-          stopped,
-          offline,
-          low_network: Math.floor(Math.random() * Math.min(3, offline + 1)),
+          stopped: Math.max(0, def.live - def.run - def.idle),
+          offline: Math.max(0, def.total - def.live),
+          low_network: Math.floor(Math.random() * Math.min(3, Math.max(1, def.total - def.live + 1))),
           misaligned: Math.floor(Math.random() * 2),
           all_offline: def.live === 0,
           vehicles,
         };
-        alertsByOrg[def.org] = makeAlerts(vehicles, def.alerts);
-        snapsByOrg[def.org] = makeSnapshots(vehicles, def.snaps);
+        alertsByOrg[def.org] = makeAlerts(vehicles, def.alerts, idx);
+        snapsByOrg[def.org] = makeSnapshots(vehicles, def.snaps, idx);
       } else {
         orgs.push({ id: "org-unmapped-krishna", display_name: "Krishna Travels (Latur)", vehicle_count: def.total });
       }
@@ -305,6 +438,16 @@
     };
   }
 
+  // Trigger a lightweight shimmer bar on the active workspace during simulated latency.
+  function withFakeLoading(ms, fn) {
+    if (typeof window === "undefined" || ms <= 0) return fn();
+    document.documentElement.dataset.lgDemoLoading = "true";
+    return sleep(ms).then(() => {
+      document.documentElement.dataset.lgDemoLoading = "false";
+      return fn();
+    });
+  }
+
   const DEMO_PATHS = [
     "/api/clients",
     "/api/client/overview",
@@ -332,6 +475,7 @@
   function handle(url, opts = {}, stateSettings = {}) {
     const d = getDb();
     const body = opts?.body ? (() => { try { return JSON.parse(opts.body); } catch { return {}; } })() : {};
+    const sync = Boolean(opts?.__demoSync);
 
     if (url === "/api/settings" && body.data_source === "demo") {
       return { ok: true, settings: { ...stateSettings, data_source: "demo", dry_run: true } };
@@ -341,80 +485,88 @@
       return { ok: true, reset: true };
     }
     if (url.startsWith("/api/clients")) {
-      return { ok: true, slot: d.slot, source: "demo", clients: d.clients.map((c) => ({ ...c })) };
+      const make = () => ({ ok: true, slot: d.slot, source: "demo", clients: d.clients.map((c) => ({ ...c })) });
+      return sync ? make() : withFakeLoading(480, make);
     }
     if (url.startsWith("/api/client/overview")) {
-      const qs = new URLSearchParams(url.split("?")[1] || "");
-      const client = qs.get("client") || "";
-      const map = d.mappings[client];
-      if (!map) {
+      const make = () => {
+        const qs = new URLSearchParams(url.split("?")[1] || "");
+        const client = qs.get("client") || "";
+        const map = d.mappings[client];
+        if (!map) {
+          return {
+            ok: true,
+            client,
+            needs_mapping: true,
+            mapping: null,
+            suggested_orgs: d.orgs.slice(0, 6),
+            org_candidates: d.orgs,
+            live_status: { total: 4, live: 4, running: 3, idle: 1, stopped: 0, offline: 0, low_network: 0, all_offline: false, vehicles: [] },
+            alerts: [],
+            alert_templates: makeAlertTemplates(),
+            status_templates: STATUS_TEMPLATES,
+          };
+        }
+        const st = d.statusByOrg[map.org_id];
+        const pastHours = Number(qs.get("past_hours") || 0);
+        const cutoff = pastHours > 0 ? Date.now() - pastHours * 3600000 : 0;
+        const allAlerts = d.alertsByOrg[map.org_id] || [];
+        const alerts = cutoff > 0 ? allAlerts.filter((a) => !a.incident_ts || a.incident_ts >= cutoff) : allAlerts;
         return {
           ok: true,
           client,
-          needs_mapping: true,
-          mapping: null,
-          suggested_orgs: d.orgs.slice(0, 6),
-          org_candidates: d.orgs,
-          live_status: { total: 4, live: 4, running: 3, idle: 1, stopped: 0, offline: 0, low_network: 0, all_offline: false, vehicles: [] },
-          alerts: [],
+          needs_mapping: false,
+          mapping: map,
+          live_status: st,
+          alerts,
           alert_templates: makeAlertTemplates(),
           status_templates: STATUS_TEMPLATES,
+          templates_rendered: renderStatusTemplates(client, st),
         };
-      }
-      const st = d.statusByOrg[map.org_id];
-      const pastHours = Number(qs.get("past_hours") || 0);
-      const cutoff = pastHours > 0 ? Date.now() - pastHours * 3600000 : 0;
-      const allAlerts = d.alertsByOrg[map.org_id] || [];
-      const alerts = cutoff > 0 ? allAlerts.filter((a) => !a.incident_ts || a.incident_ts >= cutoff) : allAlerts;
-      return {
-        ok: true,
-        client,
-        needs_mapping: false,
-        mapping: map,
-        live_status: st,
-        alerts,
-        alert_templates: makeAlertTemplates(),
-        status_templates: STATUS_TEMPLATES,
-        templates_rendered: renderStatusTemplates(client, st),
       };
+      return sync ? make() : withFakeLoading(650, make);
     }
     if (url.startsWith("/api/client/snapshots/stop")) {
       return { ok: true, stopped: true };
     }
     if (url.startsWith("/api/client/snapshots/start")) {
       const client = body.client || "Vaishali Travels";
-      return { ok: true, job_id: `demo-job-${encodeURIComponent(client)}`, status: "done" };
+      return sync ? { ok: true, job_id: `demo-job-${encodeURIComponent(client)}`, status: "done" }
+        : withFakeLoading(420, () => ({ ok: true, job_id: `demo-job-${encodeURIComponent(client)}`, status: "done" }));
     }
     if (url.startsWith("/api/client/snapshots/status") || url.startsWith("/api/client/snapshots")) {
-      const qs = new URLSearchParams(url.split("?")[1] || "");
-      const jobClient = qs.get("job_id") ? decodeURIComponent(qs.get("job_id").replace(/^demo-job-/, "")) : "";
-      const client = body.client || jobClient || "Vaishali Travels";
-      const map = d.mappings[client] || d.mappings["Vaishali Travels"];
-      const st = d.statusByOrg[map.org_id];
-      const items = d.snapsByOrg[map.org_id] || [];
-      const isOffline = body.mode === "offline" || body.mode === "offline_list";
-      const compImg = isOffline
-        ? makeFrameSvg({ badge: "OFFLINE LIST", color: "#ef4444", plate: `${client} (${st.offline} offline)`, channel: "VEHICLE STATUS", tsText: fmtDateTime(new Date()), location: "Demo Export Preview", speed: "Offline report" })
-        : makeCompositeSvg(client, items);
-      return {
-        ok: true,
-        done: true,
-        status: "done",
-        counts: st,
-        items,
-        composite: {
-          mode: isOffline ? "offline_list" : "live",
-          image_url: compImg,
-          loaded_count: items.length,
-          total_opened: items.length,
-          attempted_count: items.length,
-          has_connecting: false,
+      const build = async () => {
+        const qs = new URLSearchParams(url.split("?")[1] || "");
+        const jobClient = qs.get("job_id") ? decodeURIComponent(qs.get("job_id").replace(/^demo-job-/, "")) : "";
+        const client = body.client || jobClient || "Vaishali Travels";
+        const map = d.mappings[client] || d.mappings["Vaishali Travels"];
+        const st = d.statusByOrg[map.org_id];
+        const items = d.snapsByOrg[map.org_id] || [];
+        const isOffline = body.mode === "offline" || body.mode === "offline_list";
+        const compImg = isOffline
+          ? await makeOfflineImage(client, st.offline)
+          : await makeCompositeImage(client, items);
+        return {
+          ok: true,
+          done: true,
+          status: "done",
           counts: st,
-        },
+          items,
+          composite: {
+            mode: isOffline ? "offline_list" : "live",
+            image_url: compImg,
+            loaded_count: items.length,
+            total_opened: items.length,
+            attempted_count: items.length,
+            has_connecting: false,
+            counts: st,
+          },
+        };
       };
+      return sync ? build() : withFakeLoading(850, build);
     }
     if (url.startsWith("/api/client/alert/refresh")) {
-      return { ok: true, refreshed: true };
+      return sync ? { ok: true, refreshed: true } : withFakeLoading(500, () => ({ ok: true, refreshed: true }));
     }
     if (url.startsWith("/api/mappings")) {
       return { ok: true, items: Object.values(d.mappings), orgs: d.orgs };
@@ -426,27 +578,49 @@
       return { ok: true, items: d.outbox };
     }
     if (url.startsWith("/api/whatsapp/send")) {
-      d.outbox.unshift({
-        id: `demo-out-${Date.now()}`,
-        client: body.client || "Demo client",
-        message: body.message || body.caption || "",
-        time: fmtDateTime(new Date()),
-        status: "simulated",
+      const make = () => {
+        d.outbox.unshift({
+          id: `demo-out-${Date.now()}`,
+          client: body.client || "Demo client",
+          message: body.message || body.caption || "",
+          time: fmtDateTime(new Date()),
+          status: "simulated",
+        });
+        return { ok: true, dry_run: true, simulated: true, confirmed: true };
+      };
+      if (sync) return make();
+      // Let the user preview the animated paper-rocket launch during demo send!
+      const bar = document.getElementById("wa-delivery");
+      const txt = document.getElementById("wa-delivery-text");
+      if (bar && txt) {
+        bar.classList.remove("hidden");
+        bar.classList.add("needs-review");
+        txt.textContent = "Waiting for WhatsApp confirmation…";
+      }
+      return sleep(1550).then(() => {
+        const res = make();
+        if (bar && txt) {
+          bar.classList.remove("needs-review");
+          txt.textContent = "1 WhatsApp post simulated";
+        }
+        return res;
       });
-      return { ok: true, dry_run: true, simulated: true, confirmed: true };
     }
     if (url.startsWith("/api/crm/save")) {
-      const row = d.clients.find((c) => c.client === body.client);
-      if (row) {
-        row.status = body.status || "No Misalignment";
-        row.liveVehicles = String(body.liveVehicles ?? "");
-        row.alertCount = String(body.alertCount ?? "");
-        row.lastUpdated = `${fmtShortTime(new Date())} · Demo`;
-      }
-      return { ok: true, dry_run: true, simulated: true };
+      const make = () => {
+        const row = d.clients.find((c) => c.client === body.client);
+        if (row) {
+          row.status = body.status || "No Misalignment";
+          row.liveVehicles = String(body.liveVehicles ?? "");
+          row.alertCount = String(body.alertCount ?? "");
+          row.lastUpdated = `${fmtShortTime(new Date())} · Demo`;
+        }
+        return { ok: true, dry_run: true, simulated: true };
+      };
+      return sync ? make() : withFakeLoading(520, make);
     }
     return null;
   }
 
-  window.FleetDemo = { handles, handle, reset: () => { db = buildDb(); } };
+  window.FleetDemo = { handles, handle, images: CAM_IMAGES, reset: () => { db = buildDb(); } };
 })();

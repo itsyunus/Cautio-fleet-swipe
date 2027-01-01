@@ -272,11 +272,47 @@
     if (grp) requestAnimationFrame(() => syncCapsule(grp, false));
   }
 
-  // Agency: dismiss the floating Filters popover effortlessly on outside click.
+  // Move "Alert filters" button into Snapshot preview header beside Open gallery,
+  // keeping existing click listeners intact.
+  function installSnapshotFilterPlacement() {
+    const btn = document.getElementById("btn-show-alerts-filters");
+    const heading = document.querySelector("#snapshot-composite-wrap .preview-heading");
+    const galleryBtn = document.getElementById("open-gallery");
+    if (!btn || !heading || btn.closest(".preview-heading")) return;
+
+    let wrap = heading.querySelector(".lg-preview-actions");
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.className = "lg-preview-actions";
+      heading.appendChild(wrap);
+    }
+    wrap.appendChild(btn);
+    if (galleryBtn) wrap.appendChild(galleryBtn);
+  }
+
+  // Hover-expanding right-edge Filters rail (matches left Live vertical rail).
   function installFilterDismiss() {
     const filters = document.getElementById("alert-types");
     const bar = document.querySelector(".alert-filter-bar");
     if (!filters || !bar) return;
+
+    let hoverCloseTimer = 0;
+    bar.addEventListener("pointerenter", () => {
+      if (window.innerWidth > 960) {
+        clearTimeout(hoverCloseTimer);
+        filters.open = true;
+      }
+    });
+    bar.addEventListener("pointerleave", () => {
+      if (window.innerWidth > 960) {
+        clearTimeout(hoverCloseTimer);
+        hoverCloseTimer = setTimeout(() => {
+          if (!bar.matches(":hover") && !bar.contains(document.activeElement)) {
+            filters.open = false;
+          }
+        }, 260);
+      }
+    });
     document.addEventListener("pointerdown", (e) => {
       if (filters.open && !bar.contains(e.target)) {
         filters.open = false;
@@ -442,6 +478,7 @@
     applyVariant(initial, false);
     initCapsules();
     installMenuGlassAndBarState();
+    installSnapshotFilterPlacement();
     installFilterDismiss();
     installCollapsibleFleetStrip();
     installWaBadgeAccessibility();
