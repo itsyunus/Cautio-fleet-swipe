@@ -6,11 +6,14 @@ import {runInNewContext} from "node:vm";
 const background = readFileSync(new URL("../chrome-bridge/background.js",import.meta.url),"utf8");
 const dispatch = background.slice(background.indexOf("let waSendInFlight = false;"),background.indexOf("async function probeCapabilities"));
 const ver = JSON.parse(readFileSync(new URL("../chrome-bridge/manifest.json",import.meta.url),"utf8")).version;
-function startWorker(storage,sendTabMessage) {
+function startWorker(storage,sendTabMessage,maxBytes=Infinity) {
   const env = {
     chrome:{storage:{local:{
       async get(){return structuredClone(storage);},
-      async set(patch){Object.assign(storage,structuredClone(patch));},
+      async set(patch){
+        if (JSON.stringify({...storage,...patch}).length > maxBytes) throw Error("QUOTA_BYTES exceeded");
+        Object.assign(storage,structuredClone(patch));
+      },
     }},runtime:{getManifest:()=>({version:ver})}},
     ensureInviteTitleCacheLoaded:async()=>{},
     findWhatsAppTab:async()=>({id:5,autoDiscardable:false}),
@@ -84,6 +87,37 @@ test("if the worker cannot persist an attempt, nothing is handed to WhatsApp",as
   const result=await post(report);
   assert.equal(result.ok,false);
   assert.match(result.error,/storage/);
+  assert.equal(calls,0);
+});
+
+test("long captions fit the compact ledger and still block duplicates after restart",async()=>{
+  const storage={};
+  let calls=0;
+  const tab=async (id,{payload})=>{calls++;return {ok:true,dispatched:true,request_id:payload.request_id};};
+  const message={group_name:"Example",message:"Long fleet update ".repeat(3000),request_id:"long"};
+  assert.equal((await startWorker(storage,tab,2000)(message)).ok,true);
+  assert.ok(JSON.stringify(storage).length < 2000);
+  assert.equal((await startWorker(storage,tab,2000)({...message,request_id:"repeat"})).duplicateBlocked,true);
+  assert.equal(calls,1);
+});
+
+test("legacy pending and sent entries remain effective after compacting",async()=>{
+  const now=Date.now();
+  const storage={cautio_wa_sent_ledger_v1:{"summary:example||hour-14-clear":now},
+    cautio_wa_pending_v1:{"alert:example||A":{id:"old",at:now,inflight:false}}};
+  let calls=0;
+  const post=startWorker(storage,async()=>{calls++;return {ok:true,verified:true};});
+  assert.equal((await post(report)).duplicateBlocked,true);
+  assert.equal((await post({...report,summary_id:"",alert_id:"A"})).sendAttempted,true);
+  assert.equal(calls,0);
+  assert.equal((await post({...report,summary_id:"new",request_id:"new"})).ok,true);
+  assert.ok(Object.keys(storage.cautio_wa_pending_v1).every(k=>k.startsWith("k2:")));
+});
+
+test("a genuine quota failure reports no send and never dispatches",async()=>{
+  let calls=0;
+  const result=await startWorker({},async()=>{calls++;},1)(report);
+  assert.match(result.error,/storage is full.*No message was sent/);
   assert.equal(calls,0);
 });
 

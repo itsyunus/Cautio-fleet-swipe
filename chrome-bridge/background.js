@@ -328,6 +328,25 @@ let waLedgerLoaded = false;
 const waSentLedger = new Map();
 const inFlightWaRequests = new Set();
 
+// Keep repeated captions and group aliases out of the stored send ledger.
+// Four independent 32-bit accumulators make a compact, stable lookup key.
+function compactWaLedgerKey(value) {
+  const s = String(value);
+  if (s.startsWith("k2:")) return s;
+  let a = 2166136261, b = 5381, c = 0x9e3779b9, d = 0x85ebca6b;
+  for (let i = 0; i < s.length; i++) {
+    const n = s.charCodeAt(i);
+    a = Math.imul(a ^ n, 16777619);
+    b = Math.imul(b ^ n, 33);
+    c = Math.imul(c ^ n, 0x27d4eb2d);
+    d = Math.imul(d ^ n, 0x165667b1);
+  }
+  return "k2:" + [a, b, c, d].map(n => (n >>> 0).toString(16).padStart(8, "0")).join("");
+}
+function migrateWaLedgerKey(key) {
+  return /^(?:summary|alert|veh|fp|media):/.test(key) ? compactWaLedgerKey(key) : key;
+}
+
 function stripWaLedgerText(s) {
   return String(s || "")
     .replace(/[*_~`]+/g, "")
@@ -354,10 +373,16 @@ async function ensureWaSentLedgerLoaded() {
   const res = await chrome.storage.local.get([WA_SENT_LEDGER_KEY, WA_PENDING_KEY]);
   const now = Date.now();
   for (const [k,ts] of Object.entries(res[WA_SENT_LEDGER_KEY] || {})) {
-    if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) waSentLedger.set(k,ts);
+    if (typeof ts === "number" && now - ts < WA_LEDGER_MAX_AGE_MS) {
+      const key = migrateWaLedgerKey(k);
+      waSentLedger.set(key, Math.max(ts, waSentLedger.get(key) || 0));
+    }
   }
   for (const [key, record] of Object.entries(res[WA_PENDING_KEY] || {})) {
-    if (Date.now() - record.at < WA_LEDGER_MAX_AGE_MS) waPending.set(key, record);
+    if (record && Number.isFinite(record.at) && Date.now() - record.at < WA_LEDGER_MAX_AGE_MS) {
+      const compact = migrateWaLedgerKey(key);
+      if (!waPending.has(compact) || waPending.get(compact).at < record.at) waPending.set(compact, record);
+    }
   }
   waLedgerLoaded = true;
 }
@@ -419,11 +444,11 @@ function getWaLedgerKeys(payload, extraTitle = "") {
   return {
     requestId,
     stageId,
-    summaryKeys: payload?.summary_id ? aliases.map(t => `summary:${t}||${payload.summary_id}`) : [],
-    alertKeys: alertId ? aliases.map((t) => `alert:${t}||${alertId}`) : [],
-    vehKeys: veh && alertType && !payload?.summary_id ? aliases.map((t) => `veh:${t}||${veh}||${alertType}`) : [],
-    fpKeys: alertId || payload?.summary_id ? [] : aliases.map((t) => `fp:${t}||${msg}||${mediaDigest}`),
-    mediaKeys: !payload?.summary_id && mediaDigest ? aliases.map((t) => `media:${t}||${mediaDigest}`) : [],
+    summaryKeys: payload?.summary_id ? aliases.map(t => compactWaLedgerKey(`summary:${t}||${payload.summary_id}`)) : [],
+    alertKeys: alertId ? aliases.map(t => compactWaLedgerKey(`alert:${t}||${alertId}`)) : [],
+    vehKeys: veh && alertType && !payload?.summary_id ? aliases.map(t => compactWaLedgerKey(`veh:${t}||${veh}||${alertType}`)) : [],
+    fpKeys: alertId || payload?.summary_id ? [] : aliases.map(t => compactWaLedgerKey(`fp:${t}||${msg}||${mediaDigest}`)),
+    mediaKeys: !payload?.summary_id && mediaDigest ? aliases.map(t => compactWaLedgerKey(`media:${t}||${mediaDigest}`)) : [],
   };
 }
 
@@ -511,9 +536,12 @@ async function dispatchToWaTab(tabId, type, payload) {
   if (!staging) {
     for (const key of slots) waPending.set(key,record);
     try { await persistWaSentLedger(); }
-    catch {
+    catch (err) {
       for (const [key,old] of prior) old ? waPending.set(key,old) : waPending.delete(key);
-      return {ok:false,error:"Could not save the WhatsApp send guard. Free browser storage and retry."};
+      const quota = /quota|bytes|storage full/i.test(String(err?.message || err));
+      return {ok:false,error:quota
+        ? "Could not save the WhatsApp send guard because Chrome storage is full. No message was sent."
+        : "Could not save the WhatsApp send guard in Chrome storage. No message was sent. Reload the bridge and retry."};
     }
   }
   const res = await sendTabMessage(tabId,{type,payload}).catch(() => null);
