@@ -258,6 +258,25 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.page.locator("video").evaluate_all("vs => vs.filter(v => v.readyState >= 2).length"), 3)
         return result["opened"]
 
+    def test_bridge_matches_adjacent_badges_in_reordered_players(self):
+        self.install_bridge()
+        self.page.evaluate("""() => {
+            const panel = document.querySelector('aside');
+            const open = panel.onclick;
+            panel.onclick = e => {
+                open(e);
+                const tile = grid.lastElementChild;
+                tile.querySelector('span').outerHTML =
+                    '<span>' + e.target.textContent + '</span><span>TEST123</span>';
+                grid.prepend(tile);
+            };
+        }""")
+        result = self.page.evaluate("""async () => {
+            const {targets} = await send("CAUTIO_SCAN_LIVE_SETUP", {channel:"ALL"});
+            return send("CAUTIO_OPEN_BATCH", {targets, waitMs:1500, allowCrop:false});
+        }""")
+        self.assertEqual([item["channel"] for item in result["opened"]], ["ADAS", "DMS", "REAR"])
+
     def test_bridge_static_icons(self):
         opened = self.bridge_batch()
         self.assertEqual([i["channel"] for i in opened], ["ADAS", "DMS", "REAR"])

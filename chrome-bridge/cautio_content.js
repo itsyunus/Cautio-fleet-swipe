@@ -810,7 +810,10 @@ if (!window.__cautioContentInstalled) {
     if (!tile) return fallbackInfo;
     const raw = (tile.innerText || "").replace(/\s+/g, " ").trim();
     const chMatch = raw.match(/\b(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Ch\s*\d+)\b/i);
-    const channel = chMatch ? chMatch[1].toUpperCase() : fallbackInfo.channel;
+    // Adjacent inline badges can read as "DMSTEST123" in innerText.
+    const badge = Array.from(tile.querySelectorAll("span,button,div"))
+      .find(el => !el.childElementCount && CAM_PILL_RE.test(el.textContent.trim()) && isElVisible(el));
+    const channel = (badge?.textContent.trim() || chMatch?.[1] || fallbackInfo.channel).toUpperCase();
     const rawTokens = raw.split(/\s+/);
     if (knownPlates && knownPlates.size) {
       for (const tok of rawTokens) {
@@ -989,11 +992,11 @@ if (!window.__cautioContentInstalled) {
       taintedBlocked: 0,
     };
 
-    for (let idx = 0; idx < mediaEls.length; idx++) {
-      const media = mediaEls[idx];
-      if (!media || !media.isConnected) continue;
+    // A slow ImageCapture.grabFrame must not delay starting the other tracks.
+    await Promise.all(mediaEls.map(async (media, idx) => {
+      if (!media || !media.isConnected) return;
       // Background players may provide a live track before the element has a box.
-      if (!isElVisible(media) && !(media.tagName === "VIDEO" && media.srcObject?.getVideoTracks?.().length)) continue;
+      if (!isElVisible(media) && !(media.tagName === "VIDEO" && media.srcObject?.getVideoTracks?.().length)) return;
 
       let hasVideoDims = true;
       let liveTrack = null;
@@ -1011,17 +1014,17 @@ if (!window.__cautioContentInstalled) {
           : [];
         liveTrack = tracks.find((t) => t && t.readyState === "live" && t.enabled) || null;
         if (liveTrack) stats.liveTracksFound++;
-        if (!hasVideoDims && !liveTrack) continue;
+        if (!hasVideoDims && !liveTrack) return;
       } else if (media.tagName === "CANVAS") {
-        if (media.width < 120 || media.height < 75) continue;
+        if (media.width < 120 || media.height < 75) return;
       } else if (media.tagName === "IMG") {
-        if (!media.complete || media.naturalWidth < 160 || media.naturalHeight < 90) continue;
+        if (!media.complete || media.naturalWidth < 160 || media.naturalHeight < 90) return;
       }
 
       const tile = findSingleTileRoot(media, scope) || tiles.find((t) => t.contains(media)) || media.parentElement;
       if (hasVisibleStatusBlock(tile)) {
         stats.connectingBlocked++;
-        continue;
+        return;
       }
 
       const fallback = fallbackTargets[idx] || fallbackTargets[0] || { plate: `Vehicle ${idx + 1}`, channel: "CAM" };
@@ -1029,9 +1032,9 @@ if (!window.__cautioContentInstalled) {
       const key = `${info.plate}__${info.channel}`;
       if (!fallbackTargets.some(t => t.plate === info.plate && t.channel === info.channel)) {
         stats.unmatchedTiles++;
-        continue;
+        return;
       }
-      if (!allowCrop && capturedMap.get(key)?.dataUrl) continue;
+      if (!allowCrop && capturedMap.get(key)?.dataUrl) return;
       const tileRect = allowCrop ? buildTileCropRect(media) : null;
 
       let dataUrl = "";
@@ -1059,7 +1062,7 @@ if (!window.__cautioContentInstalled) {
 
       if (blankCanvas && !dataUrl) {
         stats.blankFramesSkipped++;
-        continue;
+        return;
       }
       if (tainted && !dataUrl) {
         stats.taintedBlocked++;
@@ -1085,7 +1088,7 @@ if (!window.__cautioContentInstalled) {
           ticksLive: (prev?.ticksLive || 0) + 1,
         });
       }
-    }
+    }));
     return stats;
   }
 
@@ -1351,9 +1354,9 @@ if (!window.__cautioContentInstalled) {
       const step = Math.max(160, Math.round(curScroll.clientHeight * 0.65));
       for (let pos = step; pos <= maxScroll + step; pos += step) {
         curScroll.scrollTop = Math.min(pos, maxScroll);
-        await sleep(150);
+        await waitForPlayerChange(150, null, true);
         grab();
-        if (pos >= maxScroll) break;
+        if ((expected && map.size >= expected) || pos >= maxScroll) break;
       }
       if (curScroll.scrollTop) {
         curScroll.scrollTop = 0;
@@ -1908,6 +1911,13 @@ if (!window.__cautioContentInstalled) {
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: String(err) }));
       return true;
+    }
+    if ((msg.type === "CAUTIO_SCAN_LIVE_SETUP" || msg.type === "CAUTIO_OPEN_BATCH") && msg.payload?.orgId) {
+      const org = new URL(location.href).searchParams.get("orgs");
+      if (org !== msg.payload.orgId && org !== msg.payload.orgId + ":0") {
+        sendResponse({ok:false, orgChanged:true, error:"Live Tracking switched organisations. Retry this client."});
+        return false;
+      }
     }
     if (msg.type === "CAUTIO_SCAN_LIVE_SETUP") {
       scanLiveSetup(msg.payload || {})

@@ -14,7 +14,7 @@ function bridge(setup, handle = () => null) {
     url: "https://ind-1.cautio.ai/fleet-live-monitoring/live-tracking?orgs=test:0",
   };
   const env = {
-    importScripts() {}, URL, AbortController, setInterval() {}, clearInterval() {},
+    importScripts() {}, URL, crypto, AbortController, setInterval() {}, clearInterval() {},
     // Leave the unrelated local-server polling loop pending.
     fetch: () => new Promise(() => {}), setTimeout, clearTimeout,
     chrome: {
@@ -194,6 +194,11 @@ test("Stop & Use returns partial frames from a stalled first batch and ignores l
   assert.equal((await send({ ...partial, batchId: "stale" })).ok, false);
   assert.equal((await send(partial)).ok, true);
   assert.equal(env.getSnapshotJobStatus(job_id).progress.captured_count, 1);
+  const poll = after => send({ type: "LOCAL_API", path: "/api/client/snapshots/status?job_id=" + job_id + "&after=" + after });
+  const preview = await poll(0);
+  assert.equal(preview.previews[0].dataUrl, jpeg);
+  assert.equal(preview.previews[0].plate, targets[1].plate);
+  assert.equal((await poll(1)).previews.length, 0);
   const stop = await send({ type: "LOCAL_API", path: "/api/client/snapshots/stop", method: "POST", body: { job_id, cancel: false } });
   assert.equal(stop.ok, true);
   await flush();
@@ -260,4 +265,57 @@ test("all 1–50 camera layouts fit without overlap or missing last-row tiles", 
     if (n === 3) assert.deepEqual([width, height, tiles[2].y, tiles[2].h], [1045, 576, 289, 282]);
     if (n === 14) assert.deepEqual([width, height, tiles[12].y, tiles[12].h], [1374, 793, 538, 250]);
   }
+});
+
+function accelerateTimeouts(env) {
+  const realTimer = env.setTimeout;
+  env.setTimeout = (fn, ms) => realTimer(fn, ms >= 350 ? 5 : ms);
+}
+
+test("a missing clear reply cannot trap captured frames in Building snapshot", async () => {
+  const { env, capture } = bridge({ ...live, targets: targets.slice(0, 1) }, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") return { ok:true, opened:[{ ...targets[0], dataUrl:jpeg }] };
+    if (msg.type === "CAUTIO_CLEAR_VIDEOS") return new Promise(() => {});
+  });
+  accelerateTimeouts(env);
+  const result = await capture("live");
+  assert.equal(result.composite.loaded_count, 1);
+});
+
+test("an unresponsive player batch returns verified partial frames without more clicks", async () => {
+  let batch, opens = 0, stops = 0;
+  const { env, send } = bridge(live, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") {
+      batch = msg.payload;
+      opens++;
+      return new Promise(() => {});
+    }
+    if (msg.type === "CAUTIO_STOP_BATCH") stops++;
+  });
+  accelerateTimeouts(env);
+  const { job_id } = env.startSnapshotJob("test");
+  await flush();
+  await send({type:"CAUTIO_BATCH_FRAMES", jobId:job_id, batchId:batch.batchId,
+    opened:[{ ...targets[0], dataUrl:jpeg }]});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const r = env.getSnapshotJobStatus(job_id);
+  assert.equal(r.status, "done");
+  assert.equal(r.composite.loaded_count, 1);
+  assert.equal(r.composite.attempted_count, 7);
+  assert.deepEqual([opens, stops], [1, 1]);
+});
+
+test("failed DPoP signing stops the fallback instead of retrying each chunk", async () => {
+  let attempts = 0;
+  const { capture } = bridge(live, msg => {
+    if (msg.type === "CAUTIO_OPEN_BATCH") return {ok:true, opened:[]};
+    if (msg.type === "CAUTIO_API_BATCH") {
+      attempts++;
+      return {ok:true, results:msg.calls.map(() => ({ok:false, signingFailed:true, status:0, error:"DPoP signing timed out twice."}))};
+    }
+  });
+  const result = await capture("live", vehicles);
+  assert.equal(result.ok, false);
+  assert.equal(attempts, 1);
+  assert.match(result.error, /DPoP signing timed out twice/);
 });

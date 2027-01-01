@@ -116,3 +116,53 @@ class GalleryTests(unittest.TestCase):
         page.set_viewport_size({"width": 640, "height": 690})
         page.keyboard.press("ArrowLeft")
         self.assertTrue(page.locator("#gallery-thumbs").evaluate("el=>el.scrollLeft>0"))
+
+    def test_stalled_capture_shows_progress_then_retry_without_empty_preview(self):
+        page = self.open_workspace(1366, 768)
+        page.evaluate("""() => {
+            const original = window.api;
+            window.api = async (url, opts) => {
+                if (url.startsWith("/api/client/snapshots/status?")) {
+                    if (window.failScan) throw Error("Cautio stopped responding");
+                    const previews = url.endsWith("&after=0") ? [{
+                        plate:"TEST123", channel:"ADAS", dataUrl:document.createElement("canvas").toDataURL()
+                    }] : [];
+                    return {status:"running",previews,progress:{message:"Opening cameras",captured_count:1}};
+                }
+                return original(url, opts);
+            };
+        }""")
+        page.click("#home-gallery")
+        page.wait_for_selector("#btn-snap-stop-use")
+        self.assertTrue(page.is_hidden("#snapshot-composite-wrap"))
+        self.assertTrue(page.is_visible("#btn-snap-cancel"))
+        page.wait_for_function("document.querySelector('#snap-progress-frames img')?.naturalWidth > 0")
+        self.assertEqual(page.inner_text("#snap-progress-frames figcaption"), "TEST123 · ADAS")
+        self.assertTrue(page.is_disabled("#btn-allclear-send"))
+        page.evaluate("window.failScan=true")
+        page.wait_for_selector("#btn-retry-snap-inline")
+        self.assertEqual(page.locator("#snap-progress-frames img").count(), 0)
+        self.assertTrue(page.is_hidden("#snapshot-composite-wrap"))
+        self.assertTrue(page.is_disabled("#btn-allclear-send"))
+
+    def test_switch_client_drops_incoming_frames_and_resets_capture_buttons(self):
+        page = self.open_workspace(1366, 768)
+        page.evaluate("""() => {
+            const original = window.api;
+            window.api = async (url, opts) => {
+                if (url.startsWith("/api/client/snapshots/status?")) return {
+                    status:"running", progress:{captured_count:1},
+                    previews:[{plate:"TEST123",channel:"ADAS",dataUrl:document.createElement("canvas").toDataURL()}]
+                };
+                if (url.endsWith("/snapshots/stop")) { window.cancelled=JSON.parse(opts.body); return {ok:true}; }
+                return original(url, opts);
+            };
+        }""")
+        page.click("#home-gallery")
+        page.wait_for_selector("#snap-progress-frames img")
+        page.evaluate("selectClient('Other client')")
+        self.assertTrue(page.evaluate("window.cancelled.cancel"))
+        self.assertEqual(page.evaluate("state.snapshotPreviews.length"), 0)
+        self.assertEqual(page.locator("#snap-progress-frames img").count(), 0)
+        self.assertTrue(page.is_enabled("#btn-capture-snapshots"))
+        self.assertTrue(page.is_hidden("#camera-gallery"))

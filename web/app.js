@@ -46,6 +46,8 @@ const state = {
   snapshotChannel: "ADAS",
   snapshotMaxVehicles: "all",
   snapshotLoading: false,
+  snapshotPreviews: [],
+  snapshotMode: "live",
   snapshotProgress: null,
   snapshotJobId: null,
   stoppingSnapshotId: null,
@@ -1983,6 +1985,12 @@ async function selectClient(clientName, { preserveDeckView = false, afterSave = 
     state.snapshotRebuilding = false;
     state.snapshotComposite = null;
     state.snapshotLoading = false;
+    state.snapshotPreviews = [];
+    $("snapshot-grid").replaceChildren();
+    $("btn-capture-snapshots").disabled = false;
+    $("btn-capture-snapshots").textContent = "Capture snapshots";
+    $("btn-capture-offline-list").disabled = false;
+    $("btn-capture-offline-list").textContent = "Offline vehicles";
     state.snapshotProgress = null;
     state.snapshotJobId = null;
     state.snapshotError = null;
@@ -2492,7 +2500,10 @@ async function captureLiveSnapshotView(mode = "live") {
   const offBtn = $("btn-capture-offline-list");
   const sendBtn = $("btn-allclear-send");
   state.snapshotLoading = true;
-  state.snapshotProgress = { message: "Starting live camera scan across active vehicles...", captured_count: 0, scanned_count: 0, total_targets: 0 };
+  state.snapshotMode = cleanMode;
+  state.snapshotPreviews = [];
+  $("snapshot-grid").replaceChildren();
+  state.snapshotProgress = { message: isOfflineList ? "Collecting offline vehicles…" : "Starting live camera scan across active vehicles...", captured_count: 0, scanned_count: 0, total_targets: 0 };
   state.snapshotJobId = null;
   state.snapshotComposite = null;
   state.snapshotSidePanelUrl = "";
@@ -2540,6 +2551,7 @@ async function captureLiveSnapshotView(mode = "live") {
       }
       state.snapshotJobId = startRes.job_id;
       state.stoppingSnapshotId = null;
+      renderSnapshotGrid();
 
       while (true) {
         const stopping = state.stoppingSnapshotId === startRes.job_id;
@@ -2548,8 +2560,11 @@ async function captureLiveSnapshotView(mode = "live") {
           api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: startRes.job_id, cancel: true }) }).catch(() => {});
           return;
         }
-        const st = await api(`/api/client/snapshots/status?job_id=${encodeURIComponent(startRes.job_id)}`);
+        const st = await api(`/api/client/snapshots/status?job_id=${encodeURIComponent(startRes.job_id)}&after=${state.snapshotPreviews.length}`);
         if (seq !== state.snapshotSeq || state.activeClient !== reqClient) return;
+        if (st.status === "running" && Array.isArray(st.previews)) {
+          state.snapshotPreviews.push(...st.previews);
+        }
         if (st.progress) {
           state.snapshotProgress = st.progress;
           renderSnapshotGrid();
@@ -2603,7 +2618,6 @@ async function captureLiveSnapshotView(mode = "live") {
         $("allclear-message-input").value = $("allclear-message-input").value.replace(/\bat\s+\d{1,2}:\d{2}\s*[AP]M\b/i, `at ${nowClockTime()}`);
       }
     }
-    renderSnapshotGrid();
     let msg = `Captured ${state.snapshots.length} snapshot(s)`;
     if (isOffResult) {
       msg = "Offline Vehicles status screenshot captured!";
@@ -2622,6 +2636,7 @@ async function captureLiveSnapshotView(mode = "live") {
   } finally {
     if (seq === state.snapshotSeq && state.activeClient === reqClient) {
       state.snapshotLoading = false;
+      state.snapshotPreviews = [];
       state.snapshotJobId = null;
       if (btn) {
         btn.disabled = false;
@@ -2656,6 +2671,7 @@ function renderSnapshotProgress(grid) {
           <button id="btn-snap-stop-use" type="button" class="btn btn-primary btn-sm hidden"></button>
           <button id="btn-snap-cancel" type="button" class="btn btn-ghost btn-sm hidden">Cancel scan</button>
         </div>
+        <div id="snap-progress-frames"></div>
       </div>`;
     $("btn-snap-stop-use").onclick = async () => {
       const jobId = state.snapshotJobId;
@@ -2678,6 +2694,7 @@ function renderSnapshotProgress(grid) {
       if (!jid) return;
       state.snapshotSeq++;
       state.snapshotLoading = false;
+      state.snapshotPreviews = [];
       state.snapshotJobId = null;
       state.stoppingSnapshotId = null;
       api("/api/client/snapshots/stop", { method: "POST", body: JSON.stringify({ job_id: jid, cancel: true }) }).catch(() => {});
@@ -2688,6 +2705,20 @@ function renderSnapshotProgress(grid) {
       renderSnapshotGrid();
       toast("Snapshot scan cancelled");
     };
+  }
+  // Keep incoming frames separate from the final, postable snapshot.
+  const strip = $("snap-progress-frames");
+  const previews = state.snapshotPreviews || [];
+  for (let i = strip.childElementCount; i < previews.length; i++) {
+    const frame = previews[i];
+    const tile = document.createElement("figure");
+    const image = new Image();
+    image.alt = "";
+    image.src = frame.dataUrl;
+    const caption = document.createElement("figcaption");
+    caption.textContent = `${frame.plate} · ${frame.channel}`;
+    tile.append(image, caption);
+    strip.append(tile);
   }
   const progress = state.snapshotProgress || {};
   const count = progress.captured_count || 0;
@@ -2763,7 +2794,7 @@ function renderSnapshotGrid() {
     const prefix = isConnErr ? "Cannot save/post while cameras are still Connecting:" : "Snapshot View error:";
     grid.innerHTML = `<div class="alert-box" style="grid-column:1/-1;text-align:center;border-color:rgba(239,68,68,0.5);background:var(--red-dim);color:var(--red);"><strong>${prefix}</strong> ${escapeHtml(state.snapshotError)}<br/><br/><button id="btn-retry-snap-inline" class="btn btn-amber btn-sm">↻ Retry Snapshot View</button></div>`;
     const retryBtn = $("btn-retry-snap-inline");
-    if (retryBtn) retryBtn.onclick = () => captureLiveSnapshotView("live");
+    if (retryBtn) retryBtn.onclick = () => captureLiveSnapshotView(state.snapshotMode || "live");
     return;
   }
   if (!state.snapshots.length && !state.snapshotComposite) {

@@ -101,13 +101,15 @@ async function withTabEditRetry(fn, retries = 4) {
   throw lastErr;
 }
 
-async function waitForTabComplete(tabId, timeoutMs = 15000) {
+async function waitForTabComplete(tabId, timeoutMs = 15000, orgId = "") {
   const start = Date.now();
   let latest = null;
   while (Date.now() - start < timeoutMs) {
     latest = await chrome.tabs.get(tabId).catch(() => null);
     if (!latest) return null;
-    if (latest.status === "complete" && !latest.discarded) return latest;
+    const arrived = !orgId || cautioTabMatchesOrg(latest.url, orgId) || /\/login|auth\.cautio\.ai/.test(latest.url || "");
+    if (latest.status === "complete" && !latest.discarded && arrived &&
+        (!orgId || (!latest.pendingUrl && !latest.frozen))) return latest;
     await sleep(300);
   }
   return latest;
@@ -874,16 +876,14 @@ async function ensureCautioTab(targetUrl = null, orgId = "", activate = false) {
   let tab = await findCautioTab();
   if (!tab) {
     tab = await chrome.tabs.create({ url: targetUrl || `${CAUTIO_BASE}/fleet-live-monitoring/live-tracking`, active: activate });
-    await sleep(1800);
   } else {
-    if (tab.discarded || tab.status === "unloaded") {
+    if (tab.frozen || tab.discarded || tab.status === "unloaded") {
       await chrome.tabs.reload(tab.id).catch(() => {});
       tab = (await waitForTabComplete(tab.id, 18000)) || tab;
     }
     const isSame = targetUrl && (orgId ? cautioTabMatchesOrg(tab.url, orgId) : tab.url === targetUrl);
     if (targetUrl && !isSame) {
-      await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: targetUrl, ...(activate ? { active: true } : {}) }));
-      await sleep(1500);
+      tab = await withTabEditRetry(() => chrome.tabs.update(tab.id, { url: targetUrl, ...(activate ? { active: true } : {}) }));
     } else if (activate) {
       await withTabEditRetry(() => chrome.tabs.update(tab.id, { active: true }));
     }
@@ -892,7 +892,7 @@ async function ensureCautioTab(targetUrl = null, orgId = "", activate = false) {
     tab = (await focusWindowAndTab(tab.id)) || tab;
   }
   if (tab?.id) {
-    tab = (await waitForTabComplete(tab.id, 15000)) || tab;
+    tab = (await waitForTabComplete(tab.id, 15000, orgId)) || tab;
   }
   return tab;
 }
@@ -1206,6 +1206,19 @@ async function fetchImageAsDataUrlInBg(url, cache = "default") {
 
 const snapshotJobs = new Map();
 
+// Chrome can leave a message port open indefinitely in a frozen tab. Bound
+// each step independently so large fleets can continue while making progress.
+async function snapshotStep(task, ms, fallback) {
+  let timer;
+  try {
+    return await Promise.race([task, new Promise(resolve => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function pruneOldSnapshotJobs() {
   const cutoff = Date.now() - 15 * 60 * 1000;
   for (const [id, j] of snapshotJobs.entries()) {
@@ -1288,17 +1301,25 @@ function matchSnapshotTargetDevice(vehicles, target) {
 
 async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehicles, diag, job, onFrame) {
   if (!missingTargets?.length) return [];
+  const request = calls => {
+    const pending = cautioBatch(calls);
+    return job ? Promise.race([pending, job.interrupted.then(() => [])]) : pending;
+  };
   let vehicles = Array.isArray(passedVehicles) && passedVehicles.length ? passedVehicles : [];
   if (!vehicles.length) {
     for (const entityType of [0, 1]) {
       if (job?.cancelled || job?.stopEarly) return [];
-      const [res] = await cautioBatch([
+      const [res] = await snapshotStep(request([
         {
           method: "GET",
           path: `/v2/organisations/${cleanId}/vehicles`,
           params: { entity_type: entityType, limit: 1000, page: 1, is_linked: "true", organisations: `${cleanId}:0` },
         },
-      ]);
+      ]), 45000, [{ ok:false, signingFailed:true, error:"Cautio device lookup timed out." }]);
+      if (res?.signingFailed || [401,403].includes(res?.status)) {
+        diag.deviceError = res.error || "Check your Cautio login.";
+        return [];
+      }
       const items = res?.ok ? (res.data?.data?.items || []) : [];
       if (items.length) {
         vehicles = items;
@@ -1358,9 +1379,18 @@ async function fetchDeviceFallbackSnapshots(cleanId, missingTargets, passedVehic
   for (let i = 0; i < apiCalls.length; i += 4) {
     if (job?.cancelled || job?.stopEarly) break;
     const chunk = apiCalls.slice(i, i + 4);
-    const response = await cautioBatch(chunk);
+    const response = await snapshotStep(request(chunk), 45000, null);
     if (job?.cancelled || job?.stopEarly) break;
+    if (!response) {
+      diag.deviceError = "Cautio device snapshots timed out. Check Live Tracking before retrying.";
+      break;
+    }
     await Promise.all(chunk.map((_, j) => decodeStill(response[j], i + j)));
+    const failed = response.find(r => r?.signingFailed || r?.status === 401);
+    if (failed) {
+      diag.deviceError = failed.error || "Check your Cautio login.";
+      break;
+    }
   }
   return out;
 }
@@ -1459,7 +1489,11 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       return { ok: false, error: "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
     }
 
-    const ready = await ensureCautioContentReady(tab.id);
+    if (job?.cancelled) return { ok:false, cancelled:true };
+    if (!cautioTabMatchesOrg(tab.url, cleanId) || tab.pendingUrl) {
+      return {ok:false, error:"Live Tracking did not open the requested organisation. Refresh Cautio and retry."};
+    }
+    const ready = await snapshotStep(ensureCautioContentReady(tab.id), 22000, null);
     if (!ready) {
       return { ok: false, error: "Could not connect to ind-1.cautio.ai tab — reload it once and retry." };
     }
@@ -1467,10 +1501,13 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       return { ok: false, error: ready.error || "Cautio AI login required — log into ind-1.cautio.ai tab in Chrome first." };
     }
 
+    if (job?.cancelled) return { ok:false, cancelled:true };
     updateJob({ progress: { phase: "scanning", message: mode === "live" ? "Scanning active vehicles…" : "Collecting offline vehicles…", captured_count: 0, scanned_count: 0, total_targets: 0 } });
-    const setup = await sendTabMessage(tab.id, {
+    const setup = await snapshotStep(sendTabMessage(tab.id, {
       type: "CAUTIO_SCAN_LIVE_SETUP",
-      payload: { channel, maxVehicles, mode, organisation },
+      payload: { channel, maxVehicles, mode, organisation, orgId: cleanId },
+    }), mode === "live" ? 45000 : 120000, {
+      ok:false, error:"Vehicle Status stopped responding. Refresh Cautio Live Tracking and retry.",
     });
     if (!setup || setup._commError) {
       return { ok: false, error: "Reload your ind-1.cautio.ai tab once." };
@@ -1513,7 +1550,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     if (tab.autoDiscardable === true) {
       restoreDiscardable = !!(await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => null));
     }
-    await setCautioTabVisibilityOverride(tab.id, true);
+    await snapshotStep(setCautioTabVisibilityOverride(tab.id, true), 2500);
 
     const targets = setup.targets || [];
     const totalTargets = targets.length;
@@ -1536,6 +1573,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     };
     let batchNum = 0;
     let retryError = "";
+    let playerStalled = false;
 
     const interrupted = () => job?.cancelled || job?.stopEarly;
     const waitFor = task => job ? Promise.race([task, job.interrupted]) : task;
@@ -1543,14 +1581,17 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       const key = frame.plate + "__" + frame.channel;
       if (interrupted() || capturedMap.has(key)) return;
       capturedMap.set(key, frame);
-      if (job) updateJob({ progress: {
-        ...job.progress, captured_count: capturedMap.size,
-        message: `Captured ${capturedMap.size} of ${totalTargets} cameras…`,
-      } });
+      if (job) {
+        job.frames.push(frame);
+        updateJob({ progress: {
+          ...job.progress, captured_count: capturedMap.size,
+          message: `Captured ${capturedMap.size} of ${totalTargets} cameras…`,
+        } });
+      }
     };
 
     async function captureBatch(batch, retry) {
-      const batchId = job && job.id + ":" + (++batchNum);
+      const batchId = (job?.id || crypto.randomUUID()) + ":" + (++batchNum);
       const current = new Set(batch.map(t => t.plate + "__" + t.channel));
       const receive = opened => {
         for (const frame of resolveBatchFrames(opened)) {
@@ -1566,13 +1607,25 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
           message: `${retry ? "Retrying" : "Opening"} ${batch.length} cameras · ${capturedMap.size} of ${totalTargets} captured…`,
         } });
       }
-      const result = await waitFor(sendTabMessage(tab.id, {
+      const waitMs = retry ? 11000 : 14000;
+      const result = await snapshotStep(waitFor(sendTabMessage(tab.id, {
         type: "CAUTIO_OPEN_BATCH",
-        payload: { jobId: job?.id, batchId, targets: batch, waitMs: retry ? 11000 : 14000, allowCrop: false },
-      }));
+        payload: { jobId: job?.id, batchId, orgId: cleanId, targets: batch, waitMs, allowCrop: false },
+      })), waitMs + 10000, { timedOut:true });
       if (job) job.activeBatch = null;
       if (interrupted()) return;
-      if (result?.ok) {
+      if (result?.orgChanged) {
+        playerStalled = true;
+        retryError = result.error;
+        return;
+      }
+      if (result?.timedOut || result?._commError || !result) {
+        playerStalled = true;
+        retryError = "Cautio Live Tracking stopped responding. Refresh the Cautio tab and retry.";
+        sendTabMessage(tab.id, { type:"CAUTIO_STOP_BATCH", batchId });
+        return;
+      }
+      if (result.ok) {
         mergeBatchDiag(diagSummary, result.diag);
         receive(result.opened);
       } else {
@@ -1581,18 +1634,20 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       if (!retry) {
         retryLastQueue.push(...batch.filter(t => !capturedMap.has(t.plate + "__" + t.channel)));
       }
-      await waitFor(sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }));
+      // The content script clears players before the next batch. Avoid a
+      // second round trip (and a second wait) for the same cleanup.
     }
 
-    while (pendingFresh.length && !interrupted()) {
+    while (pendingFresh.length && !playerStalled && !interrupted()) {
       await captureBatch(pendingFresh.splice(0, batchSize), false);
     }
-    while (retryLastQueue.length && !interrupted()) {
+    while (retryLastQueue.length && !playerStalled && !interrupted()) {
       await captureBatch(retryLastQueue.splice(0, 2), true);
     }
 
     const stillMissing = targets.filter(t => !capturedMap.has(t.plate + "__" + t.channel));
-    if (stillMissing.length && !interrupted()) {
+    if (stillMissing.length && !playerStalled && !interrupted()) {
+      await snapshotStep(waitFor(sendTabMessage(tab.id, {type:"CAUTIO_CLEAR_VIDEOS"})), 350);
       updateJob({ progress: {
         phase: "device_fallback", captured_count: capturedMap.size,
         scanned_count: totalTargets, total_targets: totalTargets,
@@ -1637,14 +1692,14 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     const layout = SnapshotLayout.geometry(orderedFrames.length, true);
     const panel = setup.cards?.length ? { cards: setup.cards, organisation } : null;
     // A structured panel can be rendered without waiting for the tab.
-    const sidebar = panel || job?.stopEarly ? null : await sendTabMessage(tab.id, {
+    const sidebar = panel || job?.stopEarly || playerStalled ? null : await snapshotStep(sendTabMessage(tab.id, {
       type: "CAUTIO_HIGHLIGHT_PILLS",
       payload: {
         frames: orderedFrames.map(({ plate, channel }) => ({ plate, channel })),
         panelHeight: layout.height,
         panelWidth: layout.sideW,
       },
-    });
+    }), 3000, null);
     const sidePanelDataUrl = sidebar?.panelPng || "";
     const capturedAt = new Date().toLocaleTimeString();
     const items = orderedFrames.map((fr, idx) => ({
@@ -1656,7 +1711,7 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
       captured_at: capturedAt,
     }));
 
-    const compositeUrl = await buildCautioCompositePng(sidePanelDataUrl, items, setup.counts, preferred, panel);
+    const compositeUrl = await snapshotStep(buildCautioCompositePng(sidePanelDataUrl, items, setup.counts, preferred, panel), 25000, "");
     if (!compositeUrl) {
       return { ok: false, error: "Could not assemble the captured feeds. Try capturing fewer vehicles." };
     }
@@ -1685,11 +1740,9 @@ async function executeSnapshotScanCore({ orgId, channel = "ADAS", maxVehicles = 
     return { ok: false, error: err?.message || String(err) };
   } finally {
     if (tab?.id) {
-      if (liveScan) await setCautioTabVisibilityOverride(tab.id, false).catch(() => {});
+      if (liveScan) await snapshotStep(setCautioTabVisibilityOverride(tab.id, false).catch(() => {}), 1500);
       if (restoreDiscardable) await chrome.tabs.update(tab.id, { autoDiscardable: true }).catch(() => {});
-      const cleanup = sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" });
-      if (job?.stopEarly || job?.cancelled) await Promise.race([cleanup, sleep(350)]);
-      else await cleanup;
+      if (liveScan) await snapshotStep(sendTabMessage(tab.id, { type: "CAUTIO_CLEAR_VIDEOS" }), 350);
     }
     doneKeepalive();
   }
@@ -1700,6 +1753,7 @@ function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTa
   const jobId = `snap_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const job = {
     id: jobId,
+    frames: [],
     status: "running",
     cancelled: false,
     stopEarly: false,
@@ -1713,9 +1767,10 @@ function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTa
 
   executeSnapshotScanCore({ orgId, channel, maxVehicles, callerTabId, mode, vehicles, organisation, job })
     .then((res) => {
+      job.frames = [];
       if (job.cancelled) {
         job.status = "cancelled";
-        job.result = res;
+        job.result = null;
         return;
       }
       job.status = res?.ok ? "done" : "error";
@@ -1731,7 +1786,7 @@ function startSnapshotJob(orgId, channel = "ADAS", maxVehicles = "all", callerTa
   return { ok: true, job_id: jobId, status: "running" };
 }
 
-function getSnapshotJobStatus(jobId) {
+function getSnapshotJobStatus(jobId, after = null) {
   const job = snapshotJobs.get(jobId);
   if (!job) return { ok: false, error: "Snapshot scan job not found or expired." };
   if (job.status === "running") {
@@ -1740,6 +1795,9 @@ function getSnapshotJobStatus(jobId) {
       job_id: job.id,
       status: "running",
       progress: job.progress,
+      // Only send newly arrived images, keeping polling cheap across large fleets.
+      ...(Number.isSafeInteger(after) && after >= 0 && !job.cancelled
+        ? { previews: job.frames.slice(after, after + 4) } : {}),
     };
   }
   return {
@@ -1800,14 +1858,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const url = new URL(msg.path, "https://local.cautio");
         const jid = msg.body?.job_id || url.searchParams.get("job_id");
         if (snapshotJobs.has(jid)) {
-          if (url.pathname === "/api/client/snapshots/status") return getSnapshotJobStatus(jid);
+          if (url.pathname === "/api/client/snapshots/status") {
+            const after = url.searchParams.get("after");
+            return getSnapshotJobStatus(jid, after === null ? null : Number(after));
+          }
           if (url.pathname === "/api/client/snapshots/stop") return stopSnapshotJob(jid, !!msg.body?.cancel);
         }
       }
       const posting = ["/api/whatsapp/send","/api/whatsapp/flush-queue","/api/crm/save"].includes(msg.path);
       // Probe with a read only. Never replay a POST locally after a lost reply.
-      const probe = posting && await proxyToLocalBackend("/api/health","GET");
-      const backendRes = posting && !probe?.ok ? null : await proxyToLocalBackend(msg.path, msg.method, msg.body);
+      const snapshotStart = msg.path === "/api/client/snapshots/start" || msg.path === "/api/client/snapshots";
+      const probe = (posting || snapshotStart) && await proxyToLocalBackend("/api/health","GET");
+      const backendRes = (posting || snapshotStart) && !probe?.ok ? null : await proxyToLocalBackend(msg.path, msg.method, msg.body);
+      if (snapshotStart && backendRes?._proxyUnreachable) {
+        return {ok:false, error:"Lost contact with the local snapshot service. Check the scan before retrying."};
+      }
       if (posting && backendRes?._proxyUnreachable) {
         return {ok:false,sendAttempted:msg.path.startsWith("/api/whatsapp/") && msg.body?.action!=="stage",
           error:"The backend reply was lost. Check the result before retrying."};

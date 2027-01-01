@@ -1256,7 +1256,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 #panel-snapshots .snapshot-buttons {
   gap: 6px !important;
 }
-#panel-snapshots #snapshot-composite-wrap {
+#panel-snapshots #snapshot-composite-wrap:not(.hidden) {
   display: flex !important;
   flex-direction: column !important;
   margin: 0 !important;
@@ -1293,6 +1293,28 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   gap: 8px !important;
   margin: 0 !important;
   align-content: start !important;
+}
+#snap-progress-frames:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+#snap-progress-frames figure {
+  margin: 0;
+  min-width: 0;
+}
+#snap-progress-frames img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  aspect-ratio: 16/9;
+  object-fit: contain;
+  border-radius: 10px;
+}
+#snap-progress-frames figcaption {
+  margin-top: 4px;
+  color: var(--text);
 }
 #panel-snapshots .snapshot-grid:empty {
   display: none !important;
@@ -1343,7 +1365,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   align-items: center;
   gap: 6px;
 }
-#panel-snapshots #open-gallery {
+#panel-snapshots #open-gallery:not(.hidden) {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
