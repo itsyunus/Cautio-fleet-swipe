@@ -229,6 +229,35 @@ class SnapshotTests(unittest.TestCase):
             }""", [container, result["panelPng"]])
             self.assertEqual(preview, [280, 5119, True, 0, "Vehicle Status · 50 offline"])
 
+    def test_offline_list_collects_paginated_vehicles_and_restores_page(self):
+        self.install_bridge()
+        self.page.evaluate("""() => {
+            const panel = document.querySelector('aside');
+            let page = 0;
+            window.pageVisits = [];
+            function render() {
+                panel.innerHTML = `
+                  <h2>Vehicle Status</h2><input placeholder="Search for a vehicle">
+                  <div><button>All 13</button> Running 0 Idle 0 Stopped 0
+                    <button>Offline 13</button> Low network 0</div>
+                  <div id="list" style="overflow-y:auto;height:297px"></div>
+                  <button aria-label="Previous page" ${page === 0 ? 'disabled' : ''}>Previous</button>
+                  <button aria-label="Next page" ${page === 1 ? 'disabled' : ''}>Next</button>`;
+                const list = panel.querySelector('#list');
+                const start = page * 10;
+                list.innerHTML = Array.from({length:Math.min(10, 13-start)}, (_,i) => `
+                  <div style="width:260px;height:89px"><strong>TEST${String(start+i+1).padStart(4,'0')}</strong>
+                    <span>Test Fleet</span><div>Offline since 2 hours</div><button>ADAS</button></div>`).join('');
+                panel.querySelector('[aria-label="Next page"]').onclick = () => { page++; pageVisits.push(page); render(); };
+                panel.querySelector('[aria-label="Previous page"]').onclick = () => { page--; pageVisits.push(page); render(); };
+            }
+            render();
+        }""")
+        result = self.page.evaluate("send('CAUTIO_SCAN_LIVE_SETUP', {mode:'offline_list'})")
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["offline_count"], 13)
+        self.assertEqual(self.page.evaluate("pageVisits"), [1, 0])
+
     def test_offline_list_waits_for_next_page_at_bottom(self):
         self.install_bridge()
         self.virtual_offline_fleet(24)

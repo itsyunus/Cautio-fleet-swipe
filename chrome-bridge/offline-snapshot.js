@@ -19,10 +19,16 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
   };
   const pill = (root, name) => [...(root?.querySelectorAll("button, [role=button], span, div") || [])]
     .find(el => new RegExp("^" + name + "\\s*\\d+$", "i").test(clean(el.innerText)));
-  const scrollArea = root => [root, ...root.querySelectorAll("div,section,ul,main,[role=list]")]
-    .filter(el => el.clientHeight > 40 && el.scrollHeight > el.clientHeight + 1 &&
+  const scrollArea = root => {
+    const candidates = [root, ...root.querySelectorAll("div,section,ul,main,[role=list]")];
+    // The sidebar can sit inside the scrolling element in some layouts.
+    for (let el = root.parentElement; el && el !== document.body && el.clientWidth <= 700; el = el.parentElement) {
+      candidates.push(el);
+    }
+    return candidates.filter(el => el.clientHeight > 40 && el.scrollHeight > el.clientHeight + 1 &&
       /auto|scroll/.test(getComputedStyle(el).overflowY))
-    .sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
+      .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight))[0];
+  };
 
   // Wait for a lazy/virtual list to recycle its rows. A background tab may
   // never paint, so requestAnimationFrame cannot be used as a readiness gate.
@@ -41,7 +47,19 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
     }, 300);
   }
 
-  const statusPattern = /\b(?:Offline\s+since|Network\s+Unavailable|Low\s+network\s+since)\b/i;
+  // Some layouts show ten vehicles per page instead of a continuously
+  // scrolling list. Only use explicitly labelled pagination controls.
+  function pageButton(root, direction) {
+    const names = direction === "next" ? /^(?:next(?:\s+page)?|go to next page|›|»|→)$/i :
+      /^(?:previous(?:\s+page)?|prev|go to previous page|‹|«|←)$/i;
+    return [...(root?.querySelectorAll('button,[role="button"],a') || [])].find(el => {
+      const label = clean(el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText);
+      return names.test(label) && el.getClientRects().length && !el.disabled &&
+        el.getAttribute("aria-disabled") !== "true";
+    });
+  }
+
+  const statusPattern = /\b(?:Offline\s+since|Network\s+Unavailable|Low\s+network\s+since)\b|\bOffline(?=[ \t]*(?:\n|$))/i;
   const camera = /^(ADAS|DMS|Passenger|Rear|Cabin|Front|Back|Side|Left|Right|Cargo|Internal|External|Interior|Exterior|Dashcam|Ch\s*\d+|Cam\s*\d+)$/i;
   const norm = s => s.toUpperCase().replace(/[\s-]+/g, "");
   const rows = new Map();
@@ -96,10 +114,12 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
   const previous = original.querySelector('[aria-pressed="true"],[aria-selected="true"]');
   const restore = clean(previous?.innerText).match(/^(All|Running|Idle|Stopped|Offline|Low network)\s*\d+$/i)?.[1] || "All";
   const changed = filter && filter !== previous;
+  let pagesToRestore = 0;
   try {
     if (changed) await afterChange(original, () => filter.click());
     const deadline = Date.now() + 90000;
     let lastGrowth = Date.now(), lastPosition = -1, bottomSince = 0, reset = true, rewound = false;
+    let paginationStalled = false;
     while (Date.now() < deadline) {
       const root = panel();
       if (!root) {
@@ -135,6 +155,35 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
         lastPosition = scroller.scrollTop;
         await move(root, scroller, Math.min(end, lastPosition + Math.max(1, Math.floor(scroller.clientHeight * 0.6))));
       } else {
+        const next = pageButton(root, "next");
+        if (next && !paginationStalled && (!bottomSince || Date.now() - bottomSince > 700) && pagesToRestore < expected + lowCount) {
+          // Wait for the new page to render before scanning it. A disabled or
+          // stale Next button must not cause an endless loop.
+          const beforePage = rows.size;
+          const previousPageText = root.innerText;
+          next.click();
+          await afterChange(root, null, 400);
+          const nextScroll = scrollArea(panel() || root);
+          if (nextScroll) await move(root, nextScroll, 0);
+          const until = Date.now() + 2200;
+          while (Date.now() < until && rows.size === beforePage) {
+            await afterChange(root, null, 250);
+            const newRoot = panel();
+            if (newRoot) readRows(newRoot, scrollArea(newRoot));
+          }
+          if (rows.size > beforePage) {
+            pagesToRestore++;
+            lastGrowth = Date.now();
+            bottomSince = 0;
+            rewound = false;
+            const newScroll = scrollArea(panel() || root);
+            if (newScroll) await move(root, newScroll, 0);
+            continue;
+          }
+          // No new rows appeared. Stop advancing and use the normal wait.
+          if (panel()?.innerText !== previousPageText && pageButton(panel(), "previous")) pagesToRestore++;
+          paginationStalled = true;
+        }
         // Lazy loading can extend scrollHeight after reaching the bottom.
         // Wait for it, then continue. Rewind once if a virtual row was missed.
         if (!bottomSince) bottomSince = Date.now();
@@ -153,6 +202,11 @@ async function captureOfflineSnapshot({ mode, counts, organisation = "" }) {
     const actual = [...rows.values()].filter(c => !c.low).length;
     throw Error(`Collected ${actual} of ${expected} offline vehicles. Check Live Tracking and retry to capture the complete list.`);
   } finally {
+    while (pagesToRestore-- > 0) {
+      const prev = pageButton(panel(), "previous");
+      if (!prev) break;
+      await afterChange(panel(), () => prev.click(), 400);
+    }
     if (changed) pill(panel(), restore)?.click();
     const scroll = scrollArea(panel() || original);
     if (scroll) scroll.scrollTop = originalScroll;
