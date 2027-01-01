@@ -369,8 +369,8 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
     margin-right: 0 !important;
   }
 
-  /* Centered floating header bar — locks ALL button coordinates on hover (0px displacement!)
-     and unfurls only a compact left wing on ::before to reveal "Swipe deck". */
+  /* Centered Apple Dynamic Island header bar — gently blooms open on hover to reveal
+     "Swipe deck" (~55px soft drift instead of shooting controls ~265px to screen edges). */
   .topbar {
     position: fixed !important;
     top: 10px !important;
@@ -387,11 +387,15 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
     gap: 10px !important;
     z-index: 50 !important;
     color: var(--text);
+    transition:
+      max-width 280ms var(--lg-ease),
+      height 240ms var(--lg-ease),
+      padding 240ms var(--lg-ease),
+      gap 200ms var(--lg-ease);
   }
   .topbar::before {
-    left: 0;
     border-radius: 999px !important;
-    transition: left 240ms var(--lg-ease), background-color 180ms ease, box-shadow 220ms ease;
+    transition: border-radius 240ms var(--lg-ease), background-color 180ms ease, box-shadow 220ms ease;
   }
   .topbar .brand {
     font-size: 14.5px;
@@ -402,23 +406,21 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
     height: 24px;
   }
   .topbar > .nav-tab {
-    position: absolute;
-    left: -120px;
-    top: 50%;
-    transform: translate3d(10px, -50%, 0);
+    opacity: 0;
+    max-width: 0;
+    padding-inline: 0 !important;
+    margin: 0 !important;
     height: 30px;
     min-height: 30px;
-    padding: 0 11px !important;
-    margin: 0 !important;
     font-size: 12px !important;
     font-weight: 550 !important;
     gap: 5px !important;
+    overflow: hidden;
     white-space: nowrap;
+    pointer-events: none;
     border: 0 !important;
     border-radius: 999px !important;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 180ms ease, transform 240ms var(--lg-ease);
+    transition: opacity 180ms ease, max-width 260ms var(--lg-ease), padding 220ms var(--lg-ease);
   }
   .topbar > .nav-tab .glyph {
     width: 14px;
@@ -463,12 +465,22 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
     display: none;
   }
 
-  /* Expanded state: extends glass pill softly left ONLY — every existing button stays at dx=0, dy=0 */
+  /* Expanded state: compact centered bloom (828px max — no full-width fling!) */
+  .topbar[data-lg-expanded="true"],
+  .topbar:hover,
+  .topbar:focus-within,
+  .topbar:has(#island-toggle[aria-expanded="true"]) {
+    max-width: min(828px, calc(100vw - 24px));
+    height: 45px;
+    min-height: 45px !important;
+    padding: 5px 12px 5px 14px !important;
+    gap: 12px !important;
+  }
   .topbar[data-lg-expanded="true"]::before,
   .topbar:hover::before,
   .topbar:focus-within::before,
   .topbar:has(#island-toggle[aria-expanded="true"])::before {
-    left: -126px;
+    border-radius: 22px !important;
     background: var(--lg-chrome-bg-solid);
   }
   .topbar[data-lg-expanded="true"] > .nav-tab,
@@ -476,7 +488,8 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
   .topbar:focus-within > .nav-tab,
   .topbar:has(#island-toggle[aria-expanded="true"]) > .nav-tab {
     opacity: 1;
-    transform: translate3d(0, -50%, 0);
+    max-width: 132px;
+    padding: 0 11px !important;
     pointer-events: auto;
   }
 }
