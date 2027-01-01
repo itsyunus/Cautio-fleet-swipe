@@ -1053,14 +1053,10 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   backdrop-filter: none;
 }
 
-/* =====================================================================
-   Compact All Clear / Fleet Snapshots Review Deck (minimal scrolling)
-   Places preview left, scrollable camera grid + message composer right
-   so operators inspect, trim, edit & post in one screen on desktop.
-   ===================================================================== */
+/* Full-page All Clear / Fleet Snapshots Review Deck + Overlay Card Controls */
 #panel-snapshots:not(.hidden) {
   padding: 10px 12px !important;
-  margin-bottom: 64px !important;
+  margin-bottom: 62px !important;
   border-radius: var(--lg-r-card) !important;
   background: var(--lg-card-bg) !important;
   border: 1px solid var(--lg-card-border) !important;
@@ -1108,6 +1104,8 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   gap: 6px !important;
 }
 #panel-snapshots #snapshot-composite-wrap {
+  display: flex !important;
+  flex-direction: column !important;
   margin: 0 !important;
   padding: 10px !important;
   border-radius: 16px !important;
@@ -1116,7 +1114,8 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   box-shadow: none !important;
 }
 #panel-snapshots .preview-heading {
-  margin-bottom: 6px !important;
+  flex: 0 0 auto !important;
+  margin-bottom: 8px !important;
 }
 #panel-snapshots #open-gallery {
   padding: 5px 11px !important;
@@ -1137,23 +1136,35 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 }
 #panel-snapshots .snapshot-grid {
   display: grid !important;
-  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr)) !important;
-  gap: 6px !important;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)) !important;
+  gap: 8px !important;
   margin: 0 !important;
+  align-content: start !important;
 }
 #panel-snapshots .snapshot-grid:empty {
   display: none !important;
 }
+/* Edge-to-edge camera tiles: plate/channel badge overlaid bottom-left,
+   icon-only Misaligned & Remove pills expanding over each other on hover */
 #panel-snapshots .snap-card {
-  padding: 4px !important;
-  border-radius: 12px !important;
+  position: relative !important;
+  padding: 0 !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
   box-shadow: none !important;
-}
-#panel-snapshots .snap-card img {
-  max-height: 86px !important;
+  background: var(--evidence, #0f172a) !important;
 }
 #panel-snapshots .snap-open {
-  border-radius: 10px !important;
+  display: block !important;
+  border-radius: 14px !important;
+  aspect-ratio: 16 / 9 !important;
+}
+#panel-snapshots .snap-card img {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  display: block !important;
 }
 #panel-snapshots .snap-open .glyph {
   width: 24px !important;
@@ -1163,20 +1174,129 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   right: 6px !important;
 }
 #panel-snapshots .snap-card-body {
-  padding: 6px 4px 2px !important;
-  gap: 5px !important;
-  font-size: 11.5px !important;
+  display: contents !important;
 }
-#panel-snapshots .snap-card-body .btn {
+/* Overlaid vehicle plate & camera type pill (bottom-left of photo) */
+#panel-snapshots .snap-card-body > div:first-child {
+  position: absolute !important;
+  left: 6px !important;
+  bottom: 6px !important;
+  right: 68px !important;
+  z-index: 2 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 1px !important;
+  width: fit-content !important;
+  max-width: calc(100% - 74px) !important;
   padding: 3px 7px !important;
-  min-height: 24px !important;
+  border-radius: 8px !important;
+  pointer-events: none !important;
+  background: rgba(15, 23, 42, .68) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
+}
+#panel-snapshots .snap-card-body > div:first-child .plate-text,
+#panel-snapshots .snap-card-body > div:first-child .muted {
+  color: #f8fafc !important;
+  line-height: 1.15 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  max-width: 100% !important;
+}
+#panel-snapshots .snap-card-body > div:first-child .plate-text {
   font-size: 11px !important;
+  font-weight: 600 !important;
+}
+#panel-snapshots .snap-card-body > div:first-child .muted {
+  font-size: 10px !important;
+  opacity: .82 !important;
+}
+/* Icon-only Misaligned & Remove pills at bottom-right; pure centered glyphs at rest,
+   expanding cleanly LEFTWARD over sibling on hover (zero edge clipping, zero peeking text!) */
+#panel-snapshots .snap-card-body > div:last-child {
+  position: absolute !important;
+  right: 6px !important;
+  bottom: 6px !important;
+  z-index: 3 !important;
+  display: block !important;
+  width: 58px !important;
+  height: 26px !important;
+}
+#panel-snapshots .snap-card-body .btn-misalign,
+#panel-snapshots .snap-card-body .btn-remove-feed {
+  position: absolute !important;
+  bottom: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 26px !important;
+  min-height: 26px !important;
+  width: 26px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  font-size: 0 !important;
+  font-weight: 600 !important;
+  border: 1px solid rgba(255, 255, 255, .26) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+  backdrop-filter: blur(10px) !important;
+  transition: width 180ms var(--lg-ease), padding 160ms var(--lg-ease), background-color 140ms ease, right 160ms var(--lg-ease) !important;
+}
+#panel-snapshots .snap-card-body .btn-misalign {
+  right: 32px !important;
+  color: #fde68a !important;
+  background: rgba(15, 23, 42, .74) !important;
+}
+#panel-snapshots .snap-card-body .btn-misalign::before {
+  content: "⚠";
+  font-size: 13px;
+  line-height: 1;
+}
+#panel-snapshots .snap-card.misaligned .btn-misalign {
+  background: rgba(180, 83, 9, .92) !important;
+  color: #fff !important;
+}
+#panel-snapshots .snap-card-body .btn-remove-feed {
+  right: 0 !important;
+  color: #fecaca !important;
+  background: rgba(127, 29, 29, .80) !important;
+}
+#panel-snapshots .snap-card-body .btn-remove-feed::before {
+  content: "✕";
+  font-size: 12px;
+  line-height: 1;
+}
+#panel-snapshots .snap-card-body .btn-misalign:is(:hover, :focus-visible) {
+  right: 0 !important;
+  width: max-content !important;
+  max-width: 170px !important;
+  padding: 0 10px !important;
+  font-size: 11px !important;
+  z-index: 6 !important;
+  background: rgba(15, 23, 42, .94) !important;
+}
+#panel-snapshots .snap-card-body .btn-misalign:is(:hover, :focus-visible)::before,
+#panel-snapshots .snap-card-body .btn-remove-feed:is(:hover, :focus-visible)::before {
+  content: none;
+}
+#panel-snapshots .snap-card-body .btn-remove-feed:is(:hover, :focus-visible) {
+  right: 0 !important;
+  width: max-content !important;
+  max-width: 100px !important;
+  padding: 0 10px !important;
+  font-size: 11px !important;
+  z-index: 6 !important;
+  background: rgba(185, 28, 28, .94) !important;
+  color: #fff !important;
 }
 #panel-snapshots .snapshot-footer {
   display: flex !important;
   flex-direction: column !important;
   align-items: stretch !important;
-  gap: 8px !important;
+  gap: 6px !important;
   border-top: 0 !important;
   padding-top: 0 !important;
   margin: 0 !important;
@@ -1207,11 +1327,11 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   margin: 0 !important;
 }
 #panel-snapshots .snapshot-footer .panel-actions .btn {
-  min-height: 32px !important;
-  padding: 5px 13px !important;
+  min-height: 34px !important;
+  padding: 5px 14px !important;
   font-size: 12.5px !important;
 }
-/* Desktop 2-column command deck — preview left, grid + composer right */
+/* Full-viewport desktop 2-column command deck */
 @media (min-width: 801px) {
   #panel-snapshots .snapshot-header {
     padding-right: 42px !important;
@@ -1220,31 +1340,35 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 @media (min-width: 961px) {
   #panel-snapshots:not(.hidden) {
     display: grid !important;
-    grid-template-columns: minmax(0, 1.15fr) minmax(390px, 1fr) !important;
-    grid-template-rows: auto auto auto 1fr !important;
+    grid-template-columns: minmax(0, 1.18fr) minmax(400px, 1fr) !important;
+    grid-template-rows: auto auto minmax(0, 1fr) auto !important;
     column-gap: 12px !important;
-    row-gap: 6px !important;
-    align-items: start !important;
+    row-gap: 8px !important;
+    align-items: stretch !important;
+    min-height: calc(100dvh - 150px) !important;
   }
   #panel-snapshots .snapshot-header {
     grid-column: 1 / -1 !important;
     grid-row: 1 !important;
-    margin-bottom: 2px !important;
+    margin-bottom: 0 !important;
   }
   #panel-snapshots #snapshot-composite-wrap:not(.hidden) {
     grid-column: 1 !important;
     grid-row: 2 / span 3 !important;
-    max-height: calc(100vh - 205px) !important;
+    height: 100% !important;
+    max-height: calc(100dvh - 205px) !important;
     overflow-y: auto !important;
   }
   #panel-snapshots #snapshot-composite-wrap:not(.hidden) > #snapshot-composite-img {
-    max-height: calc(100vh - 265px) !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: calc(100dvh - 265px) !important;
     width: 100% !important;
     object-fit: contain !important;
   }
   #panel-snapshots:not(:has(.snap-card)) #snapshot-composite-wrap:not(.hidden) > #snapshot-composite-img {
     max-width: 100% !important;
-    max-height: calc(100vh - 270px) !important;
+    max-height: calc(100dvh - 265px) !important;
     object-fit: contain !important;
   }
   #panel-snapshots #snapshot-trim-bar:not(.hidden) {
@@ -1254,7 +1378,9 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   #panel-snapshots .snapshot-grid:not(:empty) {
     grid-column: 2 !important;
     grid-row: 3 !important;
-    max-height: clamp(148px, 28vh, 230px) !important;
+    max-height: none !important;
+    height: 100% !important;
+    min-height: 220px !important;
     overflow-y: auto !important;
     padding-right: 4px !important;
     scrollbar-width: thin;
@@ -1262,13 +1388,237 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   #panel-snapshots .snapshot-footer {
     grid-column: 2 !important;
     grid-row: 4 !important;
+    align-self: end !important;
   }
-  /* Before capture (preview hidden), let controls + composer span cleanly */
   #panel-snapshots:has(#snapshot-composite-wrap.hidden) .snapshot-grid,
   #panel-snapshots:has(#snapshot-composite-wrap.hidden) #snapshot-trim-bar,
   #panel-snapshots:has(#snapshot-composite-wrap.hidden) .snapshot-footer {
     grid-column: 1 / -1 !important;
   }
+}
+
+/* Hover-expanding WhatsApp logo pill (replaces permanent long WA group name) */
+#active-client-wa-badge {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  height: 24px !important;
+  width: 24px !important;
+  max-width: 24px !important;
+  padding: 0 5px !important;
+  border-radius: 999px !important;
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  font-size: 0 !important;
+  gap: 0 !important;
+  color: #15803d !important;
+  background: rgba(34, 197, 94, .16) !important;
+  border: 1px solid rgba(34, 197, 94, .34) !important;
+  cursor: pointer !important;
+  transition: max-width 240ms var(--lg-ease), width 240ms var(--lg-ease), padding 200ms var(--lg-ease), font-size 160ms ease, gap 180ms ease !important;
+}
+:root[data-theme="dark"] #active-client-wa-badge {
+  color: #86efac !important;
+  background: rgba(34, 197, 94, .18) !important;
+}
+#active-client-wa-badge::before {
+  content: "";
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.5 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3-.6-2.5-1-4.1-3.6-4.2-3.7-.1-.2-1-1.3-1-2.5s.6-1.8.8-2c.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.4l.7 1.7c.1.2.1.4 0 .6l-.3.5-.3.4c-.1.1-.3.3-.1.6.2.3.7 1.2 1.6 1.9 1.1.9 1.9 1.2 2.2 1.4.3.1.5.1.7-.1l.6-.7c.2-.2.4-.2.6-.1l1.7.8c.2.1.4.2.5.3.1.2.1.6-.1 1z'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.5 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3-.6-2.5-1-4.1-3.6-4.2-3.7-.1-.2-1-1.3-1-2.5s.6-1.8.8-2c.2-.2.5-.3.7-.3h.5c.2 0 .4 0 .6.4l.7 1.7c.1.2.1.4 0 .6l-.3.5-.3.4c-.1.1-.3.3-.1.6.2.3.7 1.2 1.6 1.9 1.1.9 1.9 1.2 2.2 1.4.3.1.5.1.7-.1l.6-.7c.2-.2.4-.2.6-.1l1.7.8c.2.1.4.2.5.3.1.2.1.6-.1 1z'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+#active-client-wa-badge:is(:hover, :focus-visible) {
+  width: auto !important;
+  max-width: 340px !important;
+  padding: 0 9px 0 6px !important;
+  font-size: 11.5px !important;
+  gap: 5px !important;
+  z-index: 60 !important;
+}
+
+/* Floating Client Name aligned at top-left beside compact topbar;
+   smoothly glides below expanded topbar with alert count (zero page shift!) */
+@media (min-width: 961px) {
+  body:has(#stage-active:not(.hidden)) .client-bar {
+    min-height: 36px !important;
+    justify-content: flex-end !important;
+    margin-bottom: 6px !important;
+  }
+  body:has(#stage-active:not(.hidden)) .client-bar > div:first-child {
+    position: fixed !important;
+    top: 10px !important;
+    left: 16px !important;
+    z-index: 48 !important;
+    flex: none !important;
+    max-width: min(264px, calc((100vw - 728px) / 2)) !important;
+    padding: 3px 10px !important;
+    border-radius: 14px !important;
+    background: transparent;
+    border: 1px solid transparent;
+    transform: translate3d(0, 0, 0);
+    transition:
+      transform 280ms var(--lg-ease),
+      max-width 280ms var(--lg-ease),
+      background-color 200ms ease,
+      border-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+  body:has(#stage-active:not(.hidden)) .client-bar > div:first-child .client-title-row {
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+  }
+  body:has(#stage-active:not(.hidden)) #active-client-name {
+    font-size: 15px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+  body:has(#stage-active:not(.hidden)) #active-client-mention-badge {
+    display: none !important;
+  }
+  body:has(#stage-active:not(.hidden)) #active-client-sub {
+    font-size: 10.5px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    margin-top: 0 !important;
+  }
+  /* When hero header expands, glide client name + alert count smoothly right below it */
+  body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) .client-bar > div:first-child,
+  body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) .client-bar > div:first-child {
+    transform: translate3d(0, 50px, 0);
+    max-width: min(560px, calc(100vw - 380px)) !important;
+    background: var(--lg-chrome-bg) !important;
+    border-color: var(--lg-chrome-border) !important;
+    box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
+    -webkit-backdrop-filter: var(--lg-blur) !important;
+    backdrop-filter: var(--lg-blur) !important;
+  }
+  body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) #active-client-mention-badge {
+    display: inline-flex !important;
+  }
+}
+
+/* Bigger Non-Blocking Animated Paper-Rocket Overlay for WhatsApp Sending / Checking */
+#lg-wa-rocket {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate3d(-50%, 24px, 0) scale(.92);
+  z-index: 1900;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 290px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 12px 14px 12px 12px;
+  border-radius: 26px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--lg-chrome-bg-solid);
+  border: 1px solid var(--lg-chrome-border);
+  box-shadow: inset 0 1px 0 var(--lg-chrome-top), 0 16px 48px -12px rgba(15, 23, 42, .28);
+  -webkit-backdrop-filter: var(--lg-blur-menu);
+  backdrop-filter: var(--lg-blur-menu);
+  transition: opacity 220ms var(--lg-ease), transform 320ms cubic-bezier(.22, 1.24, .36, 1);
+}
+#lg-wa-rocket[data-state="launching"],
+#lg-wa-rocket[data-state="sent"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+/* Avoid duplicate "Waiting for WhatsApp…" banner while rocket overlay is visible */
+body:has(#lg-wa-rocket[data-state="launching"]) #wa-delivery {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.lg-rocket-stage {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  display: grid;
+  place-items: center;
+  border-radius: 20px;
+  background: radial-gradient(circle at 30% 30%, rgba(34, 197, 94, .22), rgba(59, 130, 246, .16));
+  overflow: hidden;
+}
+#lg-wa-rocket[data-state="sent"] .lg-rocket-stage {
+  background: radial-gradient(circle at 50% 50%, rgba(34, 197, 94, .32), rgba(16, 185, 129, .14));
+}
+.lg-rocket-svg {
+  width: 44px;
+  height: 44px;
+  overflow: visible;
+}
+.lg-rocket-plane {
+  transform-origin: center;
+  animation: lgRocketFlight 1.25s ease-in-out infinite;
+}
+.lg-rocket-trail {
+  stroke-dasharray: 28 18;
+  animation: lgRocketTrail 0.9s linear infinite;
+}
+.lg-rocket-check {
+  opacity: 0;
+  transform-origin: center;
+  transform: scale(.5);
+  transition: opacity 200ms ease, transform 280ms cubic-bezier(.22, 1.35, .36, 1);
+}
+#lg-wa-rocket[data-state="sent"] .lg-rocket-plane,
+#lg-wa-rocket[data-state="sent"] .lg-rocket-trail {
+  opacity: 0;
+  animation: none;
+  transform: translate(18px, -18px) scale(.6);
+  transition: opacity 220ms ease, transform 280ms ease;
+}
+#lg-wa-rocket[data-state="sent"] .lg-rocket-check {
+  opacity: 1;
+  transform: scale(1);
+}
+@keyframes lgRocketFlight {
+  0%, 100% { transform: translate(-2px, 2px) rotate(-4deg); }
+  50% { transform: translate(3px, -3px) rotate(4deg); }
+}
+@keyframes lgRocketTrail {
+  from { stroke-dashoffset: 46; }
+  to { stroke-dashoffset: 0; }
+}
+.lg-rocket-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.lg-rocket-copy strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.lg-rocket-copy span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.lg-rocket-dismiss {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: var(--lg-sub-bg);
+  color: var(--secondary);
+}
+.lg-rocket-dismiss:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 10%, var(--lg-sub-bg));
 }
 
 /* Keyboard focus rings outside the rim */
@@ -1298,7 +1648,9 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   .lg-capsule, #theme-toggle .glyph, #island-toggle .glyph, #sidebar-toggle .glyph,
   #lg-menu-glass, .topbar .pill-danger .dot, .wa-delivery:not(.hidden),
   .wa-delivery:not(.hidden)::before, .fleet-strip .stat-box, .lg-fleet-toggle,
-  .lg-fleet-toggle svg {
+  .lg-fleet-toggle svg, .lg-rocket-plane, .lg-rocket-trail, #lg-wa-rocket,
+  .client-bar > div:first-child, #active-client-wa-badge,
+  #panel-snapshots .snap-card-body .btn {
     transition: none !important;
     animation: none !important;
   }

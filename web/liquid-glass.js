@@ -325,6 +325,103 @@
     apply(collapsed, false);
   }
 
+  // Keep WhatsApp group badge keyboard-focusable with full accessible label.
+  function installWaBadgeAccessibility() {
+    const badge = document.getElementById("active-client-wa-badge");
+    if (!badge) return;
+    badge.setAttribute("tabindex", "0");
+    badge.setAttribute("role", "note");
+    const sync = () => {
+      const txt = (badge.textContent || "").trim();
+      badge.title = txt;
+      badge.setAttribute("aria-label", txt || "WhatsApp group");
+    };
+    new MutationObserver(sync).observe(badge, { childList: true, characterData: true, subtree: true });
+    sync();
+  }
+
+  // Non-blocking bigger animated paper-rocket launcher for WhatsApp sending / confirmation.
+  function installWaRocket() {
+    const waBar = document.getElementById("wa-delivery");
+    const sendBtn = document.getElementById("btn-wa-confirm-send");
+    if (!waBar || document.getElementById("lg-wa-rocket")) return;
+
+    const rocket = document.createElement("div");
+    rocket.id = "lg-wa-rocket";
+    rocket.setAttribute("role", "status");
+    rocket.setAttribute("aria-live", "polite");
+    rocket.dataset.state = "idle";
+    rocket.innerHTML = `
+      <div class="lg-rocket-stage" aria-hidden="true">
+        <svg class="lg-rocket-svg" viewBox="0 0 48 48" fill="none">
+          <path class="lg-rocket-trail" d="M6 40 C12 34, 15 30, 21 26" stroke="#22c55e" stroke-width="2.6" stroke-linecap="round" opacity=".85"/>
+          <g class="lg-rocket-plane">
+            <path d="M41 7 L19 20 L25 23 L41 7 Z" fill="#22c55e"/>
+            <path d="M41 7 L28 29 L25 23 L41 7 Z" fill="#16a34a"/>
+            <path d="M25 23 L22 33 L28 29 L25 23 Z" fill="#15803d"/>
+          </g>
+          <g class="lg-rocket-check">
+            <circle cx="24" cy="24" r="14" fill="#22c55e" opacity=".18"/>
+            <path d="M17 24.5 L22 29.5 L31.5 19" stroke="#16a34a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </svg>
+      </div>
+      <div class="lg-rocket-copy">
+        <strong id="lg-rocket-title">Launching to WhatsApp…</strong>
+        <span id="lg-rocket-sub">You can keep working while we confirm</span>
+      </div>
+      <button type="button" class="lg-rocket-dismiss" aria-label="Hide launch status" title="Dismiss">×</button>
+    `;
+    document.body.appendChild(rocket);
+
+    let dismissed = false;
+    let hideTimer = 0;
+    let wasLaunching = false;
+    const titleEl = rocket.querySelector("#lg-rocket-title");
+    const subEl = rocket.querySelector("#lg-rocket-sub");
+
+    rocket.querySelector(".lg-rocket-dismiss").addEventListener("click", () => {
+      dismissed = true;
+      rocket.dataset.state = "idle";
+    });
+
+    const sync = () => {
+      const textEl = document.getElementById("wa-delivery-text");
+      const barTxt = (textEl?.textContent || "").trim();
+      const btnTxt = (sendBtn?.textContent || "").trim();
+      const launching = (!waBar.classList.contains("hidden") && /waiting for whatsapp/i.test(barTxt)) || /waiting/i.test(btnTxt);
+
+      if (launching) {
+        clearTimeout(hideTimer);
+        if (!wasLaunching) dismissed = false;
+        wasLaunching = true;
+        if (!dismissed) {
+          titleEl.textContent = "Launching to WhatsApp…";
+          subEl.textContent = "Checking in background — dismiss anytime";
+          rocket.dataset.state = "launching";
+        }
+        return;
+      }
+
+      if (wasLaunching) {
+        wasLaunching = false;
+        if (/confirmed|simulated/i.test(barTxt) && !dismissed) {
+          titleEl.textContent = "Sent to WhatsApp";
+          subEl.textContent = barTxt;
+          rocket.dataset.state = "sent";
+          hideTimer = setTimeout(() => { rocket.dataset.state = "idle"; }, 1400);
+        } else {
+          rocket.dataset.state = "idle";
+        }
+      }
+    };
+
+    const obs = new MutationObserver(sync);
+    obs.observe(waBar, { attributes: true, attributeFilter: ["class"], childList: true, subtree: true, characterData: true });
+    if (sendBtn) obs.observe(sendBtn, { childList: true, subtree: true, characterData: true });
+    sync();
+  }
+
   function bindSettingsVariantSwitcher() {
     document.querySelectorAll(".lg-var-btn").forEach((btn) => {
       if (btn.dataset.lgBound) return;
@@ -347,6 +444,8 @@
     installMenuGlassAndBarState();
     installFilterDismiss();
     installCollapsibleFleetStrip();
+    installWaBadgeAccessibility();
+    installWaRocket();
     installCursorGlint();
     installWindowAwareness();
 
