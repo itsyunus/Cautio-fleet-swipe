@@ -182,7 +182,7 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
   background-color: var(--lg-chrome-bg);
 }
 
-/* Quiet pill controls inside topbar */
+/* Quiet neutral pill controls inside topbar */
 .topbar .work-tools > .btn:not(#theme-toggle),
 .topbar .break-tools > .btn,
 .topbar .pill,
@@ -190,10 +190,42 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
   border: 1px solid var(--lg-chrome-border);
   background: var(--lg-sub-bg);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lg-chrome-top) 55%, transparent);
-  transition: background-color 140ms ease, transform 140ms var(--lg-ease);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--lg-ease);
 }
 .topbar :is(.btn, .pill):hover:not(:disabled) {
   background: color-mix(in srgb, var(--text) 7%, var(--lg-sub-bg));
+}
+
+/* Responsibility & Feedback: NEVER flatten safety/mode colors on live/dry-run/historical controls */
+.topbar .pill-safe {
+  background: var(--blue-bg) !important;
+  color: var(--blue) !important;
+  border-color: color-mix(in srgb, var(--blue) 28%, transparent) !important;
+}
+.topbar .pill-danger {
+  background: var(--red-dim) !important;
+  color: var(--red) !important;
+  border-color: color-mix(in srgb, var(--red) 42%, transparent) !important;
+  font-weight: 600 !important;
+}
+.topbar .pill-danger .dot {
+  animation: lgLivePulse 1.9s ease-in-out infinite;
+}
+.topbar .pill-live,
+.topbar .pill-freeze[aria-pressed="true"] {
+  background: var(--success-bg) !important;
+  color: var(--green) !important;
+  border-color: color-mix(in srgb, var(--green) 34%, transparent) !important;
+}
+.topbar .pill-freeze.paused,
+.topbar #hour-switch.historical {
+  background: var(--amber-bg) !important;
+  color: var(--amber) !important;
+  border-color: color-mix(in srgb, var(--amber) 38%, transparent) !important;
+}
+@keyframes lgLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.86); }
 }
 .quick-links button {
   border-radius: 16px;
@@ -230,10 +262,19 @@ h1, h2, h3, .brand, .brand-title, #active-client-name, .page-title, #workspace-t
   max-width: none !important;
   margin: 6px 0 0 !important;
   gap: 14px !important;
-  grid-template-columns: minmax(0, 1.55fr) minmax(290px, 1fr) !important;
 }
-.home-title {
-  margin-right: 44px;
+@media (min-width: 801px) {
+  .shift-home {
+    grid-template-columns: minmax(0, 1.55fr) minmax(290px, 1fr) !important;
+  }
+  .home-title {
+    margin-right: 44px;
+  }
+}
+@media (max-width: 800px) {
+  .shift-home {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 .home-title h2, .subpage h2 {
   font-size: clamp(24px, 2vw, 30px) !important;
@@ -570,8 +611,11 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   border-right: 1px solid var(--lg-card-border) !important;
 }
 .media-main-box {
-  max-height: clamp(260px, 52vh, 520px) !important;
+  max-height: clamp(300px, 56vh, 560px) !important;
   border-radius: 14px !important;
+}
+#card-main-img {
+  cursor: zoom-in;
 }
 .meta-grid {
   gap: 6px 10px !important;
@@ -586,8 +630,13 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   padding: 6px 4px !important;
   border-radius: 14px !important;
 }
+#btn-swipe-post,
+.swipe-post {
+  font-weight: 600 !important;
+}
 #card-caption {
-  min-height: 92px !important;
+  min-height: 112px !important;
+  line-height: 1.48 !important;
 }
 @media (max-width: 960px) {
   .swipe-card {
@@ -683,10 +732,32 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   justify-content: flex-start;
   padding-left: 0;
 }
+.alert-filter-bar:has(#alert-types[open]) :is(.chip, .input, select) {
+  min-height: 32px !important;
+  padding: 4px 11px !important;
+  font-size: 12px !important;
+  border-radius: 999px !important;
+}
+.alert-filter-bar:has(#alert-types[open]) .chip-row {
+  gap: 6px !important;
+  align-items: center;
+}
 body:has(#panel-tinder:not(.hidden)) .toast-host {
   bottom: 70px !important;
 }
 @media (max-width: 640px) {
+  /* Flexibility: clean 2x2 mobile Quick actions with >= 48px touch targets */
+  .quick-links {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .quick-links button {
+    min-height: 48px !important;
+    padding: 10px 10px !important;
+    justify-content: center;
+    text-align: center;
+  }
   .alert-filter-bar {
     right: 12px !important;
     bottom: 12px !important;
@@ -854,7 +925,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
 @media (prefers-reduced-motion: reduce) {
   .topbar, .topbar::before, .topbar > .nav-tab, #sidebar-toggle, .quick-links button,
   .lg-capsule, #theme-toggle .glyph, #island-toggle .glyph, #sidebar-toggle .glyph,
-  #lg-menu-glass {
+  #lg-menu-glass, .topbar .pill-danger .dot {
     transition: none !important;
     animation: none !important;
   }

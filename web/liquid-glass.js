@@ -272,6 +272,18 @@
     if (grp) requestAnimationFrame(() => syncCapsule(grp, false));
   }
 
+  // Agency: dismiss the floating Filters popover effortlessly on outside click.
+  function installFilterDismiss() {
+    const filters = document.getElementById("alert-types");
+    const bar = document.querySelector(".alert-filter-bar");
+    if (!filters || !bar) return;
+    document.addEventListener("pointerdown", (e) => {
+      if (filters.open && !bar.contains(e.target)) {
+        filters.open = false;
+      }
+    });
+  }
+
   function bindSettingsVariantSwitcher() {
     document.querySelectorAll(".lg-var-btn").forEach((btn) => {
       if (btn.dataset.lgBound) return;
@@ -292,6 +304,7 @@
     applyVariant(initial, false);
     initCapsules();
     installMenuGlassAndBarState();
+    installFilterDismiss();
     installCursorGlint();
     installWindowAwareness();
 
