@@ -28,9 +28,9 @@
   let activeVariant = "light";
 
   // Elements eligible for live SVG displacement refraction (never dense repeating rows).
+  // #workspace-menu .island-surface stays in pure high-blur frosted mode so menu text stays razor crisp.
   const REFRACT_SELECTORS = [
     ".topbar",
-    "#workspace-menu .island-surface",
     ".sidebar",
     "#admin-navigation",
     ".modal",
@@ -41,8 +41,6 @@
     ".next-review",
     ".progress-card",
     ".toast-bubble",
-    "#lg-debug-panel",
-    "#lg-debug-toggle",
     "#sidebar-toggle[aria-expanded='false']",
   ].join(", ");
 
@@ -63,7 +61,6 @@
     ".manager-panel",
     "#manager-stats > div",
     "#workspace-menu .island-surface",
-    "#lg-debug-panel",
   ].join(", ");
 
   // Grouped containers where specular glow bleeds across sibling controls.
@@ -80,7 +77,7 @@
   ].join(", ");
 
   const PRESSABLE_SELECTORS =
-    ".btn, .pill, .nav-tab, .chip, .tmpl-chip, .seg-btn, .filter-pill, .swipe-btn, .gallery-control, #island-toggle, #sidebar-toggle, #lg-debug-toggle, .lg-var-btn";
+    ".btn, .pill, .nav-tab, .chip, .tmpl-chip, .seg-btn, .filter-pill, .swipe-btn, .gallery-control, #island-toggle, #sidebar-toggle, .lg-var-btn";
 
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
@@ -282,8 +279,11 @@
   }
 
   function applyAdaptiveContrast(el) {
-    if (!el || activeVariant === "dark" || activeVariant === "light") {
-      // Explicit light/dark variants still bleed edge color subtly on floating capsules.
+    if (!el) return;
+    if (activeVariant === "light" || activeVariant === "dark") {
+      el.removeAttribute("data-lg-tone");
+      el.style.removeProperty("--lg-ink");
+      el.style.removeProperty("--lg-ink-sub");
       const sample = sampleBackgroundTone(el);
       if (sample && el.classList.contains("topbar")) {
         el.style.setProperty("--lg-bleed", sample.bleed);
@@ -324,11 +324,16 @@
     if (r.width < 28 || r.height < 24) return;
     const cs = getComputedStyle(el);
     const radius = parseFloat(cs.borderTopLeftRadius) || 24;
-    const thickness = activeVariant === "clear" ? 1.18 : (activeVariant === "tinted" ? 0.92 : 0.78);
+    const thickness = activeVariant === "clear" ? 1.32 : (activeVariant === "tinted" ? 1.05 : 0.94);
     const scrollBoost = el.classList.contains("topbar") ? 1 + Number(el.dataset.lgScroll || 0) * 0.24 : 1;
     const filterId = getFilterId(r, radius, thickness * scrollBoost, boost);
     el.dataset.lgRefract = "active";
-    el.style.setProperty("--lg-refract-filter", `url(#${filterId}) blur(${activeVariant === "clear" ? 4 : 6}px) saturate(195%)`);
+    const blurPx = activeVariant === "clear" ? 3 : 6;
+    const isDark = document.documentElement.dataset.theme === "dark";
+    el.style.setProperty(
+      "--lg-refract-filter",
+      `url(#${filterId}) blur(${blurPx}px) saturate(215%) contrast(${isDark ? 1.08 : 1.05}) brightness(${isDark ? 1.08 : 1.03})`
+    );
   }
 
   // Concentric corner radii: nested radius = max(8, outerRadius - padding).
@@ -626,6 +631,74 @@
     });
   }
 
+  // Auto-compacting top header pill: compact at rest so content fills the screen,
+  // smoothly expanding on hover, top-edge approach, keyboard focus, or open menu.
+  function installTopbarAutoHide() {
+    const topbar = document.querySelector(".topbar");
+    const menuBtn = document.getElementById("island-toggle");
+    if (!topbar) return;
+
+    let collapseTimer = 0;
+    let expanded = false;
+
+    const menuOpen = () => menuBtn?.getAttribute("aria-expanded") === "true";
+
+    const setExpanded = (next) => {
+      if (expanded === next) return;
+      expanded = next;
+      topbar.dataset.lgExpanded = next ? "true" : "false";
+      requestAnimationFrame(() => {
+        applyRefraction(topbar, 1);
+        applyAdaptiveContrast(topbar);
+      });
+    };
+
+    const expand = () => {
+      clearTimeout(collapseTimer);
+      setExpanded(true);
+    };
+
+    const scheduleCollapse = (delay = 680) => {
+      clearTimeout(collapseTimer);
+      collapseTimer = setTimeout(() => {
+        if (menuOpen()) return;
+        if (topbar.matches(":hover") || topbar.matches(":focus-within")) return;
+        setExpanded(false);
+      }, delay);
+    };
+
+    topbar.dataset.lgExpanded = "false";
+    topbar.addEventListener("pointerenter", expand);
+    topbar.addEventListener("pointerleave", () => scheduleCollapse(680));
+    topbar.addEventListener("focusin", expand);
+    topbar.addEventListener("focusout", (e) => {
+      if (topbar.contains(e.relatedTarget)) return;
+      scheduleCollapse(500);
+    });
+
+    // Hovering near the very top edge gently summons the bar.
+    document.addEventListener("pointermove", (e) => {
+      if (e.clientY <= 14) expand();
+      else if (expanded && e.clientY > 120 && !topbar.matches(":hover") && !menuOpen() && !topbar.matches(":focus-within")) {
+        scheduleCollapse(680);
+      }
+    }, { passive: true });
+
+    if (menuBtn) {
+      const mo = new MutationObserver(() => {
+        if (menuOpen()) {
+          expand();
+          requestAnimationFrame(() => {
+            document.querySelectorAll("#lg-variant-group").forEach((g) => syncCapsule(g, true));
+          });
+        } else {
+          scheduleCollapse(450);
+        }
+      });
+      mo.observe(menuBtn, { attributes: true, attributeFilter: ["aria-expanded"] });
+    }
+  }
+
   function applyVariant(variant, persist = true) {
     const next = ["light", "dark", "clear", "tinted"].includes(variant) ? variant : "light";
     activeVariant = next;
@@ -647,8 +720,12 @@
       try { localStorage.setItem(VARIANT_KEY, next); } catch {}
     }
     document.querySelectorAll(".lg-var-btn").forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.dataset.variant === next));
+      const isActive = b.dataset.variant === next;
+      b.classList.toggle("active", isActive);
+      b.setAttribute("aria-pressed", String(isActive));
     });
+    const grp = document.getElementById("lg-variant-group");
+    if (grp) requestAnimationFrame(() => syncCapsule(grp, false));
     document.querySelectorAll("[data-lg-refract]").forEach((el) => {
       if (el.dataset.lgRefract !== "offscreen") {
         applyRefraction(el, 1);
@@ -657,40 +734,86 @@
     });
   }
 
-  function mountDebugSwitcher() {
-    if (document.getElementById("lg-debug-wrap")) return;
-    const wrap = document.createElement("div");
-    wrap.id = "lg-debug-wrap";
-    wrap.innerHTML = `
-      <button id="lg-debug-toggle" type="button" aria-expanded="false" aria-controls="lg-debug-panel" title="Liquid Glass variant">
-        <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <rect x="3" y="3" width="14" height="14" rx="4.5"></rect>
-          <path d="M7 3.5v13M10 3.5h4" opacity="0.55"></path>
-        </svg>
-        <span>Glass</span>
-      </button>
-      <div id="lg-debug-panel" role="group" aria-label="Liquid Glass material variant" hidden>
-        <button type="button" class="lg-var-btn" data-variant="light" aria-pressed="false">Light</button>
-        <button type="button" class="lg-var-btn" data-variant="dark" aria-pressed="false">Dark</button>
-        <button type="button" class="lg-var-btn" data-variant="clear" aria-pressed="false">Clear</button>
-        <button type="button" class="lg-var-btn" data-variant="tinted" aria-pressed="false">Tinted</button>
-      </div>`;
-    document.body.appendChild(wrap);
+  // Sync a body-level frosted glass backdrop directly behind the open Workspace popover
+  // so Chromium always blurs page content behind the menu (avoiding nested-filter quirks).
+  function installMenuGlassBackdrop() {
+    const menuBtn = document.getElementById("island-toggle");
+    const surface = document.querySelector("#workspace-menu .island-surface");
+    const topbar = document.querySelector(".topbar");
+    if (!menuBtn || !surface || !topbar) return;
 
-    const toggle = wrap.querySelector("#lg-debug-toggle");
-    const panel = wrap.querySelector("#lg-debug-panel");
-    toggle.addEventListener("click", () => {
-      const open = panel.hidden;
-      panel.hidden = !open;
-      toggle.setAttribute("aria-expanded", String(open));
-      if (open) {
-        requestAnimationFrame(() => {
-          applyRefraction(panel, 1);
-          applyAdaptiveContrast(panel);
-        });
+    let glass = document.getElementById("lg-menu-glass");
+    if (!glass) {
+      glass = document.createElement("div");
+      glass.id = "lg-menu-glass";
+      glass.setAttribute("aria-hidden", "true");
+      document.body.appendChild(glass);
+    }
+
+    let trackRaf = 0;
+    let trackUntil = 0;
+    const coverables = () => topbar.querySelectorAll(".work-tools > button, .work-tools .break-tools > button");
+
+    const clearCovered = () => {
+      coverables().forEach((el) => el.removeAttribute("data-lg-covered"));
+    };
+
+    const syncRect = () => {
+      const open = menuBtn.getAttribute("aria-expanded") === "true";
+      glass.dataset.open = open ? "true" : "false";
+      if (!open) {
+        clearCovered();
+        return;
       }
-    });
-    wrap.querySelectorAll(".lg-var-btn").forEach((btn) => {
+      const r = surface.getBoundingClientRect();
+      glass.style.top = `${r.top.toFixed(1)}px`;
+      glass.style.left = `${r.left.toFixed(1)}px`;
+      glass.style.width = `${r.width.toFixed(1)}px`;
+      glass.style.height = `${r.height.toFixed(1)}px`;
+      glass.style.borderRadius = getComputedStyle(surface).borderRadius || "28px";
+
+      // Softly hide any topbar buttons physically overlapped by the open popover
+      // so no ghosted pill or icon bleeds behind the "Workspace" heading.
+      coverables().forEach((el) => {
+        if (el === menuBtn || el.closest("#workspace-menu")) return;
+        const br = el.getBoundingClientRect();
+        const overlaps = br.width > 0 && br.right > r.left + 2 && br.left < r.right - 2 && br.bottom > r.top + 2 && br.top < r.bottom - 2;
+        if (overlaps) el.dataset.lgCovered = "true";
+        else el.removeAttribute("data-lg-covered");
+      });
+    };
+
+    const pump = () => {
+      trackRaf = 0;
+      syncRect();
+      if (performance.now() < trackUntil && menuBtn.getAttribute("aria-expanded") === "true") {
+        trackRaf = requestAnimationFrame(pump);
+      }
+    };
+
+    const kick = (ms = 480) => {
+      trackUntil = Math.max(trackUntil, performance.now() + ms);
+      if (!trackRaf) trackRaf = requestAnimationFrame(pump);
+    };
+
+    const mo = new MutationObserver(() => kick(520));
+    mo.observe(menuBtn, { attributes: true, attributeFilter: ["aria-expanded"] });
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        if (menuBtn.getAttribute("aria-expanded") === "true") syncRect();
+      }).observe(surface);
+    }
+    window.addEventListener("resize", () => {
+      if (menuBtn.getAttribute("aria-expanded") === "true") kick(160);
+    }, { passive: true });
+    surface.addEventListener("transitionend", syncRect);
+    syncRect();
+  }
+
+  function bindSettingsVariantSwitcher() {
+    document.querySelectorAll(".lg-var-btn").forEach((btn) => {
+      if (btn.dataset.lgBound) return;
+      btn.dataset.lgBound = "1";
       btn.addEventListener("click", () => applyVariant(btn.dataset.variant, true));
     });
   }
@@ -703,13 +826,15 @@
       ? saved
       : (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 
-    mountDebugSwitcher();
+    bindSettingsVariantSwitcher();
     applyVariant(initial, false);
     applyConcentricRadii();
     initCapsules();
     enhanceSwitchesAndSliders();
     installOriginTracking();
     installPointerAndPress();
+    installTopbarAutoHide();
+    installMenuGlassBackdrop();
     installScrollMorph();
     installWindowAwareness();
     observeRefractTargets();
@@ -740,14 +865,17 @@
       });
     });
 
-    // Keep external theme-toggle button in sync with Light/Dark glass variant.
+    // Keep external theme-toggle button in sync with Light/Dark glass variant (including logo text color).
     document.getElementById("theme-toggle")?.addEventListener("click", () => {
       requestAnimationFrame(() => {
         const cur = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
         if (activeVariant === "light" || activeVariant === "dark") {
           applyVariant(cur, true);
         } else {
-          document.querySelectorAll("[data-lg-refract='active']").forEach((el) => applyAdaptiveContrast(el));
+          document.querySelectorAll("[data-lg-refract='active']").forEach((el) => {
+            applyRefraction(el, 1);
+            applyAdaptiveContrast(el);
+          });
         }
       });
     });

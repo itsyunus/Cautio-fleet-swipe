@@ -1,110 +1,137 @@
 /* =====================================================================
    iOS 26 / macOS 26 Tahoe Liquid Glass Design System
-   Shared optical tokens, Chromium SDF refraction hooks, Safari/Firefox
-   specular fallbacks, scroll-edge morphs, jelly lens controls & debug bar.
+   High-pop optical glass materials, Chromium SDF refraction hooks,
+   auto-compacting floating header, floating Clients pill, settings
+   variant switcher, jelly lens controls & crisp theme contrast.
    ===================================================================== */
 
 :root {
-  --lg-radius-bar: 30px;
+  --lg-radius-bar: 32px;
   --lg-radius-sheet: 28px;
-  --lg-radius-card: 24px;
+  --lg-radius-card: 26px;
   --lg-radius-pill: 999px;
   --lg-r-inner: 16px;
   --lg-r-pill: 18px;
   --lg-spring: cubic-bezier(.18, .92, .26, 1.06);
   --lg-ease-out: cubic-bezier(.22, .85, .32, 1);
 
-  /* Light (Default Tahoe Daylight Glass) */
-  --lg-fill-a: rgba(255, 255, 255, .74);
-  --lg-fill-b: rgba(245, 247, 252, .48);
-  --lg-fill-c: rgba(229, 233, 242, .44);
-  --lg-fill-nested: rgba(255, 255, 255, .56);
-  --lg-edge: rgba(255, 255, 255, .86);
-  --lg-rim-top: rgba(255, 255, 255, .96);
-  --lg-rim-bot: rgba(15, 23, 42, .08);
-  --lg-hairline: rgba(15, 23, 42, .09);
+  /* Light (Crystal-popped Tahoe Daylight Glass) */
+  --lg-fill-a: rgba(255, 255, 255, .58);
+  --lg-fill-b: rgba(244, 247, 255, .30);
+  --lg-fill-c: rgba(226, 232, 248, .26);
+  --lg-fill-nested: rgba(255, 255, 255, .44);
+  --lg-edge: rgba(255, 255, 255, .92);
+  --lg-rim-top: rgba(255, 255, 255, 1);
+  --lg-rim-left: rgba(255, 255, 255, .74);
+  --lg-rim-bot: rgba(255, 255, 255, .46);
+  --lg-rim-shade: rgba(15, 23, 42, .08);
+  --lg-contour: rgba(15, 23, 42, .12);
+  --lg-hairline: rgba(15, 23, 42, .10);
   --lg-ink: #0f172a;
   --lg-ink-sub: #475569;
   --lg-focus: #0f172a;
-  --lg-shadow-a: rgba(15, 23, 42, .16);
-  --lg-shadow-b: rgba(15, 23, 42, .08);
-  --lg-caustic: rgba(186, 214, 255, .34);
-  --lg-bleed: rgba(255, 255, 255, .28);
-  --lg-sheen-core: rgba(255, 255, 255, .82);
-  --lg-sheen-fade: rgba(255, 255, 255, .14);
-  --lg-fallback-filter: blur(18px) saturate(190%);
+  --lg-shadow-contact: rgba(15, 23, 42, .10);
+  --lg-shadow-a: rgba(15, 23, 42, .20);
+  --lg-shadow-b: rgba(15, 23, 42, .09);
+  --lg-caustic: rgba(138, 174, 255, .38);
+  --lg-bleed: rgba(255, 255, 255, .32);
+  --lg-sheen-core: rgba(255, 255, 255, .92);
+  --lg-sheen-fade: rgba(255, 255, 255, .20);
+  --lg-fallback-filter: blur(22px) saturate(215%) contrast(1.05) brightness(1.03);
   --lg-scroll: 0;
-  --lg-capsule-bg: linear-gradient(155deg, rgba(255, 255, 255, .92), rgba(244, 246, 250, .74));
-  --lg-capsule-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .98), 0 3px 10px -2px rgba(15, 23, 42, .14), 0 0 0 0.5px rgba(15, 23, 42, .08);
+  --lg-capsule-bg: linear-gradient(155deg, rgba(255, 255, 255, .96), rgba(240, 244, 252, .74));
+  --lg-capsule-shadow: inset 0 1.5px 0.5px #fff, 0 3px 10px -2px rgba(15, 23, 42, .16), 0 0 0 0.5px rgba(15, 23, 42, .11);
 }
 
-/* Dark (Tahoe Obsidian Glass) */
-:root[data-theme="dark"],
-:root[data-lg-variant="dark"] {
-  --lg-fill-a: rgba(54, 58, 68, .60);
-  --lg-fill-b: rgba(30, 33, 40, .54);
-  --lg-fill-c: rgba(18, 21, 27, .64);
-  --lg-fill-nested: rgba(255, 255, 255, .10);
-  --lg-edge: rgba(255, 255, 255, .20);
-  --lg-rim-top: rgba(255, 255, 255, .32);
-  --lg-rim-bot: rgba(0, 0, 0, .42);
-  --lg-hairline: rgba(255, 255, 255, .11);
+/* Dark (Obsidian Smoked Glass — keyed to data-theme so toggle never desyncs!) */
+:root[data-theme="dark"] {
+  --lg-fill-a: rgba(255, 255, 255, .15);
+  --lg-fill-b: rgba(26, 32, 48, .38);
+  --lg-fill-c: rgba(14, 18, 30, .48);
+  --lg-fill-nested: rgba(255, 255, 255, .11);
+  --lg-edge: rgba(255, 255, 255, .28);
+  --lg-rim-top: rgba(255, 255, 255, .48);
+  --lg-rim-left: rgba(255, 255, 255, .22);
+  --lg-rim-bot: rgba(255, 255, 255, .10);
+  --lg-rim-shade: rgba(0, 0, 0, .52);
+  --lg-contour: rgba(0, 0, 0, .55);
+  --lg-hairline: rgba(255, 255, 255, .14);
   --lg-ink: #f8fafc;
   --lg-ink-sub: #cbd5e1;
   --lg-focus: #f8fafc;
-  --lg-shadow-a: rgba(0, 0, 0, .54);
-  --lg-shadow-b: rgba(0, 0, 0, .30);
-  --lg-caustic: rgba(129, 152, 248, .22);
-  --lg-bleed: rgba(180, 200, 255, .16);
-  --lg-sheen-core: rgba(255, 255, 255, .30);
-  --lg-sheen-fade: rgba(255, 255, 255, .05);
-  --lg-capsule-bg: linear-gradient(155deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .10));
-  --lg-capsule-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .34), 0 4px 12px -2px rgba(0, 0, 0, .42), 0 0 0 0.5px rgba(255, 255, 255, .14);
+  --lg-shadow-contact: rgba(0, 0, 0, .38);
+  --lg-shadow-a: rgba(0, 0, 0, .62);
+  --lg-shadow-b: rgba(0, 0, 0, .36);
+  --lg-caustic: rgba(129, 152, 248, .28);
+  --lg-bleed: rgba(186, 206, 255, .20);
+  --lg-sheen-core: rgba(255, 255, 255, .36);
+  --lg-sheen-fade: rgba(255, 255, 255, .07);
+  --lg-fallback-filter: blur(22px) saturate(215%) contrast(1.08) brightness(1.08);
+  --lg-capsule-bg: linear-gradient(155deg, rgba(255, 255, 255, .26), rgba(255, 255, 255, .12));
+  --lg-capsule-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .42), 0 4px 12px -2px rgba(0, 0, 0, .48), 0 0 0 0.5px rgba(255, 255, 255, .18);
 }
 
-/* Clear (Crystal-clear high-refraction Tahoe glass) */
+/* Clear (Crystal-clear high-refraction Tahoe lens) */
 :root[data-lg-variant="clear"] {
-  --lg-fill-a: rgba(255, 255, 255, .32);
-  --lg-fill-b: rgba(255, 255, 255, .18);
-  --lg-fill-c: rgba(242, 245, 252, .14);
-  --lg-fill-nested: rgba(255, 255, 255, .24);
-  --lg-edge: rgba(255, 255, 255, .72);
-  --lg-rim-top: rgba(255, 255, 255, .94);
-  --lg-caustic: rgba(205, 232, 255, .42);
-  --lg-fallback-filter: blur(14px) saturate(210%);
+  --lg-fill-a: rgba(255, 255, 255, .24);
+  --lg-fill-b: rgba(255, 255, 255, .10);
+  --lg-fill-c: rgba(235, 243, 255, .09);
+  --lg-fill-nested: rgba(255, 255, 255, .20);
+  --lg-edge: rgba(255, 255, 255, .82);
+  --lg-rim-top: rgba(255, 255, 255, 1);
+  --lg-caustic: rgba(165, 212, 255, .46);
+  --lg-fallback-filter: blur(14px) saturate(225%) contrast(1.06) brightness(1.04);
 }
 :root[data-theme="dark"][data-lg-variant="clear"] {
-  --lg-fill-a: rgba(255, 255, 255, .14);
-  --lg-fill-b: rgba(20, 24, 34, .22);
-  --lg-fill-c: rgba(10, 12, 18, .26);
-  --lg-fill-nested: rgba(255, 255, 255, .10);
-  --lg-edge: rgba(255, 255, 255, .30);
+  --lg-fill-a: rgba(255, 255, 255, .12);
+  --lg-fill-b: rgba(18, 22, 34, .18);
+  --lg-fill-c: rgba(10, 12, 20, .22);
+  --lg-fill-nested: rgba(255, 255, 255, .09);
+  --lg-edge: rgba(255, 255, 255, .36);
 }
 
-/* Tinted (Adaptive workspace-tinted frosted glass) */
+/* Tinted (Vibrant workspace-tinted frosted glass) */
 :root[data-lg-variant="tinted"] {
-  --lg-fill-a: color-mix(in srgb, var(--accent, #564cc4) 15%, rgba(255, 255, 255, .76));
-  --lg-fill-b: color-mix(in srgb, var(--mist, #ffcde2) 22%, rgba(255, 255, 255, .56));
-  --lg-fill-c: color-mix(in srgb, var(--haze, #bbd8ff) 24%, rgba(235, 240, 252, .50));
-  --lg-fill-nested: color-mix(in srgb, var(--accent, #564cc4) 10%, rgba(255, 255, 255, .64));
-  --lg-caustic: color-mix(in srgb, var(--accent, #564cc4) 30%, transparent);
+  --lg-fill-a: color-mix(in srgb, var(--accent, #564cc4) 22%, rgba(255, 255, 255, .48));
+  --lg-fill-b: color-mix(in srgb, var(--mist, #ffcde2) 28%, rgba(255, 255, 255, .30));
+  --lg-fill-c: color-mix(in srgb, var(--haze, #bbd8ff) 32%, rgba(232, 238, 255, .28));
+  --lg-fill-nested: color-mix(in srgb, var(--accent, #564cc4) 14%, rgba(255, 255, 255, .46));
+  --lg-caustic: color-mix(in srgb, var(--accent, #564cc4) 36%, transparent);
 }
 :root[data-theme="dark"][data-lg-variant="tinted"] {
-  --lg-fill-a: color-mix(in srgb, var(--accent, #bcb8ff) 20%, rgba(28, 34, 52, .72));
-  --lg-fill-b: color-mix(in srgb, var(--haze, #283e7c) 26%, rgba(18, 24, 40, .66));
-  --lg-fill-c: color-mix(in srgb, var(--mist, #553359) 24%, rgba(16, 20, 34, .70));
-  --lg-fill-nested: color-mix(in srgb, var(--accent, #bcb8ff) 16%, rgba(255, 255, 255, .09));
+  --lg-fill-a: color-mix(in srgb, var(--accent, #bcb8ff) 24%, rgba(24, 30, 48, .54));
+  --lg-fill-b: color-mix(in srgb, var(--haze, #283e7c) 32%, rgba(16, 22, 38, .48));
+  --lg-fill-c: color-mix(in srgb, var(--mist, #553359) 28%, rgba(14, 18, 32, .56));
+  --lg-fill-nested: color-mix(in srgb, var(--accent, #bcb8ff) 18%, rgba(255, 255, 255, .10));
 }
 
-/* Unfocused window calm state: pause active sheen and raise tint legibility. */
+/* Unfocused window calm state */
 :root[data-lg-calm="true"] {
-  --lg-fill-a: color-mix(in srgb, var(--surface, #fafaff) 86%, transparent);
-  --lg-fill-b: color-mix(in srgb, var(--surface-2, #eceefa) 80%, transparent);
-  --lg-fill-c: color-mix(in srgb, var(--surface-2, #eceefa) 78%, transparent);
+  --lg-fill-a: color-mix(in srgb, var(--surface, #fafaff) 84%, transparent);
+  --lg-fill-b: color-mix(in srgb, var(--surface-2, #eceefa) 76%, transparent);
+  --lg-fill-c: color-mix(in srgb, var(--surface-2, #eceefa) 74%, transparent);
 }
-:root[data-lg-calm="true"] :is(.lg-hovered)::before { opacity: .18 !important }
+:root[data-lg-calm="true"] :is(.lg-hovered)::before { opacity: .14 !important }
 
-/* Shared optical glass elevation & soft caustic underglow */
+/* Always keep Fleet Swipe logo wordmark in sync with the active light/dark theme */
+.topbar .brand,
+.topbar .brand-title,
+.brand-title {
+  color: var(--text) !important;
+  transition: color 180ms ease;
+}
+:root[data-theme="dark"] .topbar .brand,
+:root[data-theme="dark"] .topbar .brand-title,
+:root[data-theme="dark"] .brand-title {
+  color: #f8fafc !important;
+}
+:root[data-theme="light"] .topbar .brand,
+:root[data-theme="light"] .topbar .brand-title,
+:root[data-theme="light"] .brand-title {
+  color: #0f172a !important;
+}
+
+/* Shared high-pop blown Liquid Glass elevation & double-edge optical bevel */
 .topbar::before,
 .sidebar,
 [data-layout="orbit"] .sidebar,
@@ -116,78 +143,313 @@
 .gallery-rail,
 .next-review,
 .progress-card,
+.quick-links button,
 #workspace-menu .island-surface,
-#lg-debug-panel,
-#lg-debug-toggle {
+#sidebar-toggle[aria-expanded="false"] {
   background:
-    radial-gradient(circle 220px at var(--lg-lx, 50%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 68%),
-    linear-gradient(155deg, var(--lg-fill-a), var(--lg-fill-b) 48%, var(--lg-fill-c));
-  border-color: var(--lg-edge);
+    radial-gradient(circle 240px at var(--lg-lx, 50%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 66%),
+    linear-gradient(158deg, var(--lg-fill-a) 0%, var(--lg-fill-b) 44%, var(--lg-fill-c) 100%);
+  border: 1px solid var(--lg-edge);
   box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    inset 0 -1px 1.5px var(--lg-rim-bot),
-    inset 0 0 0 1px var(--lg-bleed),
-    0 20px 48px -18px var(--lg-shadow-a),
-    0 6px 16px -6px var(--lg-shadow-b),
-    0 18px 34px -22px var(--lg-caustic);
+    inset 0 1.5px 0.5px var(--lg-rim-top),
+    inset 1px 0 0 var(--lg-rim-left),
+    inset 0 -1.5px 2px var(--lg-rim-bot),
+    inset 0 -3px 8px var(--lg-rim-shade),
+    0 0 0 0.5px var(--lg-contour),
+    0 4px 12px -3px var(--lg-shadow-contact),
+    0 24px 58px -16px var(--lg-shadow-a),
+    0 18px 38px -20px var(--lg-caustic);
   -webkit-backdrop-filter: var(--lg-refract-filter, var(--lg-fallback-filter));
   backdrop-filter: var(--lg-refract-filter, var(--lg-fallback-filter));
 }
 
 :root[data-lg-variant="clear"] .next-review {
   background:
-    radial-gradient(ellipse 52% 66% at 77% 84%, color-mix(in srgb, var(--mist) 55%, transparent), transparent),
-    radial-gradient(ellipse 77% 87% at 95% 99%, color-mix(in srgb, var(--haze) 55%, transparent), transparent),
-    linear-gradient(155deg, var(--lg-fill-a), var(--lg-fill-b) 48%, var(--lg-fill-c));
+    radial-gradient(ellipse 52% 66% at 77% 84%, color-mix(in srgb, var(--mist) 46%, transparent), transparent),
+    radial-gradient(ellipse 77% 87% at 95% 99%, color-mix(in srgb, var(--haze) 46%, transparent), transparent),
+    linear-gradient(158deg, var(--lg-fill-a), var(--lg-fill-b) 46%, var(--lg-fill-c));
 }
 :root[data-lg-variant="tinted"] .next-review {
   background:
     radial-gradient(ellipse 52% 66% at 77% 84%, var(--mist), transparent),
     radial-gradient(ellipse 77% 87% at 95% 99%, var(--haze), transparent),
-    linear-gradient(155deg, var(--lg-fill-a), var(--lg-fill-b) 48%, var(--lg-fill-c));
+    linear-gradient(158deg, var(--lg-fill-a), var(--lg-fill-b) 46%, var(--lg-fill-c));
 }
 :root[data-lg-variant="clear"] [data-layout="orbit"] .sidebar {
-  background: linear-gradient(155deg, rgba(255, 255, 255, .42), rgba(242, 246, 255, .24) 52%, rgba(226, 234, 248, .20));
+  background: linear-gradient(158deg, rgba(255, 255, 255, .30), rgba(242, 246, 255, .14) 52%, rgba(226, 234, 248, .12));
 }
 :root[data-theme="dark"][data-lg-variant="clear"] [data-layout="orbit"] .sidebar {
-  background: linear-gradient(155deg, rgba(255, 255, 255, .14), rgba(18, 24, 38, .32) 52%, rgba(10, 14, 24, .36));
+  background: linear-gradient(158deg, rgba(255, 255, 255, .12), rgba(18, 24, 38, .22) 52%, rgba(10, 14, 24, .28));
 }
 
-/* Nested glass restraint: lighter specular pill avoids double-distortion. */
+/* Body-level real Chromium frosted backdrop synced beneath the open Workspace popover.
+   Prevents Blink's header stacking/backdrop quirks from dropping blur over page cards. */
+#lg-menu-glass {
+  position: fixed;
+  z-index: 49;
+  pointer-events: none;
+  border-radius: 28px;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  -webkit-backdrop-filter: blur(34px) saturate(215%) contrast(1.04) brightness(1.03);
+  backdrop-filter: blur(34px) saturate(215%) contrast(1.04) brightness(1.03);
+  background: linear-gradient(158deg, rgba(255, 255, 255, .42), rgba(244, 248, 255, .28));
+}
+#lg-menu-glass[data-open="true"] {
+  opacity: 1;
+}
+:root[data-theme="dark"] #lg-menu-glass {
+  -webkit-backdrop-filter: blur(34px) saturate(215%) contrast(1.08) brightness(1.06);
+  backdrop-filter: blur(34px) saturate(215%) contrast(1.08) brightness(1.06);
+  background: linear-gradient(158deg, rgba(24, 30, 50, .44), rgba(14, 18, 32, .34));
+}
+:root[data-lg-variant="clear"] #lg-menu-glass {
+  -webkit-backdrop-filter: blur(28px) saturate(230%) contrast(1.06) brightness(1.04);
+  backdrop-filter: blur(28px) saturate(230%) contrast(1.06) brightness(1.04);
+  background: linear-gradient(158deg, rgba(255, 255, 255, .24), rgba(235, 244, 255, .14));
+}
+:root[data-theme="dark"][data-lg-variant="clear"] #lg-menu-glass {
+  background: linear-gradient(158deg, rgba(22, 28, 44, .28), rgba(10, 14, 24, .20));
+}
+:root[data-lg-variant="tinted"] #lg-menu-glass {
+  background: linear-gradient(158deg,
+    color-mix(in srgb, var(--accent, #564cc4) 14%, rgba(255, 255, 255, .36)),
+    color-mix(in srgb, var(--haze, #bbd8ff) 20%, rgba(242, 246, 255, .26)));
+}
+:root[data-theme="dark"][data-lg-variant="tinted"] #lg-menu-glass {
+  background: linear-gradient(158deg,
+    color-mix(in srgb, var(--accent, #bcb8ff) 18%, rgba(24, 30, 50, .42)),
+    color-mix(in srgb, var(--haze, #283e7c) 22%, rgba(14, 18, 32, .34)));
+}
+.topbar [data-lg-covered="true"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Keep Workspace popover menu richly frosted, legible & crisp across all variants */
+#workspace-menu {
+  isolation: auto !important;
+}
+#workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg, rgba(255, 255, 255, .56) 0%, rgba(246, 248, 255, .44) 52%, rgba(235, 240, 252, .42) 100%);
+  -webkit-backdrop-filter: blur(32px) saturate(215%) contrast(1.04) brightness(1.03);
+  backdrop-filter: blur(32px) saturate(215%) contrast(1.04) brightness(1.03);
+}
+:root[data-theme="dark"] #workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg, rgba(36, 44, 68, .58) 0%, rgba(20, 26, 44, .50) 52%, rgba(14, 18, 32, .54) 100%);
+}
+:root[data-lg-variant="clear"] #workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg, rgba(255, 255, 255, .36) 0%, rgba(242, 248, 255, .26) 52%, rgba(228, 238, 255, .24) 100%);
+  -webkit-backdrop-filter: blur(36px) saturate(230%) contrast(1.06) brightness(1.04);
+  backdrop-filter: blur(36px) saturate(230%) contrast(1.06) brightness(1.04);
+}
+:root[data-theme="dark"][data-lg-variant="clear"] #workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg, rgba(30, 38, 58, .38) 0%, rgba(16, 22, 38, .30) 52%, rgba(10, 14, 24, .34) 100%);
+}
+:root[data-lg-variant="tinted"] #workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg,
+      color-mix(in srgb, var(--accent, #564cc4) 18%, rgba(255, 255, 255, .54)) 0%,
+      color-mix(in srgb, var(--mist, #ffcde2) 22%, rgba(248, 248, 255, .44)) 52%,
+      color-mix(in srgb, var(--haze, #bbd8ff) 24%, rgba(235, 240, 255, .42)) 100%);
+}
+:root[data-theme="dark"][data-lg-variant="tinted"] #workspace-menu .island-surface {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 80%) var(--lg-ly, 0%), var(--lg-sheen-fade), transparent 64%),
+    linear-gradient(158deg,
+      color-mix(in srgb, var(--accent, #bcb8ff) 20%, rgba(28, 34, 56, .58)) 0%,
+      color-mix(in srgb, var(--haze, #283e7c) 26%, rgba(18, 24, 42, .52)) 52%,
+      color-mix(in srgb, var(--mist, #553359) 22%, rgba(14, 18, 32, .56)) 100%);
+}
+/* Collapsed menu trigger pill inside compact topbar stays light & airy */
+#island-toggle[aria-expanded="false"] + .island-surface {
+  background: linear-gradient(158deg, var(--lg-fill-a), var(--lg-fill-b));
+  -webkit-backdrop-filter: blur(16px) saturate(190%);
+  backdrop-filter: blur(16px) saturate(190%);
+}
+/* Hide collapsed Clients pill while Workspace popover is open so it never peeks behind the menu edge */
+body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="false"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(12px) scale(.92);
+}
+
+/* Nested glass restraint: lighter crisp specular pill avoids double distortion */
 [data-lg-refract="nested"] {
   background: linear-gradient(160deg, var(--lg-fill-nested), transparent 78%), var(--lg-fill-nested);
-  -webkit-backdrop-filter: blur(8px) saturate(140%);
-  backdrop-filter: blur(8px) saturate(140%);
+  border: 1px solid var(--lg-edge);
+  box-shadow: inset 0 1px 0.5px var(--lg-rim-top), 0 0 0 0.5px var(--lg-contour), 0 2px 6px -2px var(--lg-shadow-contact);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
 }
 
-/* Scroll-edge morphing for sticky top navigation chrome */
-.topbar {
-  transition: margin 240ms var(--lg-ease-out), padding 240ms var(--lg-ease-out), min-height 240ms var(--lg-ease-out);
-  color: var(--lg-ink);
-}
-.topbar::before {
-  background:
-    radial-gradient(circle 260px at var(--lg-lx, 50%) var(--lg-ly, 10%), var(--lg-sheen-fade), transparent 70%),
-    linear-gradient(
-      155deg,
-      color-mix(in srgb, var(--lg-fill-a) calc(100% + var(--lg-scroll) * 14%), var(--surface)),
-      color-mix(in srgb, var(--lg-fill-b) calc(100% + var(--lg-scroll) * 18%), var(--surface-2))
-    );
-  transition: border-radius 240ms var(--lg-ease-out), box-shadow 240ms var(--lg-ease-out), background 240ms ease;
-}
-:root[data-lg-scrolled="true"] .topbar {
-  min-height: 54px;
-  padding-block: 5px;
-}
-:root[data-lg-scrolled="true"] .topbar::before {
-  border-radius: 26px;
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    inset 0 -1px 1.5px var(--lg-rim-bot),
-    inset 0 0 0 1px var(--lg-bleed),
-    0 22px 54px -16px var(--lg-shadow-a),
-    0 6px 18px -6px var(--lg-shadow-b),
-    0 20px 38px -20px var(--lg-caustic);
+/* =====================================================================
+   Auto-compacting Floating Header Bar (Desktop >= 801px)
+   Compact slim floating pill at rest so content fills the viewport;
+   springs open smoothly on hover, top-edge approach, focus, or open menu.
+   ===================================================================== */
+@media (min-width: 801px) {
+  .workspace,
+  .subpage {
+    padding-top: 56px !important;
+  }
+  [data-layout="orbit"] .workspace {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) !important;
+    padding-right: 0 !important;
+  }
+  /* Sidebar & floating Clients tab hover above full-width scrolling content
+     so the native scrollbar always sits flush at the right viewport edge. */
+  [data-layout="orbit"] .sidebar {
+    position: fixed !important;
+    top: 68px !important;
+    right: 12px !important;
+    bottom: 12px !important;
+    left: auto !important;
+    width: clamp(290px, 24vw, 370px);
+    z-index: 42;
+    overflow: hidden;
+    transform-origin: top right;
+    transition: opacity .18s ease, transform .30s var(--lg-spring), visibility 0s;
+  }
+  [data-layout="orbit"] .sidebar[inert] {
+    visibility: hidden; pointer-events: none; opacity: 0;
+    transform: translateX(20px) scale(.94);
+    transition-delay: 0s, 0s, .25s;
+  }
+  #sidebar-toggle {
+    position: fixed !important;
+    z-index: 44 !important;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    transition: transform 260ms var(--lg-spring), background-color 180ms ease, box-shadow 220ms ease, top 240ms var(--lg-spring), right 240ms var(--lg-spring), width 220ms var(--lg-spring), height 220ms var(--lg-spring);
+  }
+  #sidebar-toggle[aria-expanded="true"] {
+    top: 82px !important;
+    right: 24px !important;
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 999px !important;
+  }
+  #sidebar-toggle[aria-expanded="false"] {
+    top: 72px !important;
+    right: 18px !important;
+    width: 38px !important;
+    height: 108px !important;
+    border-radius: 22px !important;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--text) !important;
+  }
+  #sidebar-toggle[aria-expanded="false"] span {
+    writing-mode: vertical-rl;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+  #sidebar-toggle[aria-expanded="false"]:hover {
+    transform: translateX(-2px) scale(1.03);
+  }
+
+  /* Floating Topbar Dynamic Pill — avoid transform so open popover can blur the page behind it */
+  .topbar {
+    interpolate-size: allow-keywords;
+    position: fixed !important;
+    top: 10px !important;
+    left: 0 !important;
+    right: 0 !important;
+    margin-inline: auto !important;
+    transform: none !important;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    z-index: 50 !important;
+    color: var(--text);
+    transition:
+      width 340ms var(--lg-spring),
+      min-height 300ms var(--lg-spring),
+      padding 300ms var(--lg-spring),
+      gap 240ms var(--lg-ease-out),
+      box-shadow 260ms var(--lg-ease-out);
+  }
+  .topbar::before {
+    border-radius: 999px !important;
+    transition: border-radius 280ms var(--lg-spring), box-shadow 260ms var(--lg-ease-out), background 220ms ease;
+  }
+  .topbar[data-lg-expanded="false"] {
+    width: fit-content;
+    max-width: calc(100vw - 28px);
+    min-height: 36px;
+    height: 36px;
+    padding: 2px 6px 2px 8px;
+    gap: 8px;
+  }
+  .topbar[data-lg-expanded="false"] .brand {
+    font-size: 14px;
+    gap: 6px;
+  }
+  .topbar[data-lg-expanded="false"] .brand svg {
+    width: 24px;
+    height: 24px;
+  }
+  .topbar[data-lg-expanded="false"] > .nav-tab {
+    display: none;
+  }
+  .topbar[data-lg-expanded="false"] .work-tools {
+    margin-left: 2px;
+    gap: 4px;
+  }
+  .topbar[data-lg-expanded="false"] :is(#hour-switch, #break-switch, #break-freeze-toggle, #btn-dryrun-toggle, #theme-toggle) {
+    min-height: 28px !important;
+    height: 28px !important;
+    padding: 0 9px !important;
+    font-size: 11.5px !important;
+    gap: 4px !important;
+  }
+  .topbar[data-lg-expanded="false"] #theme-toggle {
+    width: 28px !important;
+    padding: 0 !important;
+  }
+  .topbar[data-lg-expanded="false"] #theme-toggle .glyph {
+    width: 15px;
+    height: 15px;
+  }
+  .topbar[data-lg-expanded="false"] #workspace-menu {
+    --pill-width: 44px;
+    height: 28px;
+  }
+  .topbar[data-lg-expanded="false"] #island-toggle,
+  .topbar[data-lg-expanded="false"] .island-surface {
+    min-height: 28px;
+    height: 28px;
+    border-radius: 999px;
+  }
+  .topbar[data-lg-expanded="false"] #island-toggle .glyph {
+    width: 15px;
+    height: 15px;
+  }
+  .topbar[data-lg-expanded="false"] #island-toggle .island-chevron {
+    display: none;
+  }
+
+  .topbar[data-lg-expanded="true"] {
+    width: min(1560px, calc(100vw - 24px));
+    min-height: 58px;
+    padding: 7px 14px;
+    gap: 18px;
+  }
+  .topbar[data-lg-expanded="true"]::before {
+    border-radius: 30px !important;
+  }
 }
 
 /* Progressive scroll-edge fade (replaces hard 1px borders inside scroll panes) */
@@ -221,13 +483,21 @@
 .modal.lg-hovered::before,
 .work-dialog.lg-hovered::before {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0;
-  background: radial-gradient(circle 190px at var(--lg-lx, 50%) var(--lg-ly, 25%), var(--lg-sheen-core), var(--lg-sheen-fade) 42%, transparent 72%);
+  background: radial-gradient(circle 200px at var(--lg-lx, 50%) var(--lg-ly, 25%), var(--lg-sheen-core), var(--lg-sheen-fade) 44%, transparent 72%);
   mix-blend-mode: soft-light;
-  opacity: .55;
+  opacity: .72;
 }
 :root[data-theme="dark"] :is(.next-review,.progress-card,.quick-links button,#manager-stats > div,.swipe-card,.modal,.work-dialog).lg-hovered::before {
   mix-blend-mode: screen;
-  opacity: .26;
+  opacity: .32;
+}
+
+/* Glass buttons & controls pop cleanly inside bars and cards */
+.work-tools > .btn:not(#theme-toggle),
+.break-tools > .btn,
+.btn-ghost {
+  border-color: var(--lg-edge);
+  box-shadow: inset 0 1px 0.5px var(--lg-rim-top), 0 0 0 0.5px var(--lg-contour), 0 2px 6px -2px var(--lg-shadow-contact);
 }
 
 /* Proximity glow bleeding across sibling controls inside grouped toolbars */
@@ -245,17 +515,17 @@
 :is(.topbar, .work-tools, .break-tools, .segmented, .filter-pills, .quick-links, .island-pages, .island-tools, .gallery-navigation)
   > :is(button, .btn, .pill, .nav-tab, .seg-btn, .filter-pill)::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  opacity: calc(var(--lg-prox, 0) * 0.55);
+  opacity: calc(var(--lg-prox, 0) * 0.65);
   background: radial-gradient(circle 92px at var(--lg-plx, 50%) var(--lg-ply, 50%), var(--lg-sheen-core), transparent 72%);
   mix-blend-mode: soft-light;
 }
 :root[data-theme="dark"] :is(.topbar, .work-tools, .break-tools, .segmented, .filter-pills, .quick-links, .island-pages, .island-tools, .gallery-navigation)
   > :is(button, .btn, .pill, .nav-tab, .seg-btn, .filter-pill)::after {
   mix-blend-mode: screen;
-  opacity: calc(var(--lg-prox, 0) * 0.28);
+  opacity: calc(var(--lg-prox, 0) * 0.34);
 }
 
-/* Spring press response across buttons, pills, tabs, chips & icons */
+/* Spring press response */
 [data-lg-pressed="true"] {
   transform: scale(0.955) !important;
   transition-duration: 90ms !important;
@@ -268,7 +538,7 @@
   isolation: isolate;
   background: linear-gradient(155deg, var(--lg-fill-b), var(--lg-fill-c));
   border: 1px solid var(--lg-hairline);
-  box-shadow: inset 0 1px 2px var(--lg-rim-bot), inset 0 -1px 0.5px var(--lg-rim-top);
+  box-shadow: inset 0 1px 2px var(--lg-rim-shade), inset 0 -1px 0.5px var(--lg-rim-top);
 }
 .lg-capsule {
   position: absolute; top: 0; left: 0; z-index: 0; pointer-events: none;
@@ -291,15 +561,63 @@
   border-color: transparent !important;
 }
 
+/* Glass style setting row inside Workspace menu (#tool-sheet) */
+.lg-setting-row {
+  display: grid;
+  gap: 8px;
+  padding: 6px 10px 8px;
+}
+.lg-setting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--secondary);
+}
+.lg-setting-label .glyph {
+  width: 16px;
+  height: 16px;
+}
+.lg-variant-seg {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .065);
+}
+:root[data-theme="dark"] .lg-variant-seg {
+  background: rgba(255, 255, 255, .07);
+}
+#tool-sheet .lg-variant-seg button.lg-var-btn {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-height: 30px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 999px;
+  text-align: center;
+}
+#tool-sheet .lg-variant-seg button.lg-var-btn.active {
+  background: transparent !important;
+  color: var(--text);
+}
+
 /* Concentric inputs, search bars & selects */
 .input,
 .search-box input,
 #admin-query,
 .manager-filters select {
   border-radius: var(--lg-r-inner, 16px);
-  border-color: var(--lg-hairline);
-  background: linear-gradient(160deg, var(--lg-fill-nested), color-mix(in srgb, var(--surface) 74%, transparent));
-  box-shadow: inset 0 1px 2px var(--lg-rim-bot), inset 0 -1px 0.5px var(--lg-rim-top);
+  border-color: var(--lg-edge);
+  background: linear-gradient(160deg, var(--lg-fill-nested), color-mix(in srgb, var(--surface) 62%, transparent));
+  box-shadow: inset 0 1px 2.5px var(--lg-rim-shade), inset 0 -1px 0.5px var(--lg-rim-top), 0 0 0 0.5px var(--lg-contour);
 }
 
 /* Tahoe Liquid Glass Switches with Magnifying Lens Thumb */
@@ -307,7 +625,7 @@ input[type="checkbox"].lg-switch {
   appearance: none; -webkit-appearance: none;
   position: relative; width: 50px; height: 28px; flex: none;
   margin: 0; border-radius: 999px; cursor: pointer;
-  background: linear-gradient(160deg, rgba(15, 23, 42, .16), rgba(15, 23, 42, .08));
+  background: linear-gradient(160deg, rgba(15, 23, 42, .18), rgba(15, 23, 42, .08));
   border: 1px solid var(--lg-edge);
   box-shadow: inset 0 1px 3px rgba(15, 23, 42, .18), 0 1px 1px var(--lg-rim-top);
   transition: background-color 240ms ease, border-color 240ms ease;
@@ -323,7 +641,7 @@ input[type="checkbox"].lg-switch::before {
   width: 22px; height: 22px; border-radius: 999px;
   background: linear-gradient(160deg, #ffffff, #e9edf5);
   border: 1px solid rgba(255, 255, 255, .95);
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .95), 0 3px 8px rgba(15, 23, 42, .22);
+  box-shadow: inset 0 1px 1px #fff, 0 3px 8px rgba(15, 23, 42, .24);
   transform: translate3d(var(--lg-thumb-dx, 0px), 0, 0) scale(var(--lg-thumb-stretch, 1), 1);
   transition: transform 280ms var(--lg-spring), width 220ms var(--lg-spring), background 180ms ease, box-shadow 200ms ease;
 }
@@ -335,7 +653,7 @@ input[type="checkbox"].lg-switch[data-lg-lens="true"]::before {
   background: linear-gradient(160deg, rgba(255, 255, 255, .64), rgba(255, 255, 255, .28));
   -webkit-backdrop-filter: blur(4px) saturate(210%);
   backdrop-filter: blur(4px) saturate(210%);
-  box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, .98), 0 6px 16px rgba(15, 23, 42, .28);
+  box-shadow: inset 0 1px 1.5px #fff, 0 6px 16px rgba(15, 23, 42, .28);
 }
 
 /* Tahoe Liquid Glass Range Sliders with Magnifying Lens Knob */
@@ -348,7 +666,7 @@ input[type="range"].lg-range::-webkit-slider-runnable-track {
   height: 7px; border-radius: 999px;
   background:
     linear-gradient(90deg, var(--accent, #564cc4) 0%, var(--accent, #564cc4) var(--lg-pct), var(--lg-hairline) var(--lg-pct));
-  box-shadow: inset 0 1px 2px var(--lg-rim-bot);
+  box-shadow: inset 0 1px 2px var(--lg-rim-shade);
   transition: height 180ms var(--lg-spring);
 }
 input[type="range"].lg-range[data-lg-lens="true"]::-webkit-slider-runnable-track { height: 10px }
@@ -375,19 +693,11 @@ dialog[open]#key-help,
   animation: lgSheetIn 320ms var(--lg-spring) both;
 }
 @keyframes lgSheetIn {
-  from {
-    opacity: 0;
-    transform: scale(0.88);
-    border-radius: 36px;
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-    border-radius: var(--lg-radius-sheet);
-  }
+  from { opacity: 0; transform: scale(0.88); border-radius: 36px; }
+  to { opacity: 1; transform: scale(1); border-radius: var(--lg-radius-sheet); }
 }
 
-/* Shared-center icon state cross-morphing (theme, workspace menu, sidebar toggle) */
+/* Shared-center icon state cross-morphing */
 #theme-toggle .glyph,
 #island-toggle .glyph,
 #sidebar-toggle .glyph {
@@ -406,16 +716,16 @@ dialog[open]#key-help,
   filter: blur(4px);
 }
 
-/* Liquid Glass toasts automatically adapt to active variant (Light / Dark / Clear / Tinted) */
+/* High-pop Liquid Glass toasts matching active variant */
 :root[data-lg-variant="clear"] .toast.toast-glass-item {
-  --t-bg-a: rgba(255, 255, 255, .36);
-  --t-bg-b: rgba(255, 255, 255, .18);
-  --t-bg-c: rgba(240, 244, 252, .14);
+  --t-bg-a: rgba(255, 255, 255, .52);
+  --t-bg-b: rgba(242, 248, 255, .36);
+  --t-bg-c: rgba(232, 242, 255, .32);
 }
 :root[data-theme="dark"][data-lg-variant="clear"] .toast.toast-glass-item {
-  --t-bg-a: rgba(255, 255, 255, .15);
-  --t-bg-b: rgba(20, 24, 34, .22);
-  --t-bg-c: rgba(10, 12, 18, .28);
+  --t-bg-a: rgba(26, 34, 54, .56);
+  --t-bg-b: rgba(16, 22, 36, .44);
+  --t-bg-c: rgba(10, 14, 24, .48);
 }
 :root[data-lg-variant="tinted"] .toast.toast-glass-item {
   --t-bg-a: var(--lg-fill-a);
@@ -423,8 +733,16 @@ dialog[open]#key-help,
   --t-bg-c: var(--lg-fill-c);
 }
 .toast-bubble {
-  -webkit-backdrop-filter: var(--lg-refract-filter, blur(28px) saturate(165%) contrast(1.03));
-  backdrop-filter: var(--lg-refract-filter, blur(28px) saturate(165%) contrast(1.03));
+  border-color: var(--lg-edge);
+  box-shadow:
+    inset 0 1.5px 0.5px var(--lg-rim-top),
+    inset 1px 0 0 var(--lg-rim-left),
+    inset 0 -1.5px 2px var(--lg-rim-bot),
+    0 0 0 0.5px var(--lg-contour),
+    0 4px 12px -2px var(--lg-shadow-contact),
+    0 22px 50px -14px var(--lg-shadow-a);
+  -webkit-backdrop-filter: var(--lg-refract-filter, var(--lg-fallback-filter));
+  backdrop-filter: var(--lg-refract-filter, var(--lg-fallback-filter));
 }
 
 /* Clean high-contrast content flow (no refraction warping over tables/evidence) */
@@ -440,49 +758,17 @@ dialog[open]#key-help,
   backdrop-filter: none;
 }
 
-/* Toggleable Liquid Glass Variant Debug Bar (bottom-left, collapsed by default) */
-#lg-debug-wrap {
-  position: fixed; left: 18px; bottom: 18px; z-index: 1990;
-  display: flex; align-items: center; gap: 8px;
-}
-#lg-debug-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: 36px; padding: 0 13px; border-radius: 999px;
-  border: 1px solid var(--lg-edge); color: var(--lg-ink);
-  font-size: 12.5px; font-weight: 600; letter-spacing: -.01em;
-}
-#lg-debug-panel {
-  display: inline-flex; align-items: center; gap: 3px;
-  padding: 4px; border-radius: 999px;
-  border: 1px solid var(--lg-edge);
-  transform-origin: left center;
-  animation: lgSheetIn 240ms var(--lg-spring) both;
-}
-#lg-debug-panel[hidden] { display: none !important }
-.lg-var-btn {
-  min-height: 28px; padding: 0 11px; border-radius: 999px;
-  font-size: 12px; font-weight: 600; color: var(--lg-ink-sub);
-  background: transparent; border: 1px solid transparent;
-  transition: background-color 180ms ease, color 180ms ease, transform 180ms var(--lg-spring);
-}
-.lg-var-btn:hover { color: var(--lg-ink); background: var(--lg-fill-nested) }
-.lg-var-btn[aria-pressed="true"] {
-  color: var(--lg-ink);
-  background: var(--lg-capsule-bg);
-  box-shadow: var(--lg-capsule-shadow);
-  border-color: var(--lg-edge);
-}
-
 /* Crisp keyboard focus rings clearly OUTSIDE the glass rim */
 :is(button, a, input, select, textarea, summary, [tabindex="0"]):focus-visible {
   outline: 2.5px solid var(--lg-focus);
   outline-offset: 3px;
 }
 
-/* Reduced transparency & high contrast: solid crisp surfaces, zero blur/distortion */
+/* Reduced transparency & high contrast */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .topbar::before,
   .sidebar,
+  [data-layout="orbit"] .sidebar,
   #admin-navigation,
   .work-dialog,
   .modal,
@@ -491,9 +777,9 @@ dialog[open]#key-help,
   .gallery-rail,
   .next-review,
   .progress-card,
+  .quick-links button,
   #workspace-menu .island-surface,
-  #lg-debug-panel,
-  #lg-debug-toggle,
+  #sidebar-toggle[aria-expanded="false"],
   .toast-bubble {
     background: var(--surface) !important;
     border: 1px solid var(--outline) !important;
@@ -501,21 +787,17 @@ dialog[open]#key-help,
     backdrop-filter: none !important;
   }
   .lg-capsule { background: var(--surface-3) !important; border: 1px solid var(--outline) !important }
+  #lg-menu-glass { display: none !important }
 }
 
-/* Reduced motion: disable tilt, elastic squish, spring overshoot & blur morph */
+/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  .next-review, .progress-card, .quick-links button, #manager-stats > div { transform: none !important; transition: none !important }
-  dialog[open].work-dialog, dialog[open]#key-help, .modal-backdrop:not(.hidden) > .modal, #lg-debug-panel { animation: none !important }
+  .next-review, .progress-card, .quick-links button, #manager-stats > div,
+  .topbar, .topbar::before, #sidebar-toggle { transform: none !important; transition: none !important }
+  dialog[open].work-dialog, dialog[open]#key-help, .modal-backdrop:not(.hidden) > .modal { animation: none !important }
   .lg-capsule, #theme-toggle .glyph, #island-toggle .glyph, #sidebar-toggle .glyph,
   input[type="checkbox"].lg-switch::before, input[type="range"].lg-range::-webkit-slider-thumb {
     transition: none !important; filter: none !important;
   }
   [data-lg-pressed="true"] { transform: none !important }
-}
-
-@media (max-width: 620px) {
-  #lg-debug-wrap { left: 10px; bottom: 10px }
-  #lg-debug-toggle span { display: none }
-  #lg-debug-toggle { width: 36px; padding: 0; justify-content: center }
 }
