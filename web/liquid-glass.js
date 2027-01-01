@@ -50,6 +50,79 @@
     });
   }
 
+  // Featherweight 60fps cursor specular tracking: caches rect once on pointerenter,
+  // updates ONLY --lg-lx / --lg-ly on the single hovered droplet inside one rAF.
+  const DROP_SURFACES = [
+    ".topbar",
+    ".sidebar",
+    "#workspace-menu .island-surface",
+    ".next-review",
+    ".progress-card",
+    ".quick-links button",
+    "#sidebar-toggle[aria-expanded='false']",
+    ".fleet-strip",
+    ".alert-filter-bar",
+    ".swipe-card",
+    ".toast-bubble",
+    ".modal",
+    ".work-dialog",
+  ].join(", ");
+
+  function installCursorGlint() {
+    if (REDUCED_MOTION.matches) return;
+    let activeEl = null;
+    let cachedRect = null;
+    let raf = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    const flush = () => {
+      raf = 0;
+      if (!activeEl || !cachedRect || !cachedRect.width || !cachedRect.height) return;
+      const lx = Math.max(0, Math.min(100, ((lastX - cachedRect.left) / cachedRect.width) * 100));
+      const ly = Math.max(0, Math.min(100, ((lastY - cachedRect.top) / cachedRect.height) * 100));
+      activeEl.style.setProperty("--lg-lx", `${lx.toFixed(1)}%`);
+      activeEl.style.setProperty("--lg-ly", `${ly.toFixed(1)}%`);
+    };
+
+    const setActive = (el, x, y) => {
+      if (activeEl && activeEl !== el) {
+        activeEl.classList.remove("lg-hot");
+      }
+      activeEl = el;
+      if (!el) {
+        cachedRect = null;
+        return;
+      }
+      cachedRect = el.getBoundingClientRect();
+      el.classList.add("lg-hot");
+      lastX = x;
+      lastY = y;
+      flush();
+    };
+
+    document.addEventListener("pointerover", (e) => {
+      if (document.documentElement.dataset.lgCalm === "true") return;
+      const hit = e.target.closest?.(DROP_SURFACES) || null;
+      if (hit !== activeEl) setActive(hit, e.clientX, e.clientY);
+    }, { passive: true });
+
+    document.addEventListener("pointermove", (e) => {
+      if (!activeEl || !cachedRect) return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!raf) raf = requestAnimationFrame(flush);
+    }, { passive: true });
+
+    document.addEventListener("pointerleave", () => setActive(null, 0, 0), { passive: true });
+    window.addEventListener("scroll", () => {
+      if (activeEl) cachedRect = activeEl.getBoundingClientRect();
+    }, { passive: true, capture: true });
+    window.addEventListener("resize", () => {
+      if (activeEl) cachedRect = activeEl.getBoundingClientRect();
+    }, { passive: true });
+  }
+
   function installWindowAwareness() {
     const sync = () => {
       const calm = document.hidden || !document.hasFocus();
@@ -196,6 +269,7 @@
     applyVariant(initial, false);
     initCapsules();
     installMenuGlassAndBarState();
+    installCursorGlint();
     installWindowAwareness();
 
     document.getElementById("theme-toggle")?.addEventListener("click", () => {

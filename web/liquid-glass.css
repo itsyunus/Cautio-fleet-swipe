@@ -34,6 +34,8 @@
   --lg-capsule-bg: radial-gradient(ellipse 90% 70% at 30% 10%, rgba(255, 255, 255, 1), rgba(244, 247, 255, .76));
   --lg-capsule-shadow: inset 0 1.5px 2px #fff, inset 0 -2px 4px rgba(130, 160, 230, .20), 0 4px 12px -3px rgba(32, 28, 72, .16);
   --lg-focus: #1e293b;
+  --lg-cursor-glow: rgba(255, 255, 255, .86);
+  --lg-cursor-mid: rgba(205, 226, 255, .34);
 }
 
 /* Dark — Mercury / smoked-glass droplets on deep night canvas */
@@ -60,6 +62,8 @@
   --lg-capsule-bg: radial-gradient(ellipse 90% 70% at 30% 10%, rgba(255, 255, 255, .32), rgba(170, 190, 255, .14));
   --lg-capsule-shadow: inset 0 1px 1.5px rgba(255, 255, 255, .46), inset 0 -2px 4px rgba(0, 0, 0, .28), 0 4px 12px -2px rgba(0, 0, 0, .44);
   --lg-focus: #f8fafc;
+  --lg-cursor-glow: rgba(214, 232, 255, .30);
+  --lg-cursor-mid: rgba(132, 168, 255, .12);
 }
 
 /* Clear — Pure transparent water drops with maximum surface show-through */
@@ -69,6 +73,8 @@
   --lg-dome-rim: rgba(255, 255, 255, .38);
   --lg-bounce: rgba(160, 224, 255, .38);
   --lg-caustic: rgba(120, 200, 255, .36);
+  --lg-cursor-glow: rgba(255, 255, 255, .94);
+  --lg-cursor-mid: rgba(170, 225, 255, .38);
   --lg-blur: blur(11px) saturate(215%) brightness(1.04);
   --lg-blur-menu: blur(24px) saturate(215%) brightness(1.04);
   --lg-menu-fill: linear-gradient(155deg, rgba(255, 255, 255, .48), rgba(238, 246, 255, .36));
@@ -142,7 +148,10 @@
 .progress-card,
 .quick-links button,
 #sidebar-toggle[aria-expanded="false"],
-.toast-bubble {
+.toast-bubble,
+.fleet-strip,
+.alert-filter-bar,
+.swipe-card {
   border: 0 !important;
   background:
     radial-gradient(ellipse 58% 36% at 24% 6%, var(--lg-bead) 0%, var(--lg-bead-soft) 40%, transparent 72%),
@@ -160,6 +169,33 @@
   backdrop-filter: var(--lg-blur);
 }
 
+/* Featherweight cursor-following liquid specular light bead (only on active .lg-hot droplet) */
+:is(.sidebar, .next-review, .progress-card, .quick-links button, #sidebar-toggle[aria-expanded="false"], .fleet-strip, .alert-filter-bar, .swipe-card, .toast-bubble, .modal, .work-dialog, #workspace-menu .island-surface).lg-hot,
+.topbar.lg-hot::before {
+  background:
+    radial-gradient(circle 210px at var(--lg-lx, 50%) var(--lg-ly, 25%), var(--lg-cursor-glow) 0%, var(--lg-cursor-mid) 36%, transparent 70%),
+    radial-gradient(ellipse 58% 36% at 24% 6%, var(--lg-bead) 0%, var(--lg-bead-soft) 40%, transparent 72%),
+    radial-gradient(ellipse 72% 48% at 84% 96%, var(--lg-bounce) 0%, var(--lg-bounce-2) 44%, transparent 76%),
+    radial-gradient(ellipse 112% 108% at 50% 42%, var(--lg-dome-center) 0%, var(--lg-dome-mid) 60%, var(--lg-dome-rim) 100%);
+}
+/* Keep hero artwork visible beneath the gliding light bead on hover */
+.next-review.lg-hot {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 50%) var(--lg-ly, 25%), var(--lg-cursor-glow) 0%, transparent 64%),
+    radial-gradient(ellipse 58% 36% at 22% 4%, var(--lg-bead) 0%, transparent 66%),
+    radial-gradient(ellipse 52% 66% at 77% 84%, color-mix(in srgb, var(--mist) 58%, transparent), transparent),
+    radial-gradient(ellipse 77% 87% at 95% 99%, color-mix(in srgb, var(--haze) 58%, transparent), transparent),
+    radial-gradient(ellipse 110% 105% at 50% 42%, var(--lg-dome-center) 0%, var(--lg-dome-mid) 62%, var(--lg-dome-rim) 100%);
+}
+:root[data-theme="dark"] .next-review.lg-hot {
+  background:
+    radial-gradient(circle 220px at var(--lg-lx, 50%) var(--lg-ly, 25%), var(--lg-cursor-glow) 0%, transparent 64%),
+    radial-gradient(ellipse 54% 32% at 22% 4%, rgba(255, 255, 255, .20) 0%, transparent 64%),
+    radial-gradient(ellipse 52% 66% at 77% 84%, color-mix(in srgb, var(--mist) 72%, transparent), transparent),
+    radial-gradient(ellipse 77% 87% at 95% 99%, color-mix(in srgb, var(--haze) 76%, transparent), transparent),
+    radial-gradient(ellipse 110% 105% at 50% 42%, var(--lg-dome-center) 0%, var(--lg-dome-mid) 60%, var(--lg-dome-rim) 100%);
+}
+
 /* Soft continuous pebble radii (not sharp bordered card corners) */
 .next-review,
 .progress-card,
@@ -170,7 +206,8 @@
 .modal,
 #key-help,
 .gallery-focus,
-.gallery-rail {
+.gallery-rail,
+.swipe-card {
   border-radius: var(--lg-r-drop) !important;
 }
 
@@ -297,7 +334,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
 @media (min-width: 801px) {
   .workspace,
   .subpage {
-    padding-top: 62px !important;
+    padding-top: 52px !important;
   }
   [data-layout="orbit"] .workspace {
     position: relative;
@@ -342,14 +379,20 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
     box-shadow: inset 0 1.5px 2px var(--lg-rim-top), 0 4px 12px -4px var(--lg-shadow-drop);
   }
   #sidebar-toggle[aria-expanded="false"] {
-    top: 72px !important;
-    right: 18px !important;
-    width: 38px !important;
-    height: 112px !important;
+    top: 66px !important;
+    right: 12px !important;
+    width: 34px !important;
+    height: 94px !important;
     border-radius: 999px !important;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     color: var(--text) !important;
+  }
+  /* Reserve clearance beside the floating Clients tab ONLY on the top header & fleet strip
+     (never on .workspace itself, so the native scrollbar stays flush at the right edge). */
+  .client-bar,
+  .fleet-strip {
+    margin-right: 44px !important;
   }
   #sidebar-toggle[aria-expanded="false"] span {
     writing-mode: vertical-rl;
@@ -455,6 +498,225 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
       0 4px 10px -2px var(--lg-shadow-contact),
       0 18px 40px -10px var(--lg-shadow-drop),
       0 26px 50px -18px var(--lg-caustic);
+  }
+}
+
+/* =====================================================================
+   High-density Alert Review UX + iPhone Duo Bottom-Right Filter Capsule
+   Reclaims ~235px of top space so alerts fit above the fold without scroll.
+   ===================================================================== */
+.client-bar {
+  gap: 6px 12px !important;
+  margin-bottom: 6px !important;
+  align-items: center;
+}
+.client-bar > div:first-child {
+  flex: 1 1 280px;
+}
+#active-client-name {
+  font-size: clamp(19px, 1.85vw, 24px) !important;
+  line-height: 1.15 !important;
+}
+#active-client-wa-badge,
+#active-client-mention-badge {
+  padding: 2px 8px !important;
+  font-size: 11.5px !important;
+}
+#active-client-sub {
+  margin-top: 1px !important;
+  font-size: 11.5px !important;
+}
+.review-actions {
+  gap: 6px !important;
+}
+.review-actions .btn,
+#delivery-toggle {
+  padding: 5px 11px !important;
+  min-height: 30px !important;
+  font-size: 12px !important;
+  border-radius: 999px !important;
+}
+
+/* Single slim horizontal vehicle status droplet pill (replaces 105px stacked grid) */
+.fleet-strip {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 2px !important;
+  padding: 5px 10px !important;
+  margin-bottom: 8px !important;
+  border-radius: 999px !important;
+  overflow-x: auto !important;
+  scrollbar-width: none;
+}
+.fleet-strip::-webkit-scrollbar { display: none }
+.fleet-strip .stat-box {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 2px 8px !important;
+  white-space: nowrap !important;
+  flex: 0 0 auto;
+}
+.fleet-strip .stat-label {
+  font-size: 11.5px !important;
+  gap: 4px !important;
+}
+.fleet-strip .stat-label .glyph {
+  width: 13px !important;
+  height: 13px !important;
+}
+.fleet-strip .stat-val {
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1 !important;
+}
+.fleet-strip .stat-box + .stat-box {
+  border-left: 1px solid color-mix(in srgb, var(--text) 12%, transparent) !important;
+}
+
+/* Compact alert deck card so evidence image + caption + actions stay above the fold */
+.tinder-layout {
+  gap: 8px !important;
+}
+#panel-tinder {
+  padding-bottom: 66px;
+}
+.card-media,
+.card-body {
+  padding: 12px 14px !important;
+  gap: 8px !important;
+}
+.card-media {
+  background: transparent !important;
+  border-right: 1px solid color-mix(in srgb, var(--text) 9%, transparent) !important;
+}
+.media-main-box {
+  max-height: clamp(230px, 44vh, 420px) !important;
+  border-radius: 22px !important;
+}
+.meta-grid {
+  gap: 6px 10px !important;
+  padding-bottom: 8px !important;
+}
+.meta-item strong {
+  font-size: 14.5px !important;
+}
+.swipe-btn {
+  min-height: 48px !important;
+  padding: 6px 4px !important;
+  border-radius: 18px !important;
+}
+#card-caption {
+  min-height: 96px !important;
+}
+
+/* Floating Bottom-Right iPhone Duo Capsule Bar (Filters + Deck Stats) */
+.alert-filter-bar {
+  position: fixed !important;
+  right: 18px !important;
+  bottom: 16px !important;
+  z-index: 46 !important;
+  display: inline-flex !important;
+  flex-direction: row-reverse !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 5px 6px !important;
+  border-radius: 999px !important;
+  max-width: calc(100vw - 24px) !important;
+  -webkit-backdrop-filter: var(--lg-blur-menu) !important;
+  backdrop-filter: var(--lg-blur-menu) !important;
+  transform-origin: bottom right;
+  transition: border-radius 220ms var(--lg-ease), padding 220ms var(--lg-ease), box-shadow 220ms ease;
+}
+.alert-filter-bar #alert-types summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  background: var(--lg-capsule-bg);
+  box-shadow: var(--lg-capsule-shadow);
+  white-space: nowrap;
+}
+.alert-filter-bar #alert-types summary::-webkit-details-marker { display: none }
+.alert-filter-bar #alert-types summary .glyph {
+  width: 15px;
+  height: 15px;
+}
+.alert-filter-bar #alert-types:not([open]) #type-summary {
+  display: none;
+}
+.alert-filter-bar .filter-controls-row {
+  display: flex !important;
+  align-items: center;
+}
+.alert-filter-bar .deck-stats {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px !important;
+  flex-wrap: nowrap;
+  padding-left: 4px;
+}
+.alert-filter-bar .deck-stats .tag {
+  font-size: 11px !important;
+  padding: 3px 8px !important;
+  border-radius: 999px !important;
+  white-space: nowrap;
+}
+/* Expanding upward directly from bottom-right corner like iOS 26 Control Capsule */
+.alert-filter-bar:has(#alert-types[open]) {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 10px !important;
+  width: min(440px, calc(100vw - 24px)) !important;
+  max-height: min(70vh, 520px) !important;
+  overflow-y: auto !important;
+  padding: 14px 16px !important;
+  border-radius: 30px !important;
+  background:
+    radial-gradient(ellipse 62% 30% at 22% 4%, var(--lg-bead-soft), transparent 70%),
+    var(--lg-menu-fill) !important;
+}
+.alert-filter-bar:has(#alert-types[open]) #alert-types summary {
+  align-self: flex-end;
+}
+.alert-filter-bar:has(#alert-types[open]) #type-summary {
+  display: inline;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 2px;
+}
+.alert-filter-bar:has(#alert-types[open]) .deck-stats {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  padding-left: 0;
+}
+/* Lift toasts cleanly above the bottom-right duo bar while viewing alerts */
+body:has(#panel-tinder:not(.hidden)) .toast-host {
+  bottom: 72px !important;
+}
+@media (max-width: 640px) {
+  .alert-filter-bar {
+    right: 12px !important;
+    bottom: 12px !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+  .alert-filter-bar .deck-stats .tag:nth-child(n+3) {
+    display: none;
+  }
+  .alert-filter-bar:has(#alert-types[open]) .deck-stats .tag:nth-child(n+3) {
+    display: inline-flex;
   }
 }
 
