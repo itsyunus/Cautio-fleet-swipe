@@ -144,3 +144,13 @@ class WhatsAppDeliveryTests(unittest.TestCase):
             self.assertTrue(first.result(timeout=5)["verified"])
         self.assertTrue(self.send("second", alert_id="B")["verified"])
         self.assertEqual(self.outbox.call_count, 2)
+
+    def test_completed_click_counts_once_without_waiting_for_receipt(self):
+        self.dispatch.return_value = {"ok": True, "dispatched": True, "verified": False, "request_id": "click"}
+        result = self.send("click", alert_id="A")
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["verified"])
+        self.assertTrue(self.send("again", alert_id="A")["duplicateBlocked"])
+        self.dispatch.assert_called_once()
+        self.outbox.assert_called_once()
+        self.assertIn("Submitted", self.outbox.call_args.args[0]["result"])

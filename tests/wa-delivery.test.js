@@ -23,7 +23,7 @@ async function fixture(t, html) {
   return page;
 }
 
-test("WhatsApp content script accepts only a new matching checked bubble, never clicks twice",async t=>{
+test("WhatsApp dispatch returns on one click without a check mark and rejects duplicate sends",async t=>{
   const page=await fixture(t,`<div id="pane-side"></div><div id="main">
     <header><span title="Test fleet">Test fleet</span></header>
     <div id="messages"></div>
@@ -53,19 +53,21 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
       editor.textContent="";
     };
   });
-  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
   await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
     .replace("window.__waApi = {","window.draftMatches = draftMatches; window.__waApi = {")
-    .replace("preview ? 18000 : 10000","300").replace("waitForFn(check, 12000)","waitForFn(check, 100)")});
+});
   const send = (request_id,message,action="send")=>page.evaluate(
     args=>window.__waApi.execSend(args),{request_id,message,group_name:"Test fleet",skip_group_open:true,action});
   const accepted=await send("one","Hello fleet");
-  assert.equal(accepted.verified,true,accepted.error);
+  assert.equal(accepted.dispatched,true,accepted.error);
+  assert.equal(accepted.verified,false);
+  assert.equal(accepted.request_id,"one");
   assert.equal((await send("two","Hello fleet")).duplicateBlocked,true);
   await page.evaluate(()=>{window.next="msg-time";});
   const pending=await send("three","A pending message");
-  assert.equal(pending.sendAttempted,true,pending.error);
-  assert.equal(pending.ok,false);
+  assert.equal(pending.dispatched,true,pending.error);
+  assert.equal(pending.verified,false);
+  assert.equal(pending.ok,true);
   const draft=await send("four","Review this","stage");
   assert.ok(draft.staged,draft.error);
   const result=await page.evaluate(async stage_id=>{
@@ -76,11 +78,12 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
     const changed=await __waApi.confirmStagedSend({...opts,request_id:"six"});
     editor.textContent=opts.message;
     window.next="msg-dblcheck";
-    const verified=await __waApi.confirmStagedSend({...opts,request_id:"seven"});
+    const submitted=await __waApi.confirmStagedSend({...opts,request_id:"seven"});
     const again=await __waApi.confirmStagedSend({...opts,request_id:"eight"});
-    return [stale.ok,changed.ok,verified.verified,again.duplicateBlocked,window.clicks];
+    return [stale.ok,changed.ok,submitted.dispatched,again.duplicateBlocked,window.clicks];
   },draft.stage_id);
   assert.deepEqual(result,[false,false,true,true,3]);
+  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
   const media=await page.evaluate(()=>{
     post("old","Fleet photo","msg-check").append(document.createElement("video"));
     const receipt=fleetWaReceipt("Fleet photo",1);
@@ -105,7 +108,7 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
     const repeated=await __waApi.execSend({...test,alert_id:"A",request_id:"A2"});
     const editor=document.createElement("div");
     editor.innerHTML='<p>Line one</p><p>Line two <img alt="🚘"/></p>';
-    return [wrong.ok,first.verified,second.verified,repeated.duplicateBlocked,window.clicks,
+    return [wrong.ok,first.dispatched,second.dispatched,repeated.duplicateBlocked,window.clicks,
       draftMatches(editor,"Line one\nLine two 🚘"), draftMatches(editor,"Line one Line two")];
   });
   assert.deepEqual(guards,[false,true,true,true,5,true,false]);
@@ -130,7 +133,7 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
     if (!staged.staged) return staged.error;
     const before=window.clicks;
     const result=await __waApi.confirmStagedSend({...payload,stage_id:staged.stage_id,request_id:"photo-send",action:"confirm"});
-    return [before,result.verified,result.sent_with_media,window.clicks];
+    return [before,result.dispatched,result.sent_with_media,window.clicks];
   });
   assert.deepEqual(attached,[5,true,1,6]);
 });
@@ -142,7 +145,6 @@ test("media Send stays with the current caption across WhatsApp preview layouts"
     <footer><div contenteditable="true" role="textbox" style="height:28px"></div>
     <button aria-label="Send" id="draft">Send draft</button></footer></div>`);
   await page.evaluate(()=>{window.__waRuntimeListenerInstalled=true;});
-  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
   await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
     .replace("function waitForFn(fn, timeoutMs = 8000) {",
       "function waitForFn(fn, timeoutMs = 8000) { timeoutMs=Math.min(timeoutMs,350);")});
@@ -202,16 +204,16 @@ test("media Send stays with the current caption across WhatsApp preview layouts"
       if (kind==="staged" && res.staged && res.send_button_found && clicks===before) {
         res=await __waApi.confirmStagedSend({...payload,action:"confirm",stage_id:res.stage_id,request_id:id+"-confirm"});
       }
-      outcomes.push([kind,clicks-before,!!res.verified,!!res.sendAttempted,res.error]);
+      outcomes.push([kind,clicks-before,!!res.dispatched,!!res.sendAttempted,res.error]);
       preview.remove();
       other.remove();
     }
     return {outcomes,wrongClicks};
   });
   assert.equal(results.wrongClicks,0);
-  for (const [kind,clicks,verified,attempted,error] of results.outcomes) {
+  for (const [kind,clicks,dispatched,attempted,error] of results.outcomes) {
     const blocked=["ambiguous","disabled","unrelated","hidden"].includes(kind);
-    assert.deepEqual([clicks,verified,attempted],[blocked?0:1,!blocked && kind!=="no-receipt",kind==="no-receipt"],kind+": "+error);
+    assert.deepEqual([clicks,dispatched,attempted],[blocked?0:1,!blocked,false],kind+": "+error);
   }
 });
 
@@ -303,10 +305,12 @@ test("only confirmed queue entries leave the queue, manual verification counts o
 test("operator can resolve a second unknown attempt after reload without replaying the first",async t=>{
   const page=await appFixture(t);
   await page.evaluate(async()=>{window.failAt=1;await run(postData);});
+  assert.equal(await page.isVisible("#wa-resolution"),false);
+  await page.click("#wa-delivery-check");
   await page.click("#wa-resolution-retry");
   await page.evaluate(async()=>{window.failAt=2;await run(postData);});
   const latest=await page.evaluate(()=>attempts[1].request_id);
-  await page.click("#wa-resolution-close");
+  assert.equal(await page.isVisible("#wa-resolution"),false);
   await page.reload();
   await setupApp(t,page);
   await page.evaluate(()=>waGuard.render());
@@ -416,15 +420,13 @@ test("receipt follows an outgoing ID through pending, re-render and checkmark va
   assert.deepEqual(results, [false,false,true,true,true,true,false,false]);
 });
 
-test("a delayed media receipt outside the message-out child confirms once in the correct chat", async t => {
+test("a late media receipt does not cause a second dispatch", async t => {
   const page = await fixture(t, `<div id="pane-side"></div><div id="main">
     <header><span title="Test fleet">Test fleet</span></header>
     <div id="messages"></div><footer><div contenteditable="true" role="textbox" style="height:35px"></div>
     <button aria-label="Send">Send</button></footer></div>`);
   await page.evaluate(() => { window.__waRuntimeListenerInstalled = true; });
-  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
-  await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
-    .replace("preview ? 18000 : 10000","500")});
+  await page.addScriptTag({content:source("chrome-bridge/wa_content.js")});
   const answer = await page.evaluate(async () => {
     let clicks = 0;
     document.querySelector("footer [contenteditable]").onpaste = e => {
@@ -449,7 +451,7 @@ test("a delayed media receipt outside the message-out child confirms once in the
       images:["data:image/png;base64,iVBORw0KGgo="]};
     const result = await __waApi.execSend(request);
     const duplicate = await __waApi.execSend({...request,request_id:"next"});
-    return [result.verified, clicks, duplicate.duplicateBlocked];
+    return [result.dispatched, clicks, duplicate.duplicateBlocked];
   });
   assert.deepEqual(answer,[true,1,true]);
 });
@@ -477,4 +479,32 @@ test("only a new checked outgoing caption counts, not a timestamp, selection or 
     return answers;
   });
   assert.deepEqual(results,[false,false,true,true,false,false]);
+});
+
+test("submitted posts finish without a review dialog, clear the queue once and allow CRM",async t=>{
+  const page=await appFixture(t);
+  await page.addScriptTag({content:source("web/liquid-glass.js")});
+  assert.deepEqual(await page.evaluate(async()=>{
+    dispatchWhatsAppPost=async p=>{
+      attempts.push(p);
+      return {ok:true,dispatched:true,verified:false,request_id:p.request_id};
+    };
+    await run(postData);
+    await run(postData);
+    const rocket = $("lg-wa-rocket").dataset.state;
+    state.queue=[waGuard.prepare({alert_id:"A",client:state.activeClient,message:"Alert A"})];
+    await flushWhatsAppQueue(state.queue);
+    openCrmReviewModal();
+    await submitCrmSave();
+    return [completed,attempts.length,rocket,$("wa-resolution").open,state.queue.length,crmWrites];
+  }),[1,2,"sent",false,0,1]);
+});
+
+test("a missing or mismatched dispatch response holds the post without an automatic popup",async t=>{
+  const page=await appFixture(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    dispatchWhatsAppPost=async()=>({ok:true,dispatched:true,verified:false,request_id:"another"});
+    await run(postData);
+    return [completed,waGuard.status().issue.status,$("wa-resolution").open,$("wa-delivery-check").classList.contains("hidden")];
+  }),[0,"unknown",false,false]);
 });

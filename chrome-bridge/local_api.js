@@ -1137,7 +1137,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
     });
     if (!res?.ok) return res || { ok: false, error: "WhatsApp Chrome Bridge send failed" };
     if (action !== "stage") {
-      if (res.verified !== true || res.receipt_skipped) return {ok:false,sendAttempted:true,error:"WhatsApp did not verify the post."};
+      if ((res.dispatched !== true && res.verified !== true) || res.receipt_skipped) return {ok:false,sendAttempted:true,error:"WhatsApp did not verify the post."};
       await appendOutbox({
         summary_id:body?.summary_id, wa_scope:body?.wa_scope, request_id:body?.request_id,
         kind: body?.kind || "whatsapp_alert",
@@ -1147,7 +1147,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
         alert_id: body?.alert_id || null,
         message: body?.message || "",
         images: body?.images || [],
-        result: `Sent via Chrome WA tab (${res.sent_with_media ?? (body?.images?.length || 0)} image(s))`,
+        result: `Submitted to WhatsApp (${res.sent_with_media ?? (body?.images?.length || 0)} image(s))`,
       }).catch(() => { res.outboxWarning = true; });
     }
     return { ...res, dry_run: false };
@@ -1193,7 +1193,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           message: item?.message || "",
           images: dataUrls,
         });
-        if (r?.ok && (r.verified !== true || r.receipt_skipped)) return {ok:false,sendAttempted:true,results,error:"WhatsApp did not verify the post."};
+        if (r?.ok && ((r.dispatched !== true && r.verified !== true) || r.receipt_skipped)) return {ok:false,sendAttempted:true,results,error:"WhatsApp did not verify the post."};
         results.push({ id: item?.id, ...r });
         if (!r?.ok) return { ok: false, error: r?.error || "Queued WA send failed", results };
         await appendOutbox({
@@ -1204,7 +1204,7 @@ async function handleLocalApi(rawPath, method = "GET", body = null, helpers) {
           alert_id: item?.alert_id || null,
           message: item?.message || "",
           images: item?.images || [],
-          result: `Sent via Chrome WA tab (${r.sent_with_media ?? (item?.images?.length || 0)} image(s))`,
+          result: `Submitted to WhatsApp (${r.sent_with_media ?? (item?.images?.length || 0)} image(s))`,
         });
       }
     }

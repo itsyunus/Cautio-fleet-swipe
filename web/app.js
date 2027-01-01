@@ -658,7 +658,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, vehicle_number = 
     if (action === "stage") {
       return { ok: true, staged: true, ...res };
     }
-    if (res.verified !== true || res.receipt_skipped) throw Object.assign(Error("Check WhatsApp. No send receipt returned."),{sendAttempted:true});
+    if (!waGuard.completed(res, reqId)) throw Object.assign(Error("The bridge did not return a matching Send response."),{sendAttempted:true});
     api("/api/outbox/record", {
       method: "POST",
       body: JSON.stringify({
@@ -669,7 +669,7 @@ async function dispatchWhatsAppPost({ client, alert_id = null, vehicle_number = 
         alert_id,
         message: cleanMessage,
         images,
-        result: `Sent via Chrome WA tab (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
+        result: `Submitted to WhatsApp (${res.sent_with_media ?? (images?.length || 0)} image(s))`,
       }),
     })
       .then(() => refreshOutboxCount())
@@ -820,7 +820,7 @@ window.sendComposerWhatsApp = async ({ target, text }) => {
       if (res?.dry_run) {
         toast(`Dry-run prepared message for ${cleanTarget}`, "ok");
       } else {
-        toast(`Message sent to ${cleanTarget}`, "ok");
+        toast(`Message submitted to ${cleanTarget}`, "ok");
       }
     }
   );
@@ -3459,7 +3459,7 @@ async function handlePost() {
       postParams,
       async (res) => {
         recordMisalignIfNeeded();
-        toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Sent to WhatsApp for ${al.vehicle_number}`);
+        toast(res.dry_run ? `[DRY RUN] Logged WA post for ${al.vehicle_number}` : `Submitted to WhatsApp for ${al.vehicle_number}`);
         if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
         advanceAfterDeckPost(true);
       },
@@ -3640,7 +3640,7 @@ async function confirmMisalign(sendWa) {
               state.postedCount++;
               toast(res.dry_run
                 ? `[DRY RUN] Flagged & logged WA ${typeLabel.toLowerCase()} for ${info.vehicleNumber}`
-                : `Sent ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
+                : `Submitted ${typeLabel.toLowerCase()} alert for ${info.vehicleNumber}`);
               if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
               updateDonePill();
               if (!$("panel-snapshots").classList.contains("hidden")) renderSnapshotGrid();
@@ -3784,7 +3784,7 @@ async function submitCrmSave() {
     return;
   }
   if (!state.earlierHour && !state.settings.dry_run && !sent && !state.queue.length &&
-      !window.confirm("No WhatsApp post has been confirmed for this client this hour. Save CRM only?")) return;
+      !window.confirm("No WhatsApp post has been submitted for this client this hour. Save CRM only?")) return;
   if (state.earlierHour) {
     if (!canReadHours() || (!state.settings.dry_run && !hasHourPermit(permit))) {
       toast("Refresh this hour in CRM before saving.", "err");
@@ -4224,7 +4224,7 @@ function renderPromptsLibrary() {
             async (res) => {
               flagIfMisalign();
               state.postedCount++;
-              toast(res.dry_run ? `[DRY RUN] Logged prompt to ${state.activeClient}` : `Sent prompt to ${state.activeClient}`);
+              toast(res.dry_run ? `[DRY RUN] Logged prompt to ${state.activeClient}` : `Submitted prompt to ${state.activeClient}`);
               await refreshOutboxCount();
               updateDonePill();
             },
@@ -4672,7 +4672,7 @@ function bindUI() {
           kind: "all_offline",
         },
         async (res) => {
-          toast(res.dry_run ? "[DRY RUN] Logged offline WA message" : "Sent offline message to WA!");
+          toast(res.dry_run ? "[DRY RUN] Logged offline WA message" : "Offline message submitted to WhatsApp");
           if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
           openCrmReviewModal();
         },
@@ -4772,7 +4772,7 @@ function bindUI() {
           kind: hasAlerts ? "fleet_snapshot_summary" : "all_clear_snapshot",
         },
         async (res) => {
-          toast(res.dry_run ? "[DRY RUN] Logged Snapshot View post" : "Sent Snapshot View to WA!");
+          toast(res.dry_run ? "[DRY RUN] Logged Snapshot View post" : "Snapshot submitted to WhatsApp");
           if (!res.outboxQueued) refreshOutboxCount().catch(() => {});
           if (!hasAlerts) {
             openCrmReviewModal();
@@ -4941,7 +4941,7 @@ function bindUI() {
       updateDonePill();
       renderTinderDeck();
       await refreshOutboxCount();
-      toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Sent ${res.sent} queued posts to WA!`);
+      toast(res.dry_run ? `[DRY RUN] Flushed ${res.sent} queued posts` : `Submitted ${res.sent} queued posts to WhatsApp`);
     } catch (e) {
       toast(e.message, "err");
     } finally {
@@ -5260,7 +5260,7 @@ function bindUI() {
     }
     state.waConfirmInFlight = true;
     state.pendingWaConfirm = null;
-    btn.textContent = "Waiting for WhatsApp…";
+    btn.textContent = "Submitting to WhatsApp…";
     try {
       await waGuard.run({...pending.postParams,action:"confirm",
         stage_id:pending.stageRes.stage_id,expected_title:pending.stageRes.resolved_title},pending.onCompleted);

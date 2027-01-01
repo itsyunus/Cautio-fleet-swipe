@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.32";
+const WA_CONTENT_VERSION = "1.8.33";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1659,7 +1659,7 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id,
   const recent = (key, ttl) => {
     const record = domStore[key] || map.get(key);
     if (!record || now - (record.at || record) >= ttl) return null;
-    if (retry_of && retry_of !== request_id && record.request_id === retry_of && record.verified === false) return null;
+    if (retry_of && retry_of !== request_id && record.request_id === retry_of && (record.dispatched ?? record.verified) === false) return null;
     return record;
   };
   if (alert_id && recent(chatKey + "||ALERT||" + alert_id, 900000)) {
@@ -1693,14 +1693,14 @@ function checkAndRecordOutgoingGuard(chatTitle, message, mediaSig, { request_id,
   return { blocked: false };
 }
 
-function commitOutgoingGuardRecord(chatTitle, message, mediaSig, { request_id, alert_id, vehicle_number, alert_type, kind }, verified) {
+function commitOutgoingGuardRecord(chatTitle, message, mediaSig, { request_id, alert_id, vehicle_number, alert_type, kind }, dispatched) {
   const map = window.__waRecentSent || (window.__waRecentSent = new Map());
   const domStore = readDomGuardStore(WA_DOM_SENT_KEY, 3600000);
   const now = Date.now();
   const chatKey = canonicalTitle(chatTitle);
   const vehNorm = String(vehicle_number || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const typeNorm = stripWaFormatting(alert_type || kind || "");
-  const record = { at: now, request_id, alert_id, verified };
+  const record = { at: now, request_id, alert_id, dispatched };
   const keys = [makeWaSendKey(chatTitle, message, mediaSig), makeWaSendKey(chatTitle, message, "")];
   if (mediaSig) keys.push(chatKey + "||MEDIA||" + fastMediaDigest(mediaSig));
   if (alert_id) keys.push(chatKey + "||ALERT||" + alert_id);
@@ -1733,7 +1733,7 @@ function checkAndArmClickSendDebounce(chatTitle, message, alertId) {
   return { blocked: false };
 }
 
-async function sendAndVerify(chat, message, signature, count, request, timings, start, editor, stage = null) {
+async function dispatchOnce(chat, message, signature, count, request, timings, start, editor, stage = null) {
   const preview = count > 0;
   const currentEditor = preview ? findMediaCaptionBox : findFooterComposer;
   // Only wait for readiness. Never repeat a click, or use Enter as a fallback.
@@ -1755,8 +1755,6 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   }
   const duplicate = checkAndRecordOutgoingGuard(chat, message, signature, request);
   if (duplicate.blocked) return {ok:false, duplicateBlocked:true, error:duplicate.reason};
-  if (typeof window.fleetWaReceipt !== "function") return {ok:false,error:"Reload WhatsApp Web to enable send verification."};
-  const receipt = window.fleetWaReceipt(message, count);
   const click = checkAndArmClickSendDebounce(chat, message, request.alert_id);
   if (click.blocked) return {ok:false, duplicateBlocked:true, error:click.reason};
   if (stage) {
@@ -1767,24 +1765,15 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   commitOutgoingGuardRecord(chat, message, signature, request, false);
   try {
     button.click();
-    const check = () => {
-      const current = getActiveChatTitle();
-      if (current && !titleMatches(current, chat)) return "changed";
-      return current && receipt() ? "sent" : null;
-    };
-    let result = await waitForFn(check, preview ? 18000 : 10000);
-    // Give a matching upload time to acquire its sent tick without ever
-    // dispatching a second click. Resolve immediately when the tick appears.
-    if (!result && receipt.pending) result = await waitForFn(check, 12000);
-    if (result === "sent") {
-      commitOutgoingGuardRecord(chat, message, signature, request, true);
-      return {ok:true, verified:true, sent_with_media:count, resolved_title:chat,
-        timings:{...timings,totalMs:Date.now()-start}};
-    }
   } catch {
-    // Once a click was dispatched, no further click or Enter is safe.
+    return {ok:false, sendAttempted:true, resolved_title:chat,
+      error:"The Send action was interrupted. The post is held to prevent a duplicate."};
   }
-  return {ok:false, sendAttempted:true, resolved_title:chat, error:"No matching sent check mark was confirmed. Check the WhatsApp group before retrying."};
+  // One completed click consumes the request. No receipt polling or second
+  // click, even when WhatsApp is still uploading the attachment.
+  commitOutgoingGuardRecord(chat, message, signature, request, true);
+  return {ok:true, dispatched:true, verified:false, request_id:request.request_id,
+    sent_with_media:count, resolved_title:chat, timings:{...timings,totalMs:Date.now()-start}};
 }
 
 async function execSend(payload) {
@@ -1927,7 +1916,7 @@ async function execSend(payload) {
         });
       }
 
-      return (finalRes = await sendAndVerify(titleAfter, message, effSig, images.length, payload, timings, tStart, capBox));
+      return (finalRes = await dispatchOnce(titleAfter, message, effSig, images.length, payload, timings, tStart, capBox));
     }
 
     // Text-only message: paste ONCE into #main footer composer
@@ -1965,7 +1954,7 @@ async function execSend(payload) {
       });
     }
 
-    return (finalRes = await sendAndVerify(titleAfter, message, "", 0, payload, timings, tStart, msgBox));
+    return (finalRes = await dispatchOnce(titleAfter, message, "", 0, payload, timings, tStart, msgBox));
   } catch (err) {
     timings.totalMs = Date.now() - tStart;
     return {
@@ -2014,7 +2003,7 @@ async function confirmStagedSend(opts = {}) {
         fastMediaDigest(opts.media_sig || "") !== lastStage.mediaSig) {
       return {ok:false,error:"The WhatsApp draft changed or expired. Check the group and prepare it again."};
     }
-    return (finalRes = await sendAndVerify(lastStage.chat, lastStage.msg, lastStage.mediaSig,
+    return (finalRes = await dispatchOnce(lastStage.chat, lastStage.msg, lastStage.mediaSig,
       lastStage.count, opts, timings, tStart, lastStage.editor, lastStage));
   } catch (err) {
     return {

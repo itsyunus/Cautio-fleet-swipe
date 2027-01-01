@@ -1,6 +1,5 @@
-// A send has three outcomes: verified, safely rejected before Send, or unknown.
-// An unknown outcome survives a reload. Only an operator checking WhatsApp can
-// resolve it. No caption, client name, invite URL or image goes into this store.
+// "sent" records a completed Send action for counts and duplicate prevention.
+// A lost reply stays on hold across reloads. Never store the message or media.
 const waGuard = (() => {
   const prefix = "fleet_wa_receipt_v2:";
   const retention = 2 * 60 * 60 * 1000;
@@ -171,7 +170,11 @@ const waGuard = (() => {
     store(issue);
     callbacks.set(post.waKey,{post,complete});
     render();
-    if (unknown) review(issue);
+  }
+  function completed(result, requestId) {
+    if (!result?.ok || result.dry_run || result.receipt_skipped) return false;
+    return result.verified === true ||
+      (result.dispatched === true && !!requestId && result.request_id === requestId);
   }
   async function run(post, complete) {
     const p = prepare(post);
@@ -190,8 +193,8 @@ const waGuard = (() => {
       let result;
       try {
         result = await dispatchWhatsAppPost(request);
-        if (!result?.ok || (p.dry_run ? result.dry_run !== true : result.verified !== true || result.receipt_skipped || result.dry_run)) {
-          throw Object.assign(Error(result?.error || "The send was not verified."),{sendAttempted:!p.dry_run});
+        if (!result?.ok || (p.dry_run ? result.dry_run !== true : !completed(result, request.request_id))) {
+          throw Object.assign(Error(result?.error || "The bridge did not return a matching Send response."),{sendAttempted:!p.dry_run});
         }
       } catch (error) {
         const unknown = !p.dry_run && !!(error.sendAttempted || error.duplicateBlocked);
@@ -200,7 +203,6 @@ const waGuard = (() => {
         store(issue);
         callbacks.set(p.waKey,{post:p,complete});
         render();
-        if (unknown) review(issue);
         throw error;
       }
       sent(p,request.request_id);
@@ -219,13 +221,13 @@ const waGuard = (() => {
     if (!bar || !state.activeClient) return;
     const {issue,sent} = status();
     const busy = issue?.status === "checking" && Date.now()-issue.at < 135000;
-    const text = issue ? (busy ? "Waiting for WhatsApp confirmation…" :
+    const text = issue ? (busy ? "Submitting to WhatsApp…" :
       issue.status === "failed" ? "WhatsApp post failed. Retry the post or review it." :
       issue.status === "retry" ? "Ready to retry. Send the post again when ready." :
-      "WhatsApp send unconfirmed. Check the group before continuing.") :
-      sent ? sent+" WhatsApp "+(sent === 1 ? "post " : "posts ")+(state.settings.dry_run ? "simulated" : "confirmed") : "";
+      "WhatsApp response lost. Post held to prevent a duplicate.") :
+      sent ? sent+" WhatsApp "+(sent === 1 ? "post " : "posts ")+(state.settings.dry_run ? "simulated" : "submitted") : "";
     bar.dataset.delivery = issue ? (busy ? "checking" : "review")
-      : sent ? (state.settings.dry_run ? "simulated" : "confirmed") : "idle";
+      : sent ? (state.settings.dry_run ? "simulated" : "submitted") : "idle";
     bar.classList.toggle("hidden",!text);
     bar.classList.toggle("needs-review",!!issue);
     $("wa-delivery-text").textContent = text;
@@ -237,7 +239,7 @@ const waGuard = (() => {
       render.timer = setTimeout(render,135100-(Date.now()-issue.at));
     }
     const crm = $("crm-delivery");
-    crm.textContent = text || (state.queue.length ? "" : "No WhatsApp post confirmed for this client this hour.");
+    crm.textContent = text || (state.queue.length ? "" : "No WhatsApp post submitted for this client this hour.");
     crm.classList.toggle("hidden",state.earlierHour || !crm.textContent);
   }
 
@@ -245,7 +247,7 @@ const waGuard = (() => {
     const r = record && read(record.key);
     if (!r || ["sent","skipped"].includes(r.status)) return;
     if (r.status==="checking" && Date.now()-r.at<135000) {
-      toast("A send may still be in progress. Wait for WhatsApp confirmation.","warn");
+      toast("A send may still be in progress. Wait for the Send action to finish.","warn");
       return;
     }
     const dialog = $("wa-resolution");
@@ -256,7 +258,7 @@ const waGuard = (() => {
     $("wa-resolution-title").textContent = pending ? "Check WhatsApp" : "WhatsApp post not sent";
     $("wa-resolution-info").textContent = pending
       ? "Check " + label + " for the " + time + " message. A clock means it is still pending. Wait for a check mark before counting it."
-      : "Retry from the original post or queue. Skipping leaves it out of the confirmed count.";
+      : "Retry from the original post or queue. Skipping leaves it out of the submitted count.";
     $("wa-resolution-message").textContent = task?.post.message || (r.summary ? "Fleet update" : "Alert") + " · " + time;
     $("wa-resolution-sent").hidden = $("wa-resolution-retry").hidden = !pending;
     $("wa-resolution-skip").hidden = pending;
@@ -292,5 +294,5 @@ const waGuard = (() => {
     $("wa-resolution-close").onclick = () => dialog.close();
     if (!dialog.open) dialog.showModal();
   }
-  return {prepare,scope,status,block,review,render,run,sent,hydrate,relevant,draftFailed,vehicleKey,isDuplicate};
+  return {completed,prepare,scope,status,block,review,render,run,sent,hydrate,relevant,draftFailed,vehicleKey,isDuplicate};
 })();

@@ -101,3 +101,17 @@ test("a click-only response holds the alert, vehicle and same attachment across 
   assert.equal((await restarted({...changed,vehicle_number:"AB-02"})).sendAttempted,true);
   assert.equal(clicks,1);
 });
+
+test("completed Send click is recorded once across restarts without a WhatsApp check mark",async()=>{
+  const saved={};
+  let clicks=0;
+  const tab=async (id,{payload})=>{
+    clicks++;
+    return {ok:true,dispatched:true,verified:false,request_id:payload.request_id};
+  };
+  const submitted=await startWorker(saved,tab)(report);
+  assert.equal(submitted.ok,true);
+  assert.equal(submitted.verified,false);
+  assert.equal((await startWorker(saved,tab)({...report,request_id:"next"})).duplicateBlocked,true);
+  assert.equal(clicks,1);
+});

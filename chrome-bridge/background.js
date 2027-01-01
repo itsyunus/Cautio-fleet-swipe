@@ -132,7 +132,6 @@ function sendTabMessage(tabId, msg) {
 }
 
 function contentScriptFiles(file) {
-  if (file === "wa_content.js") return ["wa-receipt.js", file];
   return file === "cautio_content.js" ? ["offline-snapshot.js", file] : [file];
 }
 
@@ -520,11 +519,12 @@ async function dispatchToWaTab(tabId, type, payload) {
   const res = await sendTabMessage(tabId,{type,payload}).catch(() => null);
   const lost = !res || res._commError || typeof res.ok !== "boolean";
   if (staging) return lost ? {ok:false,error:"The WhatsApp preview was not confirmed. Check the draft."} : res;
-  if (lost || (res.ok && (res.verified !== true || res.receipt_skipped)) || (!res.ok && res.sendAttempted)) {
+  const dispatched = res?.dispatched === true && res.request_id === payload.request_id;
+  if (lost || (res.ok && ((!dispatched && res.verified !== true) || res.receipt_skipped)) || (!res.ok && res.sendAttempted)) {
     record.inflight = false;
     await persistWaSentLedger().catch(() => {});
     return {ok:false,sendAttempted:true,request_id:keys.requestId,
-      error:res?.error || "WhatsApp did not confirm the send. Check the group before retrying."};
+      error:res?.error || "Lost the WhatsApp response. The post is held to prevent a duplicate."};
   }
   for (const [key,old] of prior) {
     if (!res.ok && old) waPending.set(key,old);

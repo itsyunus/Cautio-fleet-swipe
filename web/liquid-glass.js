@@ -542,7 +542,7 @@
       </div>
       <div class="lg-rocket-copy">
         <strong id="lg-rocket-title">Launching to WhatsApp…</strong>
-        <span id="lg-rocket-sub">You can keep working while we confirm</span>
+        <span id="lg-rocket-sub">You can keep working</span>
       </div>
       <button type="button" class="lg-rocket-dismiss" aria-label="Hide launch status" title="Dismiss">×</button>
     `;
@@ -571,7 +571,7 @@
         wasLaunching = true;
         if (!dismissed) {
           titleEl.textContent = "Launching to WhatsApp…";
-          subEl.textContent = "Checking in background — dismiss anytime";
+          subEl.textContent = "You can keep working";
           rocket.dataset.state = "launching";
         }
         return;
@@ -579,8 +579,8 @@
 
       if (wasLaunching) {
         wasLaunching = false;
-        if ((delivery === "confirmed" || delivery === "simulated") && !dismissed) {
-          titleEl.textContent = delivery === "simulated" ? "Post simulated" : "Sent to WhatsApp";
+        if ((delivery === "submitted" || delivery === "simulated") && !dismissed) {
+          titleEl.textContent = delivery === "simulated" ? "Post simulated" : "Submitted to WhatsApp";
           subEl.textContent = barTxt;
           rocket.dataset.state = "sent";
           hideTimer = setTimeout(() => { rocket.dataset.state = "idle"; }, 1400);

@@ -350,15 +350,18 @@ class WhatsAppClient:
                 )
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "Invalid response from Chrome Bridge."}
-                via_label = "Sent via Chrome WA Bridge"
+                via_label = "Submitted via Chrome WA Bridge"
             else:
                 if action in ("stage", "confirm"):
                     return {"ok": False, "error": "Stage & Confirm requires Chrome Bridge connected to your WhatsApp tab."}
                 res = worker.submit(lambda w: w.wa_send(group_name, text, local_paths), timeout=45.0)
                 if not isinstance(res, dict):
                     res = {"ok": False, "error": "Invalid response from Playwright worker."}
-                via_label = "Sent live"
-            if action != "stage" and ((res.get("ok") and (res.get("verified") is not True or res.get("receipt_skipped")))
+                via_label = "Submitted to WhatsApp"
+                if res.get("dispatched") is True:
+                    res["request_id"] = request_id
+            dispatched = res.get("dispatched") is True and res.get("request_id") == request_id
+            if action != "stage" and ((res.get("ok") and ((not dispatched and res.get("verified") is not True) or res.get("receipt_skipped")))
                                        or "timed out" in str(res.get("error", "")).lower()
                                        or str(res.get("error", "")).startswith(("Invalid response", "Empty bridge"))):
                 res = {"ok": False, "sendAttempted": True, "error": "WhatsApp send unverified. Check the group."}
@@ -377,7 +380,7 @@ class WhatsAppClient:
                 f"WA_TRACE action={action} client={client_name} alert_id={alert_id} "
                 f"stage_id={res.get('stage_id') or stage_id} ok={bool(res.get('ok'))} "
                 f"dup={bool(res.get('duplicateBlocked'))} attempted={bool(res.get('sendAttempted'))} "
-                f"ms={elapsed_ms} via={'hub' if via_label == 'Sent via Chrome WA Bridge' else 'pw'} "
+                f"ms={elapsed_ms} via={'hub' if via_label == 'Submitted via Chrome WA Bridge' else 'pw'} "
                 f"title={res.get('resolved_title') or ''} timings={res.get('timings')} err={res.get('error')}"
             )
 

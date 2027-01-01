@@ -1870,19 +1870,12 @@ class PlaywrightWorker:
         button.wait_for(state="visible", timeout=5000)
         if not page.evaluate(title, group_name) or " ".join(editor.inner_text().split()) != " ".join(text.split()):
             return {"ok": False, "error": "WhatsApp chat or draft changed. Nothing was sent."}
-        with open(os.path.join(BASE_DIR, "chrome-bridge", "wa-receipt.js"), encoding="utf-8") as f:
-            page.evaluate(f.read())
-        receipt = page.evaluate_handle("([text,n]) => fleetWaReceipt(text,n)", [text,len(paths)])
         try:
             button.click(timeout=4000)
-            page.wait_for_function("check => check()", arg=receipt, timeout=15000)
-            if page.evaluate(title, group_name):
-                return {"ok": True, "verified": True, "sent_with_media": len(paths), "resolved_title": group_name}
         except Exception:
-            pass
-        finally:
-            receipt.dispose()
-        return {"ok": False, "sendAttempted": True, "error": "No sent check mark confirmed. Check the WhatsApp group before retrying."}
+            return {"ok": False, "sendAttempted": True, "error": "WhatsApp Send was interrupted. Post held to prevent a duplicate."}
+        return {"ok": True, "dispatched": True, "verified": False,
+                "sent_with_media": len(paths), "resolved_title": group_name}
 
 
 worker = PlaywrightWorker()

@@ -19,7 +19,7 @@
         document.documentElement.dataset.cautioBridgeEpoch = BRIDGE_EPOCH;
       }
     } catch {}
-    let ver = "1.8.32";
+    let ver = "1.8.33";
     try { ver = chrome?.runtime?.getManifest?.()?.version || ver; } catch {}
     window.postMessage({ type: "CAUTIO_BRIDGE_READY", version: ver }, "*");
   };
