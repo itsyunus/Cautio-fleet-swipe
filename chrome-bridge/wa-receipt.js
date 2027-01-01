@@ -2,30 +2,48 @@
 // clock or old outgoing bubble is never a receipt. Shared with the Python worker.
 (() => {
   const CHECK_ICON_RE =
-    /^(?:wds-ic-)?(?:msg-|status-|status-v3-|ic-)?(?:dbl[-_]?check|double[-_]?check|check[-_]?double|check)(?:[-_](?:ack|filled|outline|small|sent|delivered|read|v\d+))?$/i;
+    /^(?:wds-ic-)?(?:msg-|status-|status-v3-|ic-)?(?:(?:dbl|double|single)[-_]?)?check(?:[-_]?mark)?(?:[-_]?(?:double|single))?(?:[-_](?:ack|filled|outline|small|sent|delivered|read|v\d+))?$/i;
   const CHECK_LABEL_RE =
     /^(?:(?:message\s+)?(?:sent|delivered|read|seen|played)(?:\s+(?:to|by)\s+.+)?|(?:single|double)\s+check(?:\s+mark)?)$/i;
   const PENDING_ICON_RE =
-    /(?:msg|status|ic)[-_](?:time|clock|error|alert)|wds-ic-(?:time|clock|error|alert)/i;
+    /^(?:(?:wds-)?ic|msg|status)[-_](?:time|clock|error|alert|pending|sending|failed)(?:[-_].*)?$/i;
   const PENDING_LABEL_RE = /^(?:pending|sending|failed|error|retry|not sent|message not sent)$/i;
 
   const stripInvisible = text =>
-    String(text || "").replace(/[*_~`\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "");
+    String(text || "").replace(/[*_~`\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe0e\ufe0f\ufeff]/g, "");
   const normalize = text => stripInvisible(text).replace(/\s+/g, " ").trim();
   const messageId = el =>
     (el.closest("[data-id]") || el.querySelector("[data-id]"))?.getAttribute("data-id");
-  const rows = () => Array.from(document.querySelectorAll("#main .message-out"));
+  const quotedSelector = '[data-testid="quoted-message"],[data-testid="quoted-msg"],[data-testid="quoted-message-container"]';
+  function rows() {
+    // Some layouts place the status next to the bubble. Use its own outgoing
+    // envelope, never a shared list container, and count each message once.
+    const found = new Set();
+    for (const el of document.querySelectorAll('#main .message-out, #main [data-id^="true_"]')) {
+      if (el.closest(quotedSelector + ',.message-in,footer,header')) continue;
+      const envelope = el.closest('[data-id^="true_"]');
+      if (envelope && /^true_[^_\s]+@(?:g\.us|c\.us|s\.whatsapp\.net|lid|broadcast)_\S+$/i.test(envelope.dataset.id)) {
+        found.add(envelope.closest(".message-out") || envelope);
+      } else if (el.matches(".message-out") && !el.closest('[data-id^="false_"]')) {
+        found.add(el);
+      }
+    }
+    return [...found];
+  }
   const mediaSelector =
-    'img:not([alt][data-plain-text]):not(.emoji):not([data-emoji]),video,canvas,[data-testid="image-thumb"],[data-testid="video-thumb"],[data-icon*="video-play"]';
+    'img:not([data-plain-text]):not(.emoji):not([data-emoji]),video,canvas,[data-testid="image-thumb"],[data-testid="video-thumb"],[data-icon*="video-play"]';
 
   function inQuotedMessage(el, row) {
-    const quoted = el.closest?.('[data-testid="quoted-message"]');
+    const quoted = el.closest?.(quotedSelector);
     return !!(quoted && row.contains(quoted));
   }
 
   function matchesMetaPattern(el, iconRe, labelRe) {
     for (const attr of ["data-icon", "data-testid"]) {
       const val = (el.getAttribute?.(attr) || "").trim();
+      // "msg-time" also labels a plain text timestamp on some layouts.
+      // An actual clock icon in or beside it must still block confirmation.
+      if (attr === "data-testid" && val === "msg-time" && /\d{1,2}:\d{2}/.test(el.textContent)) continue;
       if (val && iconRe.test(val)) return true;
     }
     for (const attr of ["aria-label", "title"]) {
@@ -52,9 +70,15 @@
     const nodes = row.querySelectorAll(
       '[data-icon],[data-testid],[aria-label],[title],svg title'
     );
-    return Array.from(nodes).some(
-      el => !inQuotedMessage(el, row) && matchesMetaPattern(el, CHECK_ICON_RE, CHECK_LABEL_RE)
-    );
+    return Array.from(nodes).some(el => {
+      if (inQuotedMessage(el, row) || el.closest('[role="checkbox"],[data-testid="reaction"]')) return false;
+      // A selectable check button is not an acknowledgement.
+      const button = el.closest('button,[role="button"]');
+      if (button && row.contains(button) && button !== row &&
+          !el.closest('[data-testid="msg-meta"],[data-testid="msg-status"]') &&
+          !/^(?:msg-|status-)/i.test(el.getAttribute("data-icon") || "")) return false;
+      return matchesMetaPattern(el, CHECK_ICON_RE, CHECK_LABEL_RE);
+    });
   }
 
   function isBgMediaNode(el) {
@@ -87,16 +111,17 @@
 
   function cleanCaptionText(el, stripAriaHidden) {
     const copy = el.cloneNode(true);
-    copy.querySelectorAll("img[alt]").forEach(img => {
+    copy.querySelectorAll(quotedSelector).forEach(n => n.remove());
+    copy.querySelectorAll("img[alt],img[data-plain-text]").forEach(img => {
       const src = img.getAttribute("src") || "";
       const isEmoji =
         img.classList?.contains("emoji") ||
         img.hasAttribute?.("data-emoji") ||
         img.hasAttribute?.("data-plain-text");
       if (!isEmoji && /^(?:blob:|data:)/i.test(src)) return;
-      img.replaceWith(img.alt);
+      img.replaceWith(img.getAttribute("data-plain-text") || img.alt);
     });
-    copy.querySelectorAll('[data-testid="msg-meta"],[data-testid="msg-status"],[data-icon],time').forEach(n => n.remove());
+    copy.querySelectorAll('[data-testid="msg-meta"],[data-testid="msg-status"],[data-testid="msg-time"],[data-icon],time').forEach(n => n.remove());
     if (stripAriaHidden) {
       copy.querySelectorAll("[aria-hidden=true]").forEach(n => n.remove());
     }
@@ -116,41 +141,48 @@
   function matchesText(row, expected) {
     if (!expected) return true;
     const candidates = [
-      ...row.querySelectorAll('[data-testid="msg-text"],.selectable-text,[data-pre-plain-text],.copyable-text'),
+      ...row.querySelectorAll('[data-testid="msg-text"],[data-testid="media-caption"],[data-testid="msg-caption"],.selectable-text,[data-pre-plain-text],.copyable-text'),
       row,
     ];
     return candidates.some(el => {
       if (inQuotedMessage(el, row) && el !== row) return false;
       if (cleanCaptionText(el, false) === expected) return true;
       if (cleanCaptionText(el, true) === expected) return true;
-      return normalize(el.innerText) === expected;
+      return !el.querySelector(quotedSelector) && normalize(el.innerText) === expected;
     });
   }
 
   globalThis.fleetWaReceipt = (message, mediaCount) => {
     const before = new Set(rows());
-    const seen = new Set([...before].map(messageId).filter(Boolean));
+    const originalIds = new Map([...before].map(el => [el, messageId(el)]));
+    const seen = new Set([...originalIds.values()].filter(Boolean));
     const expected = normalize(message);
     const checkFn = () => {
+      checkFn.pending = false;
       if (!expected && !mediaCount) return false;
-      const allRows = rows();
-      const tail = new Set(allRows.slice(-Math.max(1, mediaCount || 1)));
-      const fresh = allRows.filter(row => {
-        if (before.has(row)) return false;
+      // Stay at the conversation tail. Scrolling in older history must never
+      // turn an existing check mark into a receipt for this send.
+      const tail = rows().slice(-Math.max(1, mediaCount || 1));
+      const freshIds = new Set();
+      let mediaTotal = 0, matched = false;
+      for (const row of tail) {
         const id = messageId(row);
-        if (id && seen.has(id)) return false;
-        if (!id && !tail.has(row)) return false;
-        return !hasPendingOrError(row) && hasCheckMark(row);
-      });
-      let mediaTotal = 0;
-      const matches = fresh.filter(row => {
-        if (!mediaCount) return true;
-        const c = countRowMedia(row);
-        mediaTotal += c;
-        return c > 0;
-      });
-      const enough = mediaCount ? mediaTotal >= Math.max(1, mediaCount) : matches.length >= 1;
-      return enough && matches.some(row => matchesText(row, expected));
+        if (id && (seen.has(id) || freshIds.has(id))) continue;
+        if (before.has(row) && (!id || !originalIds.get(row))) continue;
+        if (id) freshIds.add(id);
+        const count = mediaCount ? countRowMedia(row) : 0;
+        if (mediaCount && !count) continue;
+        const textMatches = matchesText(row, expected);
+        if (hasPendingOrError(row) || !hasCheckMark(row)) {
+          if (textMatches && row.querySelector('[data-icon*="clock"],[data-icon="msg-time"],[data-icon*="pending"],[aria-label="Sending" i],[aria-label="Pending" i],[role="progressbar"]')) {
+            checkFn.pending = true;
+          }
+          continue;
+        }
+        mediaTotal += count;
+        matched ||= textMatches;
+      }
+      return matched && mediaTotal >= (mediaCount || 0);
     };
     checkFn._state = { before, seen, expected, mediaCount };
     return checkFn;

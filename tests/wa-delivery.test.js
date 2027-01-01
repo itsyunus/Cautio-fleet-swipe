@@ -56,7 +56,7 @@ test("WhatsApp content script accepts only a new matching checked bubble, never 
   await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
   await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
     .replace("window.__waApi = {","window.draftMatches = draftMatches; window.__waApi = {")
-    .replace("preview ? 18000 : 10000","300")});
+    .replace("preview ? 18000 : 10000","300").replace("waitForFn(check, 12000)","waitForFn(check, 100)")});
   const send = (request_id,message,action="send")=>page.evaluate(
     args=>window.__waApi.execSend(args),{request_id,message,group_name:"Test fleet",skip_group_open:true,action});
   const accepted=await send("one","Hello fleet");
@@ -377,4 +377,104 @@ test("an unavailable draft blocks CRM until retried or explicitly skipped",async
     await submitCrmSave();
     return [asked,crmWrites,completed,waGuard.status().sent];
   }),[true,0,0,0]);
+});
+
+test("receipt follows an outgoing ID through pending, re-render and checkmark variants", async t => {
+  const page = await fixture(t, '<div id="main"></div>');
+  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
+  const results = await page.evaluate(() => {
+    const main = document.getElementById("main");
+    function bubble(id, icon) {
+      const row = document.createElement("div");
+      row.dataset.id = id;
+      row.innerHTML = '<div data-testid="msg-container"><img src="data:,photo">' +
+        '<span data-testid="media-caption"><strong>@TEAM</strong><br>Report <img class="emoji" alt="⚠"></span>' +
+        '<span data-testid="msg-meta">9:45 PM<span data-icon="' + icon + '"></span></span></div>';
+      main.append(row);
+      return row;
+    }
+    const old = bubble("true_123@g.us_OLD", "msg-check");
+    const check = fleetWaReceipt("*@TEAM*\nReport ⚠️", 1);
+    old.replaceWith(old.cloneNode(true));
+    bubble("false_123@g.us_INBOUND", "msg-check");
+    const answers = [check()];
+    const current = bubble("true_123@g.us_NEW", "wds-ic-clock");
+    answers.push(check());
+    const mark = current.querySelector("[data-icon]");
+    for (const icon of ["wds-ic-checkmark-single","wds-ic-checkmark-double","wds-ic-checkmark-double-filled","msg-check"]) {
+      mark.dataset.icon = icon;
+      answers.push(check());
+    }
+    current.querySelector('[data-testid="msg-meta"]').insertAdjacentHTML("beforeend",'<span data-icon="msg-error"></span>');
+    answers.push(check());
+    current.remove();
+    const quoted = bubble("true_123@g.us_QUOTED", "msg-check");
+    quoted.firstChild.dataset.testid = "quoted-message";
+    answers.push(check());
+    return answers;
+  });
+  assert.deepEqual(results, [false,false,true,true,true,true,false,false]);
+});
+
+test("a delayed media receipt outside the message-out child confirms once in the correct chat", async t => {
+  const page = await fixture(t, `<div id="pane-side"></div><div id="main">
+    <header><span title="Test fleet">Test fleet</span></header>
+    <div id="messages"></div><footer><div contenteditable="true" role="textbox" style="height:35px"></div>
+    <button aria-label="Send">Send</button></footer></div>`);
+  await page.evaluate(() => { window.__waRuntimeListenerInstalled = true; });
+  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
+  await page.addScriptTag({content:source("chrome-bridge/wa_content.js")
+    .replace("preview ? 18000 : 10000","500")});
+  const answer = await page.evaluate(async () => {
+    let clicks = 0;
+    document.querySelector("footer [contenteditable]").onpaste = e => {
+      if (!e.clipboardData.files.length) return;
+      e.preventDefault();
+      const p = document.createElement("section");
+      p.innerHTML = '<div aria-label="Caption" role="textbox" contenteditable="true" style="height:32px"></div><button aria-label="Send">Send</button>';
+      document.body.append(p);
+      p.lastChild.onclick = () => {
+        clicks++;
+        const row = document.createElement("div");
+        row.dataset.id = "true_987@g.us_FRESH";
+        row.innerHTML = '<div class="message-out"><img><span class="selectable-text"></span></div>' +
+          '<span data-testid="msg-meta"><span data-icon="msg-time"></span></span>';
+        row.querySelector(".selectable-text").textContent = p.firstChild.innerText;
+        document.querySelector("#messages").append(row);
+        p.remove();
+        setTimeout(() => { row.lastChild.innerHTML = "<svg><title>wds-ic-checkmark</title></svg>"; }, 40);
+      };
+    };
+    const request = {group_name:"Test fleet",skip_group_open:true,request_id:"report",message:"Fleet report",
+      images:["data:image/png;base64,iVBORw0KGgo="]};
+    const result = await __waApi.execSend(request);
+    const duplicate = await __waApi.execSend({...request,request_id:"next"});
+    return [result.verified, clicks, duplicate.duplicateBlocked];
+  });
+  assert.deepEqual(answer,[true,1,true]);
+});
+
+test("only a new checked outgoing caption counts, not a timestamp, selection or quote", async t => {
+  const page = await fixture(t, '<div id="main"></div>');
+  await page.addScriptTag({content:source("chrome-bridge/wa-receipt.js")});
+  const results = await page.evaluate(() => {
+    const main = document.getElementById("main");
+    const check = fleetWaReceipt("Fleet update", 1);
+    main.innerHTML = '<div class="message-out" data-id="true_123@g.us_NEW">' +
+      '<span class="selectable-text">Fleet update</span><img>' +
+      '<span data-testid="msg-time">09:41</span>' +
+      '<span data-testid="quoted-message"><span data-icon="msg-check"></span></span>' +
+      '<button><span data-icon="wds-ic-checkmark"></span></button></div>';
+    const answers = [check()];
+    const status = document.createElement("span");
+    main.firstChild.append(status);
+    status.dataset.icon = "msg-time";
+    answers.push(check(),check.pending);
+    status.dataset.icon = "msg-check";
+    answers.push(check());
+    status.dataset.icon = "msg-error";
+    answers.push(check(),check.pending);
+    return answers;
+  });
+  assert.deepEqual(results,[false,false,true,true,false,false]);
 });

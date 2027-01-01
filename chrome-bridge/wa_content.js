@@ -1,6 +1,6 @@
 // Runs inside the user's active https://web.whatsapp.com tab in Chrome
 (() => {
-const WA_CONTENT_VERSION = "1.8.31";
+const WA_CONTENT_VERSION = "1.8.32";
 if (window.__waContentVersion !== WA_CONTENT_VERSION) {
   window.__waContentVersion = WA_CONTENT_VERSION;
   window.__waContentInstalled = true;
@@ -1767,11 +1767,15 @@ async function sendAndVerify(chat, message, signature, count, request, timings, 
   commitOutgoingGuardRecord(chat, message, signature, request, false);
   try {
     button.click();
-    const result = await waitForFn(() => {
+    const check = () => {
       const current = getActiveChatTitle();
       if (current && !titleMatches(current, chat)) return "changed";
       return current && receipt() ? "sent" : null;
-    }, preview ? 18000 : 10000);
+    };
+    let result = await waitForFn(check, preview ? 18000 : 10000);
+    // Give a matching upload time to acquire its sent tick without ever
+    // dispatching a second click. Resolve immediately when the tick appears.
+    if (!result && receipt.pending) result = await waitForFn(check, 12000);
     if (result === "sent") {
       commitOutgoingGuardRecord(chat, message, signature, request, true);
       return {ok:true, verified:true, sent_with_media:count, resolved_title:chat,
