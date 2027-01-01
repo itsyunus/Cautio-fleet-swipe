@@ -272,22 +272,69 @@
     if (grp) requestAnimationFrame(() => syncCapsule(grp, false));
   }
 
-  // Move "Alert filters" button into Snapshot preview header beside Open gallery,
-  // keeping existing click listeners intact.
+  // Move #btn-show-alerts-filters out of Snapshot preview into #stage-active so on desktop
+  // it sits as the matching right-edge vertical Filters rail below Clients (zero card-trapping).
   function installSnapshotFilterPlacement() {
     const btn = document.getElementById("btn-show-alerts-filters");
-    const heading = document.querySelector("#snapshot-composite-wrap .preview-heading");
-    const galleryBtn = document.getElementById("open-gallery");
-    if (!btn || !heading || btn.closest(".preview-heading")) return;
+    const stage = document.getElementById("stage-active");
+    if (!btn || !stage) return;
 
-    let wrap = heading.querySelector(".lg-preview-actions");
-    if (!wrap) {
-      wrap = document.createElement("div");
-      wrap.className = "lg-preview-actions";
-      heading.appendChild(wrap);
+    if (!btn.querySelector(".glyph")) {
+      btn.setAttribute("aria-label", "Alert filters");
+      btn.title = "Switch to Alerts with Filters open";
+      btn.innerHTML = '<svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><use href="#fs-tune"/></svg><span class="lg-rail-label">Filters</span>';
     }
-    wrap.appendChild(btn);
-    if (galleryBtn) wrap.appendChild(galleryBtn);
+    if (btn.parentElement !== stage) {
+      stage.appendChild(btn);
+    }
+  }
+
+  // Directional morphing edge navigation buttons:
+  // - Alerts page: leftmost ← button morphing smoothly into "Snapshots"
+  // - Snapshot page: rightmost → button morphing smoothly into "Alerts"
+  function installDirectionalNavButtons() {
+    const stage = document.getElementById("stage-active");
+    if (!stage || document.getElementById("lg-nav-to-snapshots")) return;
+
+    const toSnap = document.createElement("button");
+    toSnap.type = "button";
+    toSnap.id = "lg-nav-to-snapshots";
+    toSnap.className = "lg-edge-nav lg-edge-nav-left";
+    toSnap.setAttribute("aria-label", "Open Snapshots");
+    toSnap.title = "Snapshots (X)";
+    toSnap.innerHTML = `
+      <span class="lg-edge-arrow" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></svg>
+      </span>
+      <span class="lg-edge-text">Snapshots</span>
+    `;
+    toSnap.addEventListener("click", () => {
+      document.getElementById("btn-toggle-snapshot-view")?.click();
+    });
+
+    const toAlerts = document.createElement("button");
+    toAlerts.type = "button";
+    toAlerts.id = "lg-nav-to-alerts";
+    toAlerts.className = "lg-edge-nav lg-edge-nav-right";
+    toAlerts.setAttribute("aria-label", "Back to Alerts");
+    toAlerts.title = "Alerts (X)";
+    toAlerts.innerHTML = `
+      <span class="lg-edge-arrow" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </span>
+      <span class="lg-edge-text">Alerts</span>
+    `;
+    toAlerts.addEventListener("click", () => {
+      const back = document.getElementById("btn-back-to-deck");
+      if (back && !back.classList.contains("hidden")) {
+        back.click();
+      } else {
+        document.getElementById("btn-show-alerts-filters")?.click();
+      }
+    });
+
+    stage.appendChild(toSnap);
+    stage.appendChild(toAlerts);
   }
 
   // Hover-expanding right-edge Filters rail (matches left Live vertical rail).
@@ -320,11 +367,11 @@
     });
   }
 
-  // Collapsible bottom-left vehicle status capsule (persists state across reloads).
+  // Collapsible left vertical Live Status rail (upright stacked counts + clean header).
   const FLEET_COLLAPSE_KEY = "fleet-strip-collapsed";
   function installCollapsibleFleetStrip() {
     const strip = document.getElementById("fleet-strip");
-    if (!strip || strip.querySelector(".lg-fleet-toggle")) return;
+    if (!strip || strip.querySelector(".lg-fleet-head")) return;
 
     let collapsed = true;
     try {
@@ -332,18 +379,52 @@
       if (saved === "false") collapsed = false;
     } catch {}
 
+    const head = document.createElement("div");
+    head.className = "lg-fleet-head";
+    head.innerHTML = '<span class="lg-fleet-title"><span class="lg-live-dot" aria-hidden="true"></span>Live status</span>';
+
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "lg-fleet-toggle";
-    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
-    strip.appendChild(btn);
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>';
+    head.appendChild(btn);
+    strip.insertBefore(head, strip.firstChild);
+
+    const compact = document.createElement("div");
+    compact.className = "lg-live-compact";
+    compact.setAttribute("role", "button");
+    compact.setAttribute("tabindex", "0");
+    compact.setAttribute("aria-label", "Show live vehicle counts");
+    compact.innerHTML = `
+      <span class="lg-live-dot" aria-hidden="true"></span>
+      <span class="lg-live-num">0</span>
+      <span class="lg-live-sep" aria-hidden="true"></span>
+      <span class="lg-live-den">0</span>
+      <svg class="lg-live-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    `;
+    strip.insertBefore(compact, head);
+
+    const liveEl = document.getElementById("stat-live");
+    const numEl = compact.querySelector(".lg-live-num");
+    const denEl = compact.querySelector(".lg-live-den");
+    const syncCompact = () => {
+      const raw = (liveEl?.textContent || "0 / 0").trim();
+      const parts = raw.split("/").map((s) => s.trim());
+      numEl.textContent = parts[0] || "0";
+      denEl.textContent = parts[1] || "0";
+      strip.title = `Live checked: ${raw}`;
+    };
+    if (liveEl) {
+      new MutationObserver(syncCompact).observe(liveEl, { childList: true, characterData: true, subtree: true });
+      syncCompact();
+    }
 
     const apply = (next, persist = true) => {
       collapsed = next;
       strip.dataset.lgCollapsed = next ? "true" : "false";
       btn.setAttribute("aria-expanded", String(!next));
-      btn.setAttribute("aria-label", next ? "Expand vehicle status" : "Collapse vehicle status");
-      btn.title = next ? "Show all vehicle counts" : "Collapse vehicle status";
+      btn.setAttribute("aria-label", next ? "Pin vehicle status open" : "Collapse vehicle status");
+      btn.title = next ? "Keep open" : "Collapse";
       if (persist) {
         try { localStorage.setItem(FLEET_COLLAPSE_KEY, String(next)); } catch {}
       }
@@ -353,9 +434,14 @@
       e.stopPropagation();
       apply(!collapsed, true);
     });
-    // Clicking anywhere on the compact pill expands it smoothly.
-    strip.addEventListener("click", () => {
+    compact.addEventListener("click", () => {
       if (collapsed) apply(false, true);
+    });
+    compact.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        apply(!collapsed, true);
+      }
     });
 
     apply(collapsed, false);
@@ -479,6 +565,7 @@
     initCapsules();
     installMenuGlassAndBarState();
     installSnapshotFilterPlacement();
+    installDirectionalNavButtons();
     installFilterDismiss();
     installCollapsibleFleetStrip();
     installWaBadgeAccessibility();

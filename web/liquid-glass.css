@@ -553,14 +553,14 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   border-radius: 999px !important;
 }
 
-/* Left Vertical Edge Rail — Live Vehicle Status Pill (mirrors right Clients pill!)
-   Shows compact vertical "18 / 24" pill at rest; smoothly expands rightward on hover/click. */
+/* Left Vertical Edge Rail — Live Vehicle Status Pill (upright stacked counts + pulsing dot)
+   Matches right-edge Clients & Filters pills cleanly; expands smoothly into frosted Live status card. */
 .fleet-strip:not(.hidden) {
   position: fixed !important;
   left: 12px !important;
   top: 66px !important;
   bottom: auto !important;
-  z-index: 45 !important;
+  z-index: 47 !important;
   display: inline-flex !important;
   flex-direction: column !important;
   flex-wrap: nowrap !important;
@@ -569,9 +569,9 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   width: 34px !important;
   max-width: 240px !important;
   height: auto !important;
-  min-height: 112px !important;
-  gap: 2px !important;
-  padding: 10px 4px !important;
+  min-height: 82px !important;
+  gap: 0 !important;
+  padding: 10px 0 !important;
   margin: 0 !important;
   border-radius: 999px !important;
   overflow: hidden !important;
@@ -580,7 +580,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
   -webkit-backdrop-filter: var(--lg-blur-menu) !important;
   backdrop-filter: var(--lg-blur-menu) !important;
-  transition: width 220ms var(--lg-ease), border-radius 200ms var(--lg-ease), padding 180ms var(--lg-ease), transform 280ms var(--lg-ease) !important;
+  transition: width 220ms var(--lg-ease), border-radius 200ms var(--lg-ease), padding 180ms var(--lg-ease), background-color 180ms ease, transform 280ms var(--lg-ease) !important;
 }
 /* Glide left Live rail down below expanded topbar client title so they never overlap */
 @media (min-width: 961px) {
@@ -590,40 +590,93 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   }
 }
 .fleet-strip::-webkit-scrollbar { display: none }
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) {
-  cursor: pointer;
-  align-items: center !important;
-  justify-content: center !important;
-  padding: 10px 0 !important;
+.lg-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 7px;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, .22);
+  animation: lgLivePulse 2.2s ease-in-out infinite;
 }
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:not(:first-of-type),
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-label {
+.lg-live-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.lg-live-num {
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent, #564cc4);
+}
+:root[data-theme="dark"] .lg-live-num {
+  color: #c4b5fd;
+}
+.lg-live-sep {
+  display: block;
+  width: 14px;
+  height: 1px;
+  background: var(--lg-chrome-border);
+}
+.lg-live-den {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted);
+}
+.lg-live-chev {
+  width: 11px;
+  height: 11px;
+  margin-top: 2px;
+  color: var(--muted);
+  opacity: .75;
+}
+.lg-fleet-head {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 7px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--lg-chrome-border);
+}
+.lg-fleet-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+}
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box,
+.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-fleet-head {
   display: none !important;
 }
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:first-of-type {
-  padding: 0 !important;
-  height: auto !important;
-  border: 0 !important;
-  flex-direction: column !important;
-  gap: 6px !important;
-}
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-val {
-  writing-mode: vertical-rl !important;
-  font-size: 12px !important;
-  letter-spacing: .02em !important;
-}
-.fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-fleet-toggle {
-  margin: 6px 0 0 !important;
-  width: 22px !important;
-  height: 22px !important;
-}
-/* Expanded vertical panel (on hover, focus, or pinned click) */
+/* Expanded vertical card (matches right-edge Filters popover opacity & feel) */
 .fleet-strip[data-lg-collapsed="false"]:not(.hidden),
 .fleet-strip:not(.hidden):is(:hover, :focus-within) {
-  width: 204px !important;
+  width: 220px !important;
   border-radius: 20px !important;
-  padding: 8px 10px !important;
+  padding: 10px 10px 10px !important;
+  background: var(--lg-chrome-bg-solid) !important;
   align-items: stretch !important;
+}
+.fleet-strip[data-lg-collapsed="false"] .lg-live-compact,
+.fleet-strip:is(:hover, :focus-within) .lg-live-compact {
+  display: none !important;
+}
+.fleet-strip[data-lg-collapsed="false"] .lg-fleet-head,
+.fleet-strip:is(:hover, :focus-within) .lg-fleet-head {
+  display: flex !important;
 }
 .fleet-strip[data-lg-collapsed="false"] .stat-box,
 .fleet-strip:is(:hover, :focus-within) .stat-box {
@@ -632,11 +685,16 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   align-items: center !important;
   justify-content: space-between !important;
   gap: 10px !important;
-  height: 26px !important;
-  padding: 0 6px !important;
+  height: 28px !important;
+  padding: 0 7px !important;
   border: 0 !important;
-  border-radius: 8px !important;
+  border-radius: 9px !important;
   white-space: nowrap !important;
+  animation: lgStatIn 160ms var(--lg-ease) both;
+}
+@keyframes lgStatIn {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 .fleet-strip[data-lg-collapsed="false"] .stat-box:hover,
 .fleet-strip:is(:hover, :focus-within) .stat-box:hover {
@@ -662,11 +720,10 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  align-self: flex-end;
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  margin-top: 2px;
+  width: 22px;
+  height: 22px;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -684,7 +741,7 @@ body:has(#island-toggle[aria-expanded="true"]) #sidebar-toggle[aria-expanded="fa
   height: 13px;
   transition: transform 200ms var(--lg-ease);
 }
-.fleet-strip[data-lg-collapsed="false"] .lg-fleet-toggle svg {
+.fleet-strip[data-lg-collapsed="true"] .lg-fleet-toggle svg {
   transform: rotate(180deg);
 }
 
@@ -778,29 +835,27 @@ html[data-lg-demo-loading="true"]::after {
     bottom: 12px !important;
     flex-direction: row !important;
     width: fit-content !important;
-    min-height: 38px !important;
-    height: 38px !important;
-    padding: 4px 10px !important;
+    min-height: 36px !important;
+    height: 36px !important;
+    padding: 0 12px !important;
     max-width: calc(100vw - 140px) !important;
+  }
+  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-live-compact {
+    flex-direction: row !important;
+    gap: 5px !important;
+  }
+  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-live-sep {
+    width: 1px !important;
+    height: 11px !important;
   }
   .fleet-strip[data-lg-collapsed="false"]:not(.hidden),
   .fleet-strip:not(.hidden):is(:hover, :focus-within) {
     flex-direction: column !important;
-    width: 204px !important;
+    width: 220px !important;
     height: auto !important;
     max-width: calc(100vw - 24px) !important;
-    padding: 8px 10px !important;
+    padding: 10px !important;
     z-index: 52 !important;
-  }
-  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-box:first-of-type {
-    flex-direction: row !important;
-    gap: 0 !important;
-  }
-  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .stat-val {
-    writing-mode: horizontal-tb !important;
-  }
-  .fleet-strip[data-lg-collapsed="true"]:not(:hover):not(:focus-within) .lg-fleet-toggle {
-    margin: 0 0 0 6px !important;
   }
   .wa-delivery:not(.hidden) {
     left: 12px !important;
@@ -1571,13 +1626,170 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   z-index: 60 !important;
 }
 
+/* Right-edge vertical Filters rail button in Snapshot view (replaces awkward button inside preview card) */
+#btn-show-alerts-filters {
+  display: none !important;
+}
+body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters {
+  position: fixed !important;
+  right: 12px !important;
+  top: 170px !important;
+  bottom: auto !important;
+  z-index: 46 !important;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 34px !important;
+  min-width: 34px !important;
+  min-height: 108px !important;
+  padding: 12px 0 !important;
+  gap: 7px !important;
+  border-radius: 999px !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  writing-mode: vertical-rl !important;
+  white-space: nowrap !important;
+  color: var(--text) !important;
+  background: var(--lg-chrome-bg) !important;
+  border: 1px solid var(--lg-chrome-border) !important;
+  box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome) !important;
+  -webkit-backdrop-filter: var(--lg-blur-menu) !important;
+  backdrop-filter: var(--lg-blur-menu) !important;
+}
+body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters .glyph {
+  width: 15px !important;
+  height: 15px !important;
+  flex: 0 0 15px !important;
+  margin: 0 !important;
+}
+body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters:hover {
+  background: var(--lg-chrome-bg-solid) !important;
+  transform: translateX(-2px);
+}
+@media (max-width: 960px) {
+  body:has(#panel-snapshots:not(.hidden)) #btn-show-alerts-filters {
+    top: auto !important;
+    right: 12px !important;
+    bottom: 12px !important;
+    width: auto !important;
+    min-height: 36px !important;
+    padding: 0 12px !important;
+    writing-mode: horizontal-tb !important;
+  }
+}
+
+/* Directional morphing edge buttons:
+   - Alerts page: leftmost ← morphing smoothly into "Snapshots"
+   - Snapshot page: rightmost → morphing smoothly into "Alerts" */
+.lg-edge-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 46;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--lg-chrome-bg);
+  border: 1px solid var(--lg-chrome-border);
+  box-shadow: inset 0 1px 0 var(--lg-chrome-top), var(--lg-shadow-chrome);
+  -webkit-backdrop-filter: var(--lg-blur-menu);
+  backdrop-filter: var(--lg-blur-menu);
+  transition: width 260ms var(--lg-ease), background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+.lg-edge-nav-left { left: 12px; }
+.lg-edge-nav-right { right: 12px; }
+.lg-edge-nav .lg-edge-arrow,
+.lg-edge-nav .lg-edge-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 220ms var(--lg-ease), transform 260ms var(--lg-ease), filter 220ms var(--lg-ease);
+}
+.lg-edge-nav .lg-edge-arrow svg {
+  width: 16px;
+  height: 16px;
+}
+.lg-edge-nav .lg-edge-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  opacity: 0;
+  filter: blur(3px);
+}
+.lg-edge-nav-left .lg-edge-text { transform: translateX(10px); }
+.lg-edge-nav-right .lg-edge-text { transform: translateX(-10px); }
+.lg-edge-nav:is(:hover, :focus-visible) {
+  background: var(--lg-chrome-bg-solid);
+}
+.lg-edge-nav-left:is(:hover, :focus-visible) { width: 106px; }
+.lg-edge-nav-right:is(:hover, :focus-visible) { width: 84px; }
+.lg-edge-nav-left:is(:hover, :focus-visible) .lg-edge-arrow {
+  opacity: 0;
+  transform: translateX(-12px) scale(.72);
+  filter: blur(3px);
+}
+.lg-edge-nav-right:is(:hover, :focus-visible) .lg-edge-arrow {
+  opacity: 0;
+  transform: translateX(12px) scale(.72);
+  filter: blur(3px);
+}
+.lg-edge-nav:is(:hover, :focus-visible) .lg-edge-text {
+  opacity: 1;
+  transform: translateX(0);
+  filter: blur(0);
+}
+@media (min-width: 961px) {
+  body:has(#stage-active:not(.hidden)):has(#panel-tinder:not(.hidden)):has(#btn-toggle-snapshot-view:not(.hidden)) #lg-nav-to-snapshots,
+  body:has(#stage-active:not(.hidden)):has(#panel-snapshots:not(.hidden)):has(#btn-back-to-deck:not(.hidden)) #lg-nav-to-alerts {
+    display: inline-flex;
+  }
+  /* Edge navigation buttons replace duplicate inline switcher buttons on desktop */
+  #btn-toggle-snapshot-view,
+  #panel-snapshots #btn-back-to-deck {
+    display: none !important;
+  }
+}
+
 /* Floating Client Name aligned at top-left beside compact topbar;
    smoothly glides below expanded topbar with alert count (zero page shift!) */
 @media (min-width: 961px) {
   body:has(#stage-active:not(.hidden)) .client-bar {
     min-height: 36px !important;
-    justify-content: flex-end !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
     margin-bottom: 6px !important;
+  }
+  body:has(#stage-active:not(.hidden)) #delivery-toggle {
+    order: 1 !important;
+    transition: transform 280ms var(--lg-ease), background-color 140ms ease;
+  }
+  body:has(#stage-active:not(.hidden)) .review-actions {
+    order: 2 !important;
+    transition: transform 280ms var(--lg-ease);
+  }
+  body:has(#stage-active:not(.hidden)) .review-actions #btn-done-client { order: 1; }
+  body:has(#stage-active:not(.hidden)) .review-actions #btn-refresh-client { order: 2; }
+  body:has(#stage-active:not(.hidden)) #delivery-settings {
+    order: 3 !important;
+    justify-content: flex-start !important;
+  }
+  /* When header expands, glide left-aligned controls cleanly right so the gliding client name has zero collision */
+  body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) :is(#delivery-toggle, .review-actions),
+  body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) :is(#delivery-toggle, .review-actions) {
+    transform: translate3d(316px, 0, 0);
   }
   body:has(#stage-active:not(.hidden)) .client-bar > div:first-child {
     position: fixed !important;
@@ -1622,7 +1834,7 @@ body:has(#panel-tinder:not(.hidden)) .toast-host {
   body:has(#stage-active:not(.hidden)):has(.topbar:is([data-lg-expanded="true"], :hover, :focus-within)) .client-bar > div:first-child,
   body:has(#stage-active:not(.hidden)):has(#island-toggle[aria-expanded="true"]) .client-bar > div:first-child {
     transform: translate3d(0, 46px, 0);
-    max-width: min(560px, calc(100vw - 420px)) !important;
+    max-width: min(332px, calc(100vw - 560px)) !important;
     background: transparent !important;
     border-color: transparent !important;
     box-shadow: none !important;
